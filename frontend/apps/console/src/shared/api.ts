@@ -1,0 +1,76 @@
+export type Tab =
+  "schema" | "current" | "history" | "instances" | "clients" | "audit";
+export type Target = {
+  project: string;
+  environment: string;
+  application: string;
+  cluster: string;
+  production: boolean;
+  epoch: string;
+  scope: { cluster: string };
+  capabilities: string[];
+};
+export type Session = {
+  login: string;
+  admin: boolean;
+  csrf: string;
+  deployment: string;
+  items: Target[];
+};
+export type Fields = Record<
+  string,
+  Record<string, string | number | boolean | null>
+>;
+export type Page = {
+  current: string | null;
+  pending: string | null;
+  version?: string;
+  values: Fields;
+  rules?: Record<
+    string,
+    {
+      required: boolean;
+      fields: Record<
+        string,
+        {
+          kind: string;
+          editable: boolean;
+          mode: string;
+          optional: boolean;
+          nullable: boolean;
+        }
+      >;
+    }
+  >;
+  contract: { version: string; digest: string };
+  items?: Record<string, unknown>[] | null;
+};
+export type Preview = {
+  mode: string;
+  paths: string[];
+  before: Fields;
+  after: Fields;
+  preview_token: string;
+};
+export const channel = "meridian-auth";
+export async function api<T>(
+  path: string,
+  body: unknown = {},
+  csrf = "",
+  signal?: AbortSignal,
+): Promise<T> {
+  const r = await fetch("/apiv1/" + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+    body: JSON.stringify(body),
+    credentials: "same-origin",
+    cache: "no-store",
+    signal,
+  });
+  if (!r.ok) {
+    if ((r.status === 401 || r.status === 403) && path.startsWith("config/"))
+      window.dispatchEvent(new Event(channel));
+    throw Error(String(r.status));
+  }
+  return r.json();
+}

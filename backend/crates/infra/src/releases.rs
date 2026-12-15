@@ -1,0 +1,443 @@
+use super::*;
+
+impl Service {
+    pub(super) async fn snapshot(
+        &self,
+        tx: &mut Tx<'_>,
+        row: &PgRow,
+        rid: i64,
+    ) -> Result<Snapshot> {
+        let c: i64 = row.get("id");
+        let p: i64 = row.get("project_id");
+        let r = sqlx::query("SELECT * FROM config_releases WHERE cluster_id=$1 AND id=$2")
+            .bind(c)
+            .bind(rid)
+            .fetch_one(&mut **tx)
+            .await?;
+        let sid = r.get("schema_id");
+        let (s, contract) = schema(tx, sid).await?;
+        let mut sets = json!({});
+        let mut refs = vec![];
+        let rows = sqlx::query("SELECT d.code::text AS code,v.id,v.ciphertext,v.content_mac,k.wrapped_key,k.version FROM config_release_items i JOIN config_revisions v ON v.id=i.revision_id JOIN project_keys k ON k.id=v.key_id JOIN config_set_definitions d ON d.id=i.definition_id WHERE i.release_id=$1 AND i.cluster_id=$2 ORDER BY d.code COLLATE \"C\"")
+            .bind(rid)
+            .bind(c)
+            .fetch_all(&mut **tx).await?;
+        for item in rows {
+            let name: String = item.get("code");
+            let rev: i64 = item.get("id");
+            let kv: i64 = item.get("version");
+            let dek = open(
+                &self.root,
+                &format!("{}:{p}:{kv}", self.deployment),
+                item.get("wrapped_key"),
+            )?;
+            let bytes = open(
+                &dek,
+                &format!("{p}:{c}:{name}:{rev}"),
+                item.get("ciphertext"),
+            )?;
+            let hash = mac(&self.root, &format!("set:{c}:{name}"), &bytes);
+            ensure!(
+                hash == item.get::<String, _>("content_mac"),
+                "content integrity"
+            );
+            refs.push((name.clone(), rev, hash));
+            sets[name] = serde_json::from_slice(&bytes)?;
+        }
+        let ver: i64 = r.get("version");
+        let mode: String = r.get("mode");
+        ensure!(
+            mac(
+                &self.root,
+                "manifest",
+                &serde_json::to_vec(&(c, ver, sid, &contract, &mode, refs))?
+            ) == r.get::<String, _>("manifest_mac"),
+            "manifest integrity"
+        );
+        validate(&s, &sets)?;
+        Ok(Snapshot {
+            scope: scope(row),
+            deployment: self.deployment.clone(),
+            contract,
+            release_id: rid.to_string(),
+            version: ver.to_string(),
+            mode,
+            sets,
+        })
+    }
+    async fn store(
+        &self,
+        tx: &mut Tx<'_>,
+        row: &PgRow,
+        uid: i64,
+        sets: &V,
+        mode: Mode,
+        v: &V,
+    ) -> Result<i64> {
+        let c: i64 = row.get("id");
+        let p: i64 = row.get("project_id");
+        let sid: i64 = row.get("target_schema_id");
+        let base: Option<i64> = row.get("current_release_id");
+        let ver: i64 = row.get("next_version");
+        let k = sqlx::query("SELECT * FROM project_keys WHERE project_id=$1 AND active")
+            .bind(p)
+            .fetch_one(&mut **tx)
+            .await?;
+        let dek = open(
+            &self.root,
+            &format!("{}:{p}:{}", self.deployment, k.get::<i64, _>("version")),
+            k.get("wrapped_key"),
+        )?;
+        let mut refs = vec![];
+        let mut items = vec![];
+        for (name, data) in sets
+            .as_object()
+            .context("sets")?
+            .iter()
+            .collect::<std::collections::BTreeMap<_, _>>()
+        {
+            let did: i64 = sqlx::query_scalar(
+                "SELECT definition_id
+            FROM config_schema_sets m
+            JOIN config_set_definitions d ON d.id=m.definition_id
+            WHERE schema_id=$1 AND d.code=$2",
+            )
+            .bind(sid)
+            .bind(name)
+            .fetch_one(&mut **tx)
+            .await?;
+            let bytes = serde_json::to_vec(data)?;
+            let hash = mac(&self.root, &format!("set:{c}:{name}"), &bytes);
+            let existing: Option<i64> = sqlx::query_scalar(
+                "SELECT v.id
+            FROM config_release_items i
+            JOIN config_revisions v ON v.id=i.revision_id
+            WHERE i.release_id=$1 AND i.definition_id=$2 AND v.content_mac=$3 AND v.schema_id=$4",
+            )
+            .bind(base)
+            .bind(did)
+            .bind(&hash)
+            .bind(sid)
+            .fetch_optional(&mut **tx)
+            .await?;
+            let rev = if let Some(id) = existing {
+                id
+            } else {
+                let id: i64 = sqlx::query_scalar(
+                    "SELECT nextval(pg_get_serial_sequence('config_revisions','id'))",
+                )
+                .fetch_one(&mut **tx)
+                .await?;
+                let cipher = seal(&dek, &format!("{p}:{c}:{name}:{id}"), &bytes)?;
+                sqlx::query("INSERT INTO
+            config_revisions(id,project_id,cluster_id,definition_id,schema_id,revision_no,ciphertext,content_mac,key_id,created_by)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
+            .bind(id)
+            .bind(p)
+            .bind(c)
+            .bind(did)
+            .bind(sid)
+            .bind(ver)
+            .bind(cipher)
+            .bind(&hash)
+            .bind(k.get::<i64,_>("id"))
+            .bind(uid)
+            .execute(&mut **tx).await?;
+                id
+            };
+            refs.push((name, rev, hash));
+            items.push((did, rev))
+        }
+        let mode = serde_json::to_value(mode)?;
+        let mode = mode.as_str().unwrap();
+        let hash = mac(
+            &self.root,
+            "manifest",
+            &serde_json::to_vec(&(c, ver, sid, schema(tx, sid).await?.1, mode, refs))?,
+        );
+        let rid: i64 = sqlx::query_scalar("INSERT INTO
+            config_releases(cluster_id,application_id,schema_id,version,base_release_id,rollback_of,manifest_mac,mode,reason,created_by)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+            RETURNING id")
+            .bind(c)
+            .bind(row.get::<i64,_>("application_id"))
+            .bind(sid)
+            .bind(ver)
+            .bind(base)
+            .bind(id(v,"rollback_of").ok())
+            .bind(hash)
+            .bind(mode)
+            .bind(string(v,"reason")?)
+            .bind(uid)
+            .fetch_one(&mut **tx).await?;
+        for (did, rev) in items {
+            sqlx::query("INSERT INTO config_release_items VALUES($1,$2,$3,$4,$5)")
+                .bind(c)
+                .bind(rid)
+                .bind(did)
+                .bind(rev)
+                .bind(sid)
+                .execute(&mut **tx)
+                .await?;
+        }
+        Ok(rid)
+    }
+    pub async fn read(&self, uid: i64, v: &V, action: &str) -> Result<V> {
+        let c = id(v, "cluster_id")?;
+        let mut tx = self.db.begin().await?;
+        let row = authorize(
+            &mut tx,
+            uid,
+            c,
+            if action == "audit" { "audit" } else { "read" },
+        )
+        .await?;
+        let before = id(v, "before").unwrap_or(i64::MAX);
+        let sid: i64 = row.get("target_schema_id");
+        let (s, contract) = schema(&mut tx, sid).await?;
+        let current: Option<i64> = row.get("current_release_id");
+        let pending: Option<i64> = row.get("pending_release_id");
+        let mut out = json!({"cluster_id":c.to_string(),"current":current.map(|n|n.to_string()),"pending":pending.map(|n|n.to_string()),"contract":contract});
+        match action {
+            "schema" => {
+                let mut rules = serde_json::to_value(&s)?;
+                for def in rules.as_object_mut().context("rules")?.values_mut() {
+                    for field in def["fields"]
+                        .as_object_mut()
+                        .context("fields")?
+                        .values_mut()
+                    {
+                        if field["editable"] != true {
+                            field.as_object_mut().context("rule")?.remove("choices");
+                        }
+                    }
+                }
+                out["rules"] = rules;
+            }
+            "audit" => {
+                out["items"] = V::Array(
+                    sqlx::query_scalar(include_str!("../sql/audit.sql"))
+                        .bind(c)
+                        .bind(before)
+                        .fetch_all(&mut *tx)
+                        .await?,
+                )
+            }
+            "history" => {
+                out["items"] = V::Array(
+                    sqlx::query_scalar(include_str!("../sql/history.sql"))
+                        .bind(c)
+                        .bind(before)
+                        .fetch_all(&mut *tx)
+                        .await?,
+                )
+            }
+            "clients" => {
+                out["items"] = V::Array(
+                    sqlx::query_scalar(include_str!("../sql/clients.sql"))
+                        .bind(c)
+                        .fetch_all(&mut *tx)
+                        .await?,
+                )
+            }
+            "instances" => {
+                tx.commit().await?;
+                out["items"] = self.instances(c).await.unwrap_or(V::Null);
+                return Ok(out);
+            }
+            "current" => {
+                out["values"] = json!({});
+                if let Some(rid) = v
+                    .get("release_id")
+                    .map(|_| id(v, "release_id"))
+                    .transpose()?
+                    .or(current)
+                {
+                    let snap = self.snapshot(&mut tx, &row, rid).await?;
+                    let old_sid = sqlx::query_scalar(
+                        "SELECT schema_id FROM config_releases WHERE cluster_id=$1 AND id=$2",
+                    )
+                    .bind(c)
+                    .bind(rid)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                    out["version"] = json!(snap.version);
+                    out["values"] =
+                        visible(&s, &visible(&schema(&mut tx, old_sid).await?.0, &snap.sets));
+                }
+            }
+            _ => anyhow::bail!("invalid"),
+        }
+        Ok(out)
+    }
+    pub async fn change(&self, uid: i64, v: &V, op: &str, ops: bool) -> Result<V> {
+        let c = id(v, "cluster_id")?;
+        let mut tx = self.db.begin().await?;
+        let cap = match op {
+            "activate" | "cancel" => "activate",
+            "preview" | "publish" if v.get("rollback_of").is_some() => "rollback",
+            "preview" | "publish" if ops => "import",
+            "preview" | "publish" => "publish",
+            _ => anyhow::bail!("invalid"),
+        };
+        let row = authorize(&mut tx, uid, c, cap).await?;
+        authorize(&mut tx, uid, c, "read").await?;
+        if cap == "rollback" {
+            authorize(&mut tx, uid, c, "publish").await?;
+        }
+        let p: i64 = row.get("project_id");
+        let sid: i64 = row.get("target_schema_id");
+        let epoch: i64 = row.get("auth_epoch");
+        let current: Option<i64> = row.get("current_release_id");
+        let pending: Option<i64> = row.get("pending_release_id");
+        let req = string(v, "request_id")?;
+        ensure!((8..=128).contains(&req.len()), "request_id");
+        let mut semantic = v.clone();
+        semantic.as_object_mut().unwrap().remove("preview_token");
+        let fingerprint = mac(&self.root, cap, &serde_json::to_vec(&semantic)?);
+        if let Some(old) = sqlx::query(
+            "SELECT mac,result
+            FROM idempotency_records
+            WHERE operator_id=$1 AND cluster_id=$2 AND operation=$3 AND request_id=$4",
+        )
+        .bind(uid)
+        .bind(c)
+        .bind(op)
+        .bind(req)
+        .fetch_optional(&mut *tx)
+        .await?
+        {
+            ensure!(old.get::<String, _>("mac") == fingerprint, "conflict");
+            return Ok(old.get("result"));
+        }
+        ensure!(
+            v.get("expected_release_id") == Some(&json!(current.map(|n| n.to_string()))),
+            "conflict"
+        );
+        let (rid, event, paths) = if op == "activate" || op == "cancel" {
+            let rid = id(v, "pending_id")?;
+            ensure!(Some(rid) == pending, "conflict");
+            if op == "activate" {
+                ensure!(v["drained"] == true, "drain required");
+                let candidate = self.snapshot(&mut tx, &row, rid).await?;
+                self.compatible(&mut tx, &row, &candidate.contract).await?;
+            }
+            (
+                rid,
+                if op == "activate" {
+                    "activated"
+                } else {
+                    "cancelled"
+                },
+                vec![],
+            )
+        } else {
+            ensure!(pending.is_none(), "conflict");
+            let (s, contract) = schema(&mut tx, sid).await?;
+            let mut old = json!({});
+            let mut migration = false;
+            if let Some(id) = current {
+                let snap = self.snapshot(&mut tx, &row, id).await?;
+                migration = snap.contract != contract;
+                old = snap.sets;
+            }
+            ensure!(!migration || cap == "import", "import required");
+            let new = if cap == "import" {
+                v["sets"].clone()
+            } else if cap == "rollback" {
+                let target = id(v, "rollback_of")?;
+                let target_schema: i64 = sqlx::query_scalar(
+                    "SELECT schema_id
+            FROM config_releases r
+            JOIN release_events e ON e.release_id=r.id
+            WHERE r.cluster_id=$1 AND r.id=$2 AND e.action='activated'",
+                )
+                .bind(c)
+                .bind(target)
+                .fetch_one(&mut *tx)
+                .await?;
+                let past = self.snapshot(&mut tx, &row, target).await?;
+                candidate(
+                    &s,
+                    &old,
+                    &visible(
+                        &s,
+                        &visible(&schema(&mut tx, target_schema).await?.0, &past.sets),
+                    ),
+                )?
+            } else {
+                candidate(&s, &old, &v["changes"])?
+            };
+            validate(&s, &new)?;
+            self.compatible(&mut tx, &row, &contract).await?;
+            ensure!(new != old || migration, "unchanged");
+            let (mut mode, paths) = difference(&s, &old, &new);
+            if migration {
+                mode = Mode::Coordinated;
+            }
+            let material =
+                serde_json::to_vec(&(uid, c, epoch, sid, current, &contract, &new, &semantic))?;
+            if op == "preview" {
+                let exp = now() + 300;
+                return Ok(
+                    json!({"preview_token":format!("{exp}.{}",mac(&self.root,&format!("preview:{cap}:{exp}"),&material)),"mode":mode,"paths":paths,"before":if migration{json!({})}else{visible(&s,&old)},"after":visible(&s,&new)}),
+                );
+            }
+            let (exp, tag) = string(v, "preview_token")?
+                .split_once('.')
+                .context("preview")?;
+            ensure!(
+                exp.parse::<u64>()? >= now()
+                    && mac(&self.root, &format!("preview:{cap}:{exp}"), &material) == tag,
+                "conflict"
+            );
+            let rid = self.store(&mut tx, &row, uid, &new, mode, v).await?;
+            (
+                rid,
+                if mode == Mode::Coordinated {
+                    "prepared"
+                } else {
+                    "activated"
+                },
+                paths,
+            )
+        };
+        let result = json!({"release_id":rid.to_string(),"event":event,"paths":paths});
+        sqlx::query("INSERT INTO release_events(release_id,action,operator_id) VALUES($1,$2,$3)")
+            .bind(rid)
+            .bind(event)
+            .bind(uid)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE clusters
+            SET next_version=next_version+$2,current_release_id=CASE WHEN $3='activated' THEN $4 ELSE
+            current_release_id END,pending_release_id=CASE WHEN $3='prepared' THEN $4 ELSE NULL END
+            WHERE id=$1")
+            .bind(c)
+            .bind(if op=="publish"{1i64}else{0})
+            .bind(event)
+            .bind(rid)
+            .execute(&mut *tx).await?;
+        audit(&mut tx, Some(p), Some(c), uid, op, result.clone()).await?;
+        sqlx::query("INSERT INTO idempotency_records VALUES($1,$2,$3,$4,$5,$6)")
+            .bind(uid)
+            .bind(c)
+            .bind(op)
+            .bind(req)
+            .bind(fingerprint)
+            .bind(&result)
+            .execute(&mut *tx)
+            .await?;
+        // Permissions may have expired during encryption or compatibility checks.
+        authorize(&mut tx, uid, c, cap).await?;
+        authorize(&mut tx, uid, c, "read").await?;
+        if cap == "rollback" {
+            authorize(&mut tx, uid, c, "publish").await?;
+        }
+        tx.commit().await?;
+        if event == "activated" {
+            self.notify(c).await;
+        }
+        Ok(result)
+    }
+}

@@ -1,0 +1,40 @@
+name: meridian
+services:
+  server:
+    build:
+      context: ..
+      dockerfile: backend/Dockerfile
+    image: meridian-server:local
+    user: "${MERIDIAN_UID:-10001}:${MERIDIAN_GID:-10001}"
+    ulimits:
+      nofile:
+        soft: 8192
+        hard: 8192
+    environment:
+      MERIDIAN_DEPLOYMENT: ${MERIDIAN_DEPLOYMENT:?set deployment}
+      MERIDIAN_DATABASE_FILE: /run/secrets/database
+      MERIDIAN_REDIS_FILE: /run/secrets/redis
+      MERIDIAN_KEY_FILE: /run/secrets/master
+      MERIDIAN_ORIGIN: ${MERIDIAN_ORIGIN:-http://meridian.localhost:8608}
+    secrets: [database, redis, master]
+    ports:
+      - "127.0.0.1:6622:6622"
+    restart: unless-stopped
+  console:
+    build:
+      context: ..
+      dockerfile: frontend/apps/console/Dockerfile
+    image: meridian-ui:local
+    environment:
+      MERIDIAN_ADMIN: http://server:6621
+    ports:
+      - "127.0.0.1:8608:8608"
+    depends_on: [server]
+    restart: unless-stopped
+secrets:
+  database:
+    file: ${MERIDIAN_DATABASE_FILE:?set database file}
+  redis:
+    file: ${MERIDIAN_REDIS_FILE:?set redis file}
+  master:
+    file: ${MERIDIAN_KEY_FILE:?set key file}

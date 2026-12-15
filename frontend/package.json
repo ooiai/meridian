@@ -1,0 +1,13 @@
+{
+  "name": "meridian-ui",
+  "private": true,
+  "packageManager": "pnpm@12.29.0",
+  "scripts": {
+    "dev:console": "pnpm --filter @ooiai/meridian-console dev",
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck"
+  },
+  "devDependencies": {
+    "turbo": "2.11.14"
+  }
+}

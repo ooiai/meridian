@@ -1,0 +1,15 @@
+[package]
+name = "meridian"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow.workspace = true
+tokio.workspace = true
+meridian-http.workspace = true
+meridian-infra.workspace = true
+meridian-domain.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+hex.workspace = true
+rand.workspace = true

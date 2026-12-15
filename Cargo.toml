@@ -1,0 +1,29 @@
+[workspace]
+members = ["backend/bin/meridian", "backend/crates/*", "sdk/rust/*"]
+default-members = ["backend/bin/meridian"]
+resolver = "2"
+
+[workspace.dependencies]
+meridian-protocol = { version = "0.1.0", path = "sdk/rust/meridian-protocol" }
+meridian-domain = { path = "backend/crates/domain" }
+meridian-infra = { path = "backend/crates/infra" }
+meridian-http = { path = "backend/crates/api-http" }
+anyhow = "1"
+axum = "0.8"
+redis = { version = "0.32", features = ["tokio-comp","connection-manager"] }
+sqlx = { version = "0.8", default-features = false, features = ["postgres","runtime-tokio-rustls","migrate","macros","json"] }
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+sha2 = "0.10"
+hex = "0.4"
+rand = "0.8"
+hmac = "0.12"
+aes-gcm = "0.10"
+argon2 = "0.5"
+futures-util = "0.3"
+tower-http = {version="0.6",features=["set-header","limit"]}
+
+[profile.dev]
+debug = 0

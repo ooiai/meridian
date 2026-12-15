@@ -1,0 +1,5 @@
+{
+ "op":"create","project":"sample","environment":"development","application":"worker","cluster":"default",
+ "login":"developer","production":false,"version":"1",
+ "schema":{"runtime":{"required":true,"fields":{"label":{"kind":"string","editable":true,"max":80,"mode":"hot"},"parallelism":{"kind":"integer","min":1,"max":32,"mode":"restart"}}}}
+}

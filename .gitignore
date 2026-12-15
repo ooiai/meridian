@@ -1,0 +1,17 @@
+target/
+node_modules/
+dist/
+.env*
+*.secret
+*.key
+*.log
+.tanstack/
+.turbo/
+test-results/
+playwright-report/
+.lab/
+__pycache__/
+.ruff_cache/
+.vite/
+
+**/.vite/

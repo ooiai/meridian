@@ -1,0 +1,194 @@
+use super::*;
+use futures_util::StreamExt;
+use redis::AsyncCommands;
+use tokio::time::timeout;
+impl Service {
+    async fn commands(&self) -> redis::RedisResult<redis::aio::ConnectionManager> {
+        self.commands
+            .get_or_try_init(|| async {
+                let config = redis::aio::ConnectionManagerConfig::new()
+                    .set_number_of_retries(1)
+                    .set_connection_timeout(Duration::from_millis(400));
+                redis::aio::ConnectionManager::new_with_config(self.cache.clone(), config).await
+            })
+            .await
+            .cloned()
+    }
+    fn channel(&self) -> String {
+        format!("meridian:{}:changed", self.deployment)
+    }
+    pub(super) async fn notify(&self, c: i64) {
+        let _ = self.wake.send(c);
+        let _ = timeout(Duration::from_millis(500), async {
+            self.commands()
+                .await?
+                .publish::<_, _, i64>(self.channel(), c)
+                .await
+        })
+        .await;
+    }
+    pub async fn subscribe(self) {
+        loop {
+            if let Ok(mut stream) = self.cache.get_async_pubsub().await
+                && stream.subscribe(self.channel()).await.is_ok()
+            {
+                let _ = self.wake.send(0);
+                while let Some(m) = stream.on_message().next().await {
+                    if let Ok(c) = m.get_payload::<i64>() {
+                        let _ = self.wake.send(c);
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+    async fn authenticate(&self, tx: &mut Tx<'_>, req: &Request, secret: &str) -> Result<PgRow> {
+        ensure!(req.deployment == self.deployment, "forbidden");
+        let c = req.scope.cluster.parse::<i64>()?;
+        let r = sqlx::query(&format!("{ACTIVE} AND EXISTS(SELECT
+            FROM clients l
+            JOIN client_credentials k ON k.client_id=l.id
+            WHERE l.enabled AND l.cluster_id=c.id AND l.instance_id=$2 AND k.digest=$3 AND k.revoked_at
+            IS NULL AND k.valid_from<=clock_timestamp() AND k.expires_at>clock_timestamp())"))
+            .bind(c)
+            .bind(&req.instance)
+            .bind(digest(secret))
+            .fetch_optional(&mut **tx).await?.context("unauthorized")?;
+        ensure!(req.scope == scope(&r), "forbidden");
+        Ok(r)
+    }
+    pub async fn machine(&self, req: Request, secret: &str, op: &str) -> Result<V> {
+        let c = req.scope.cluster.parse::<i64>()?;
+        let mut rx = self.wake.subscribe();
+        let mut waited = false;
+        loop {
+            let mut tx = self.db.begin().await?;
+            let r = self.authenticate(&mut tx, &req, secret).await?;
+            let current = r
+                .get::<Option<i64>, _>("current_release_id")
+                .context("unpublished")?;
+            let meta = sqlx::query(
+                "SELECT version,schema_id FROM config_releases WHERE id=$1 AND cluster_id=$2",
+            )
+            .bind(current)
+            .bind(c)
+            .fetch_one(&mut *tx)
+            .await?;
+            let version = meta.get::<i64, _>("version").to_string();
+            if op == "report" {
+                ensure!(
+                    STATES.contains(&req.status.as_str())
+                        && code(&req.instance)
+                        && req.run_id.len() == 32
+                        && req.run_id.bytes().all(|b| b.is_ascii_hexdigit())
+                        && req.build.len() <= 100
+                        && req.supported.len() <= 32,
+                    "invalid"
+                );
+                for n in [&req.observed, &req.applied].into_iter().flatten() {
+                    sqlx::query(
+                        "SELECT 1
+            FROM config_releases r
+            JOIN release_events e ON r.id=e.release_id
+            WHERE cluster_id=$1 AND version=$2 AND e.action='activated'",
+                    )
+                    .bind(c)
+                    .bind(n.parse::<i64>()?)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                }
+                tx.commit().await?;
+                timeout(Duration::from_secs(2), self.report(c, &req)).await??;
+                return Ok(json!({"version":version}));
+            }
+            let contract = schema(&mut tx, meta.get("schema_id")).await?.1;
+            let changed = req.observed.as_ref() != Some(&version);
+            match op {
+                "get" => {
+                    ensure!(req.supported.contains(&contract), "incompatible");
+                    let snap = self.snapshot(&mut tx, &r, current).await?;
+                    self.authenticate(&mut tx, &req, secret).await?;
+                    return Ok(serde_json::to_value(snap)?);
+                }
+                "wait" if !changed && !waited => {
+                    tx.commit().await?;
+                    let _permit = self.waits.clone().try_acquire_owned().context("busy")?;
+                    let _ = timeout(Duration::from_secs(25 + rand::random::<u64>() % 6), async {
+                        while let Ok(scope) = rx.recv().await {
+                            if scope == 0 || scope == c {
+                                break;
+                            }
+                        }
+                    })
+                    .await;
+                    waited = true;
+                }
+                "wait" | "version" => {
+                    return Ok(
+                        json!({"version":version,"release_id":current.to_string(),"contract":contract,"changed":changed}),
+                    );
+                }
+                _ => anyhow::bail!("invalid"),
+            }
+        }
+    }
+    async fn report(&self, c: i64, req: &Request) -> Result<()> {
+        let mut conn = self.commands().await?;
+        let key = format!("meridian:{}:{c}:instances", self.deployment);
+        let t: (i64, i64) = redis::cmd("TIME").query_async(&mut conn).await?;
+        let member = format!("{key}:{}:{}", req.instance, req.run_id);
+        let data = json!({"instance":req.instance,"run_id":req.run_id,"build":req.build,"supported":req.supported,"observed":req.observed,"applied":req.applied,"status":req.status,"time":t.0});
+        redis::pipe()
+            .atomic()
+            .set_ex(&member, data.to_string(), 90)
+            .ignore()
+            .zadd(&key, &member, t.0)
+            .ignore()
+            .cmd("ZREMRANGEBYSCORE")
+            .arg(&key)
+            .arg("-inf")
+            .arg(t.0 - 90)
+            .ignore()
+            .cmd("ZREMRANGEBYRANK")
+            .arg(&key)
+            .arg(0)
+            .arg(-10001)
+            .ignore()
+            .expire(&key, 100)
+            .ignore()
+            .query_async::<()>(&mut conn)
+            .await?;
+        Ok(())
+    }
+    pub(super) async fn instances(&self, c: i64) -> Result<V> {
+        timeout(Duration::from_secs(2), async {
+            let mut conn = self.commands().await?;
+            let key = format!("meridian:{}:{c}:instances", self.deployment);
+            let keys: Vec<String> = conn.zrevrange(key, 0, 9999).await?;
+            if keys.is_empty() {
+                return Ok(json!([]));
+            }
+            let t: (i64, i64) = redis::cmd("TIME").query_async(&mut conn).await?;
+            let data: Vec<Option<String>> =
+                redis::cmd("MGET").arg(keys).query_async(&mut conn).await?;
+            let mut items = vec![];
+            let mut counts = std::collections::HashMap::new();
+            for d in data.into_iter().flatten() {
+                let mut v: V = serde_json::from_str(&d)?;
+                if v["time"].as_i64().unwrap_or_default() < t.0 - 30 {
+                    v["status"] = json!("offline")
+                } else {
+                    *counts.entry(v["instance"].clone()).or_insert(0) += 1
+                }
+                items.push(v)
+            }
+            for v in &mut items {
+                if v["status"] != "offline" && counts.get(&v["instance"]).is_some_and(|x| *x > 1) {
+                    v["status"] = json!("identity_conflict")
+                }
+            }
+            Ok(V::Array(items))
+        })
+        .await?
+    }
+}

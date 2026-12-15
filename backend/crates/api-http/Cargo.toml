@@ -1,0 +1,15 @@
+[package]
+name = "meridian-http"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+axum.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+meridian-infra.workspace = true
+meridian-domain.workspace = true
+meridian-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tower-http.workspace = true

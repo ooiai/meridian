@@ -1,0 +1,12 @@
+*
+!Cargo.toml
+!Cargo.lock
+!backend/**
+!sdk/**
+!frontend/package.json
+!frontend/pnpm-*.yaml
+!frontend/apps/console/src/**
+!frontend/apps/console/scripts/**
+!frontend/apps/console/package.json
+!frontend/apps/console/*.ts
+!frontend/apps/console/tsconfig.json

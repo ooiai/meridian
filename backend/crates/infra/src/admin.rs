@@ -1,0 +1,349 @@
+use super::*;
+
+async fn grant(
+    tx: &mut Tx<'_>,
+    p: i64,
+    c: i64,
+    uid: i64,
+    caps: &[String],
+    hours: Option<i64>,
+) -> Result<()> {
+    ensure!(hours.is_none_or(|h| (1..=720).contains(&h)), "invalid");
+    let mid: i64 = sqlx::query_scalar(
+        "INSERT INTO project_members(project_id,operator_id) VALUES($1,$2) ON
+            CONFLICT(project_id,operator_id) DO UPDATE
+            SET enabled=true
+            RETURNING id",
+    )
+    .bind(p)
+    .bind(uid)
+    .fetch_one(&mut **tx)
+    .await?;
+    sqlx::query(
+        "UPDATE project_grants
+            SET revoked_at=now()
+            WHERE member_id=$1 AND cluster_id=$2 AND revoked_at IS NULL",
+    )
+    .bind(mid)
+    .bind(c)
+    .execute(&mut **tx)
+    .await?;
+    for cap in caps {
+        sqlx::query(
+            "INSERT INTO project_grants(project_id,cluster_id,member_id,capability,expires_at)
+            VALUES($1,$2,$3,$4,now()+$5::bigint*interval '1 hour')",
+        )
+        .bind(p)
+        .bind(c)
+        .bind(mid)
+        .bind(cap)
+        .bind(hours)
+        .execute(&mut **tx)
+        .await?;
+    }
+    sqlx::query("UPDATE projects SET auth_epoch=auth_epoch+1 WHERE id=$1")
+        .bind(p)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+impl Service {
+    pub(super) async fn rotate_key(&self, tx: &mut Tx<'_>, p: i64) -> Result<()> {
+        sqlx::query("UPDATE project_keys SET active=false WHERE project_id=$1")
+            .bind(p)
+            .execute(&mut **tx)
+            .await?;
+        let version: i64 = sqlx::query_scalar(
+            "SELECT coalesce(max(version),0)+1 FROM project_keys WHERE project_id=$1",
+        )
+        .bind(p)
+        .fetch_one(&mut **tx)
+        .await?;
+        let wrapped = seal(
+            &self.root,
+            &format!("{}:{p}:{version}", self.deployment),
+            &random(),
+        )?;
+        sqlx::query("INSERT INTO project_keys(project_id,version,wrapped_key) VALUES($1,$2,$3)")
+            .bind(p)
+            .bind(version)
+            .bind(wrapped)
+            .execute(&mut **tx)
+            .await?;
+        Ok(())
+    }
+    pub async fn provision(&self, actor: i64, v: &V) -> Result<V> {
+        let op = string(v, "op")?;
+        let mut tx = self.db.begin().await?;
+        sqlx::query("SELECT 1 FROM operators WHERE id=$1 AND enabled AND admin FOR SHARE")
+            .bind(actor)
+            .fetch_optional(&mut *tx)
+            .await?
+            .context("forbidden")?;
+        let uid: i64 = sqlx::query_scalar("SELECT id FROM operators WHERE login=$1 AND enabled")
+            .bind(string(v, "login")?)
+            .fetch_one(&mut *tx)
+            .await?;
+        let pc = string(v, "project")?;
+        let mut p: Option<i64> =
+            sqlx::query_scalar("SELECT id FROM projects WHERE code=$1 FOR UPDATE")
+                .bind(pc)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if p.is_none() && op == "create" {
+            let pid = sqlx::query_scalar("INSERT INTO projects(code) VALUES($1) RETURNING id")
+                .bind(pc)
+                .fetch_one(&mut *tx)
+                .await?;
+            self.rotate_key(&mut tx, pid).await?;
+            p = Some(pid)
+        }
+        let p = p.context("project")?;
+        let mut out = json!({});
+        let mut cid = None;
+        match op {
+            "inventory" => cid = Some(inventory::replace(&mut tx, p, actor, v).await?),
+            "rotate-key" => self.rotate_key(&mut tx, p).await?,
+            "freeze" | "unfreeze" => {
+                sqlx::query("UPDATE projects SET enabled=$2,auth_epoch=auth_epoch+1 WHERE id=$1")
+                    .bind(p)
+                    .bind(op == "unfreeze")
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            "create" | "schema" => {
+                let prod = v["production"].as_bool().context("protection")?;
+                let e: i64 = sqlx::query_scalar(
+                    "INSERT INTO environments(project_id,code,production) VALUES($1,$2,$3) ON
+            CONFLICT(project_id,code) DO UPDATE
+            SET code=excluded.code
+            WHERE environments.production=excluded.production
+            RETURNING id",
+                )
+                .bind(p)
+                .bind(string(v, "environment")?)
+                .bind(prod)
+                .fetch_one(&mut *tx)
+                .await?;
+                let a: i64 = sqlx::query_scalar("INSERT INTO applications(project_id,code) VALUES($1,$2) ON CONFLICT(project_id,code) DO
+            UPDATE
+            SET code=excluded.code
+            RETURNING id")
+            .bind(p)
+            .bind(string(v,"application")?)
+            .fetch_one(&mut *tx).await?;
+                let rules: Schema = serde_json::from_value(v["schema"].clone())?;
+                validate_schema(&rules)?;
+                let hash = digest(serde_json::to_vec(&rules)?);
+                let version = id(v, "version")?;
+                let sid = sqlx::query_scalar::<_, i64>("INSERT INTO config_schemas(application_id,version,digest) VALUES($1,$2,$3) ON CONFLICT DO
+            NOTHING
+            RETURNING id")
+            .bind(a)
+            .bind(version)
+            .bind(&hash)
+            .fetch_optional(&mut *tx).await?;
+                let sid = if let Some(sid) = sid {
+                    for (k, d) in &rules {
+                        let did: i64 = sqlx::query_scalar("SELECT id FROM config_set_definitions WHERE application_id=$1 AND code=$2")
+            .bind(a)
+            .bind(k)
+            .fetch_optional(&mut *tx).await?.unwrap_or_default();
+                        let did = if did == 0 {
+                            sqlx::query_scalar("INSERT INTO config_set_definitions(application_id,code) VALUES($1,$2)
+            RETURNING id")
+            .bind(a)
+            .bind(k)
+            .fetch_one(&mut *tx).await?
+                        } else {
+                            did
+                        };
+                        for (name, field) in &d.fields {
+                            if field.editable {
+                                let restricted: bool = sqlx::query_scalar(
+                                    "SELECT EXISTS(SELECT
+            FROM config_schema_sets
+            WHERE definition_id=$1 AND (rules->'fields'->$2::text->>'editable')='false')",
+                                )
+                                .bind(did)
+                                .bind(name)
+                                .fetch_one(&mut *tx)
+                                .await?;
+                                ensure!(!restricted, "protected field");
+                            }
+                        }
+                        sqlx::query("INSERT INTO config_schema_sets(application_id,schema_id,definition_id,rules)
+            VALUES($1,$2,$3,$4)")
+            .bind(a)
+            .bind(sid)
+            .bind(did)
+            .bind(serde_json::to_value(d)?)
+            .execute(&mut *tx).await?;
+                    }
+                    sid
+                } else {
+                    sqlx::query_scalar(
+                        "SELECT id
+            FROM config_schemas
+            WHERE application_id=$1 AND version=$2 AND digest=$3",
+                    )
+                    .bind(a)
+                    .bind(version)
+                    .bind(&hash)
+                    .fetch_one(&mut *tx)
+                    .await?
+                };
+                let c: i64 = if op == "create" {
+                    sqlx::query_scalar("INSERT INTO clusters(project_id,environment_id,application_id,code,target_schema_id)
+            VALUES($1,$2,$3,$4,$5)
+            RETURNING id")
+            .bind(p)
+            .bind(e)
+            .bind(a)
+            .bind(string(v,"cluster")?)
+            .bind(sid)
+            .fetch_one(&mut *tx).await?
+                } else {
+                    sqlx::query_scalar(
+                        "UPDATE clusters
+            SET target_schema_id=$5
+            WHERE project_id=$1 AND environment_id=$2 AND application_id=$3 AND code=$4 AND
+            pending_release_id IS NULL
+            RETURNING id",
+                    )
+                    .bind(p)
+                    .bind(e)
+                    .bind(a)
+                    .bind(string(v, "cluster")?)
+                    .bind(sid)
+                    .fetch_one(&mut *tx)
+                    .await?
+                };
+                sqlx::query(
+                    "INSERT INTO config_sets SELECT $1,application_id,definition_id
+            FROM config_schema_sets
+            WHERE schema_id=$2 ON CONFLICT DO NOTHING",
+                )
+                .bind(c)
+                .bind(sid)
+                .execute(&mut *tx)
+                .await?;
+                if op == "create" {
+                    let capabilities = if prod {
+                        vec!["read", "audit"]
+                    } else {
+                        vec![
+                            "read", "publish", "rollback", "activate", "audit", "issue", "import",
+                        ]
+                    };
+                    let caps: Vec<_> = capabilities.into_iter().map(String::from).collect();
+                    grant(&mut tx, p, c, uid, &caps, None).await?;
+                }
+                cid = Some(c);
+                out = json!({"scope":scope(&sqlx::query(ACTIVE)
+            .bind(c)
+            .fetch_one(&mut *tx).await?),"contract":{"version":version.to_string(),"digest":hash}});
+            }
+            "grant" => {
+                ensure!(v.get("hours").is_none_or(V::is_i64), "invalid");
+                let c = id(v, "cluster_id")?;
+                sqlx::query("SELECT id FROM clusters WHERE project_id=$1 AND id=$2 FOR UPDATE")
+                    .bind(p)
+                    .bind(c)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                let caps: Vec<String> = serde_json::from_value(v["capabilities"].clone())?;
+                grant(&mut tx, p, c, uid, &caps, v["hours"].as_i64()).await?;
+                cid = Some(c)
+            }
+            _ => anyhow::bail!("unknown command"),
+        }
+        audit(
+            &mut tx,
+            Some(p),
+            cid,
+            actor,
+            op,
+            json!({"target":uid.to_string(),"hours":v.get("hours"),"capabilities":v.get("capabilities")}),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(out)
+    }
+    pub async fn credential(&self, uid: i64, v: &V) -> Result<V> {
+        let c = id(v, "cluster_id")?;
+        let mut tx = self.db.begin().await?;
+        let row = authorize(&mut tx, uid, c, "issue").await?;
+        let p: i64 = row.get("project_id");
+        let instance = string(v, "instance")?;
+        let mut out = json!({});
+        let op = string(v, "op")?;
+        ensure!(code(instance), "invalid");
+        match op {
+            "issue" | "rotate" => {
+                let client: i64 = sqlx::query_scalar(
+                    "INSERT INTO clients(cluster_id,instance_id) VALUES($1,$2) ON
+            CONFLICT(cluster_id,instance_id) DO UPDATE
+            SET enabled=true
+            RETURNING id",
+                )
+                .bind(c)
+                .bind(instance)
+                .fetch_one(&mut *tx)
+                .await?;
+                let count: i64 = sqlx::query_scalar(
+                    "SELECT count(*)
+            FROM client_credentials
+            WHERE client_id=$1 AND revoked_at IS NULL AND expires_at>now()",
+                )
+                .bind(client)
+                .fetch_one(&mut *tx)
+                .await?;
+                ensure!(
+                    (op == "issue" && count == 0) || (op == "rotate" && count == 1),
+                    "conflict"
+                );
+                let secret = token();
+                let public = token()[..16].to_owned();
+                sqlx::query(
+                    "INSERT INTO client_credentials(public_id,client_id,digest,expires_at)
+            VALUES($1,$2,$3,now()+$4*interval '1 hour')",
+                )
+                .bind(&public)
+                .bind(client)
+                .bind(digest(&secret))
+                .bind(v["hours"].as_f64().unwrap_or(24.).clamp(0.1, 720.))
+                .execute(&mut *tx)
+                .await?;
+                out = json!({"production":row.get::<bool,_>("production"),"credential":secret,"public_id":public,"scope":scope(&row),"deployment":self.deployment,"instance":instance,"contract":schema(&mut tx,row.get("target_schema_id")).await?.1})
+            }
+            "revoke" => {
+                let res = sqlx::query(
+                    "UPDATE client_credentials k
+            SET revoked_at=now()
+            FROM clients l
+            WHERE k.client_id=l.id AND l.cluster_id=$1 AND l.instance_id=$2 AND k.public_id=$3 AND
+            k.revoked_at IS NULL",
+                )
+                .bind(c)
+                .bind(instance)
+                .bind(string(v, "public_id")?)
+                .execute(&mut *tx)
+                .await?;
+                ensure!(res.rows_affected() == 1, "unknown credential")
+            }
+            _ => anyhow::bail!("credential"),
+        }
+        audit(
+            &mut tx,
+            Some(p),
+            Some(c),
+            uid,
+            op,
+            json!({"instance":instance,"key":out.get("public_id").or(v.get("public_id"))}),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(out)
+    }
+}

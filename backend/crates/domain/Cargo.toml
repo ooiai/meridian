@@ -1,0 +1,10 @@
+[package]
+name = "meridian-domain"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+meridian-protocol.workspace = true
+anyhow.workspace = true
