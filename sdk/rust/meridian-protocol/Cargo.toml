@@ -1,7 +1,13 @@
 [package]
-name = "meridian-protocol"
-version = "0.1.0"
-edition = "2024"
+name = "meridian-config-protocol"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license = "MIT"
+description = "Wire types for Meridian configuration snapshots, contracts and instance reports"
+readme = "README.md"
+include = ["src/**", "README.md", "LICENSE*"]
+publish = ["crates-io"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

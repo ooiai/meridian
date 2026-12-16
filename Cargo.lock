@@ -1017,12 +1017,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "meridian-client"
+name = "meridian-config-client"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "hex",
- "meridian-protocol",
+ "meridian-config-protocol",
  "rand 0.8.6",
  "reqwest",
  "serde",
@@ -1031,11 +1031,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "meridian-config-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "meridian-domain"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "meridian-protocol",
+ "meridian-config-protocol",
  "serde",
  "serde_json",
 ]
@@ -1046,9 +1054,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "meridian-config-protocol",
  "meridian-domain",
  "meridian-infra",
- "meridian-protocol",
  "serde",
  "serde_json",
  "tokio",
@@ -1065,8 +1073,8 @@ dependencies = [
  "futures-util",
  "hex",
  "hmac",
+ "meridian-config-protocol",
  "meridian-domain",
- "meridian-protocol",
  "rand 0.8.6",
  "redis",
  "serde",
@@ -1074,14 +1082,6 @@ dependencies = [
  "sha2",
  "sqlx",
  "tokio",
-]
-
-[[package]]
-name = "meridian-protocol"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -1226,9 +1226,9 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkcs1"

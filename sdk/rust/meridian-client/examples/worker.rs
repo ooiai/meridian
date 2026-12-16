@@ -1,4 +1,4 @@
-use meridian_client::{Apply, MeridianClient};
+use meridian_config_client::{Apply, MeridianClient};
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
     let mut client = MeridianClient::new(
