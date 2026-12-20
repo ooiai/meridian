@@ -1,0 +1,19 @@
+# Copy to /etc/meridian/config.yml (0600). Supply real container-reachable URLs.
+server:
+  deployment: production
+  origin: https://meridian.example.com
+  admin_bind: 0.0.0.0:6621
+  machine_bind: 0.0.0.0:6622
+database:
+  url: postgres://meridian@db.example.invalid:5432/meridian
+  max_connections: 20
+  min_connections: 2
+redis:
+  url: redis://cache.example.invalid:6379/0
+security:
+  master_key_file: master.key
+admin:
+  username: admin
+  password_file: admin.secret
+log:
+  level: info

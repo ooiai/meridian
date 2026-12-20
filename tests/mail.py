@@ -12,6 +12,7 @@ import uuid
 import json
 import requests
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 from integration import admin, session, request
 
 assert os.environ["MERIDIAN_DEPLOYMENT"].startswith("local-test")
@@ -67,7 +68,7 @@ def send(base, tag, i):
                     "-h",
                     "127.0.0.1",
                     "-p",
-                    "35471",
+                    str(database.port),
                     "-d",
                     "stackloom_test",
                     "-U",
@@ -77,7 +78,7 @@ def send(base, tag, i):
                     "-c",
                     sql,
                 ],
-                env={**os.environ, "PGPASSWORD": (lab / "db").read_text().strip()},
+                env={**os.environ, "PGPASSWORD": unquote(database.password)},
                 check=True,
                 stdout=subprocess.DEVNULL,
             )
@@ -112,6 +113,10 @@ with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Mail) as smtp:
     import yaml
 
     cfg = yaml.safe_load((lab / "fixture.yml").read_text())
+    database = urlsplit(cfg["base-database"]["url"])
+    assert database.hostname == "127.0.0.1" and database.path == "/stackloom_test"
+    center = urlsplit(Path(os.environ["MERIDIAN_DATABASE_FILE"]).read_text().strip())
+    assert database.port and database.port == center.port and database.password
     profile = cfg["auth-clients"][0]
     cfg["email"].update(
         debug=False,

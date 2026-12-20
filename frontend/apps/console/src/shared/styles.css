@@ -401,3 +401,67 @@ ins {
 .table p {
   overflow-wrap: anywhere;
 }
+
+.config-tools,
+.field-info {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+  font-size: 13px;
+  color: #47646e;
+}
+.config-tools input {
+  flex: 1;
+  min-width: 180px;
+}
+.field-info {
+  justify-content: flex-end;
+  overflow-wrap: anywhere;
+}
+.field-info button {
+  padding: 4px 10px;
+}
+.record {
+  margin: 12px 0;
+  padding: 14px;
+  background: #f4f7f7;
+  border-radius: 10px;
+}
+.field small {
+  display: block;
+  font: 12px/1.8 system-ui;
+  color: var(--accent);
+}
+.field textarea {
+  width: 62%;
+  border: 1px solid #cad6d9;
+  padding: 10px;
+  border-radius: 8px;
+  background: white;
+}
+.field span {
+  overflow-wrap: anywhere;
+}
+.dialog .diff {
+  overflow-wrap: anywhere;
+}
+section:has(.config-tools) > .actions {
+  position: sticky;
+  bottom: 0;
+  background: #f4f7f7;
+  padding: 14px 0;
+}
+@media (max-width: 650px) {
+  .field {
+    flex-wrap: wrap;
+  }
+  .field input:not([type="checkbox"]),
+  .field textarea {
+    flex: 1 1 100%;
+  }
+  .actions {
+    flex-wrap: wrap;
+  }
+}

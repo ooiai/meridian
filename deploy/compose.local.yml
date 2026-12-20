@@ -1,0 +1,12 @@
+# Keep the console off the database network.
+services:
+  server:
+    environment:
+      MERIDIAN_LOCAL_DOCKER: "1"
+    ports:
+      - "127.0.0.1:6621:6621"
+    networks: [default, bundled]
+networks:
+  bundled:
+    external: true
+    name: meridian-local-data

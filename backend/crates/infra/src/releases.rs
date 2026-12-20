@@ -192,6 +192,10 @@ impl Service {
             if action == "audit" { "audit" } else { "read" },
         )
         .await?;
+        let managed = v.get("managed") == Some(&V::Bool(true));
+        if managed {
+            authorize(&mut tx, uid, c, "import").await?;
+        }
         let before = id(v, "before").unwrap_or(i64::MAX);
         let sid: i64 = row.get("target_schema_id");
         let (s, contract) = schema(&mut tx, sid).await?;
@@ -207,7 +211,7 @@ impl Service {
                         .context("fields")?
                         .values_mut()
                     {
-                        if field["editable"] != true {
+                        if field["editable"] != true && (!managed || field["access"] != "managed") {
                             field.as_object_mut().context("rule")?.remove("choices");
                         }
                     }
@@ -262,8 +266,24 @@ impl Service {
                     .fetch_one(&mut *tx)
                     .await?;
                     out["version"] = json!(snap.version);
-                    out["values"] =
-                        visible(&s, &visible(&schema(&mut tx, old_sid).await?.0, &snap.sets));
+                    let original = schema(&mut tx, old_sid).await?.0;
+                    out["values"] = project(&s, &project(&original, &snap.sets, managed), managed);
+                    if managed && sid == old_sid {
+                        out["rules"] = serde_json::to_value(&s)?;
+                        out["secrets"] = secrets(&s, &snap.sets);
+                        if let Some(next) = pending
+                            && Some(rid) == current
+                        {
+                            let proposed = self.snapshot(&mut tx, &row, next).await?;
+                            if proposed.contract == snap.contract {
+                                let (_, paths) = difference(&s, &snap.sets, &proposed.sets);
+                                out["proposed"] = json!({
+                                    "paths":paths,"values":project(&s,&proposed.sets,true),
+                                    "secrets":secrets(&s,&proposed.sets)
+                                });
+                            }
+                        }
+                    }
                 }
             }
             _ => anyhow::bail!("invalid"),
@@ -273,6 +293,7 @@ impl Service {
     pub async fn change(&self, uid: i64, v: &V, op: &str, ops: bool) -> Result<V> {
         let c = id(v, "cluster_id")?;
         let mut tx = self.db.begin().await?;
+        let managed = !ops && v.get("managed") == Some(&V::Bool(true));
         let cap = match op {
             "activate" | "cancel" => "activate",
             "preview" | "publish" if v.get("rollback_of").is_some() => "rollback",
@@ -282,6 +303,9 @@ impl Service {
         };
         let row = authorize(&mut tx, uid, c, cap).await?;
         authorize(&mut tx, uid, c, "read").await?;
+        if managed {
+            authorize(&mut tx, uid, c, "import").await?;
+        }
         if cap == "rollback" {
             authorize(&mut tx, uid, c, "publish").await?;
         }
@@ -357,16 +381,22 @@ impl Service {
                 .fetch_one(&mut *tx)
                 .await?;
                 let past = self.snapshot(&mut tx, &row, target).await?;
-                candidate(
-                    &s,
-                    &old,
-                    &visible(
+                if managed {
+                    ensure!(sid == target_schema, "incompatible");
+                    restore(&s, &old, &past.sets)?
+                } else {
+                    candidate(
                         &s,
-                        &visible(&schema(&mut tx, target_schema).await?.0, &past.sets),
-                    ),
-                )?
+                        &old,
+                        &visible(
+                            &s,
+                            &visible(&schema(&mut tx, target_schema).await?.0, &past.sets),
+                        ),
+                    )?
+                }
             } else {
-                candidate(&s, &old, &v["changes"])?
+                ensure!(!managed || current.is_some(), "import required");
+                patch(&s, &old, &v["changes"], managed)?
             };
             validate(&s, &new)?;
             self.compatible(&mut tx, &row, &contract).await?;
@@ -379,9 +409,14 @@ impl Service {
                 serde_json::to_vec(&(uid, c, epoch, sid, current, &contract, &new, &semantic))?;
             if op == "preview" {
                 let exp = now() + 300;
-                return Ok(
-                    json!({"preview_token":format!("{exp}.{}",mac(&self.root,&format!("preview:{cap}:{exp}"),&material)),"mode":mode,"paths":paths,"before":if migration{json!({})}else{visible(&s,&old)},"after":visible(&s,&new)}),
-                );
+                let tag = mac(&self.root, &format!("preview:{cap}:{exp}"), &material);
+                return Ok(json!({
+                    "preview_token":format!("{exp}.{tag}"),
+                    "mode":mode,"paths":paths,
+                    "before":if migration {json!({})} else {project(&s,&old,managed)},
+                    "after":project(&s,&new,managed),
+                    "secrets":if managed {secrets(&s,&new)} else {json!({})}
+                }));
             }
             let (exp, tag) = string(v, "preview_token")?
                 .split_once('.')
@@ -431,6 +466,9 @@ impl Service {
         // Permissions may have expired during encryption or compatibility checks.
         authorize(&mut tx, uid, c, cap).await?;
         authorize(&mut tx, uid, c, "read").await?;
+        if managed {
+            authorize(&mut tx, uid, c, "import").await?;
+        }
         if cap == "rollback" {
             authorize(&mut tx, uid, c, "publish").await?;
         }

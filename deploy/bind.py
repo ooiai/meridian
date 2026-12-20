@@ -28,7 +28,7 @@ def write(path, value):
         f.write(value)
 
 
-def create(bundle):
+def legacy_rules(bundle):
     rules = {}
     for name, data in bundle["sets"].items():
         fields = {}
@@ -51,6 +51,11 @@ def create(bundle):
             if hot:
                 fields[key]["max"] = 128
         rules[name] = dict(required=True, fields=fields)
+    return rules
+
+
+def create(bundle):
+    rules = bundle.get("schema") or legacy_rules(bundle)
     cluster = command(
         "provision",
         dict(
@@ -61,7 +66,7 @@ def create(bundle):
             environment=args.environment,
             cluster=args.cluster,
             production=args.production,
-            version="1",
+            version="2" if "schema" in bundle else "1",
             schema=rules,
         ),
     )
@@ -150,18 +155,27 @@ def bind(cid, bundle, slot):
         deployment["observability"]["metrics_bind"] = (
             f"{address}:{int(port) + slot - 1}"
         )
-    deployment["server"].update(
-        port=args.port + (slot - 1 if not args.mount else 0),
-        host="0.0.0.0" if args.mount else "127.0.0.1",
-    )
+    if not args.preserve_server:
+        deployment["server"].update(
+            port=args.port + (slot - 1 if not args.mount else 0),
+            host="0.0.0.0" if args.mount else "127.0.0.1",
+        )
     if deployment.get("cluster_monitor"):
         deployment["cluster_monitor"]["instance_id"] = name
+    overrides = {}
+    if not args.preserve_server:
+        overrides["server"] = deployment["server"]
+    if deployment.get("cluster_monitor"):
+        overrides["cluster_monitor"] = dict(instance_id=name)
+    if slot > 1 and deployment.get("observability", {}).get("metrics_bind") and not args.mount:
+        overrides["observability"] = dict(metrics_bind=deployment["observability"]["metrics_bind"])
     write(
         profile,
         json.dumps(
             dict(
                 client=cred,
                 deployment=deployment,
+                **({"overrides": overrides} if contract["version"] == "2" else {}),
                 resources_sha256=bundle["resources_sha256"],
             )
         ),
@@ -186,13 +200,23 @@ if __name__ == "__main__":
         help="write a deployment-only template without the shared sets",
     )
     parser.add_argument("--endpoint", default="http://127.0.0.1:6622")
-    parser.add_argument("--port", type=int, default=6620)
+    server = parser.add_mutually_exclusive_group()
+    server.add_argument("--port", type=int)
+    server.add_argument(
+        "--preserve-server",
+        action="store_true",
+        help="prepare one local replacement with the original host and port before stopping it",
+    )
     parser.add_argument("--count", type=int, default=1)
     parser.add_argument("--start", type=int, default=1)
     parser.add_argument("--instance", default="dev")
     parser.add_argument("--mount")
     parser.add_argument("--hours", type=int, default=24)
     args = parser.parse_args()
+    if args.preserve_server and (args.mount or args.production or args.count != 1):
+        parser.error("--preserve-server requires one local development instance")
+    if args.port is None:
+        args.port = 6620
     if args.production and not args.existing and not args.build:
         parser.error("production bootstrap requires --build")
     if (
@@ -220,7 +244,7 @@ if __name__ == "__main__":
         parser.error("production requires TLS")
     if not 1 <= args.start or not 1 <= args.count <= 1000:
         parser.error("invalid slot range")
-    if not args.mount:
+    if not args.mount and not args.preserve_server:
         for i in range(args.start, args.start + args.count):
             port = args.port + i - 1
             try:

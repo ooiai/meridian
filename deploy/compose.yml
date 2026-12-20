@@ -6,6 +6,8 @@ services:
       dockerfile: backend/Dockerfile
     image: meridian-server:local
     user: "${MERIDIAN_UID:-10001}:${MERIDIAN_GID:-10001}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ulimits:
       nofile:
         soft: 8192

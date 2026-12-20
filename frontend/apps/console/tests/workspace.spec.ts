@@ -17,7 +17,7 @@ test("login, select cluster, edit, preview, publish, verify two replicas, logout
     .fill(readFileSync(process.env.MERIDIAN_E2E_PASSWORD_FILE!, "utf8").trim());
   await page.getByRole("button", { name: "登录" }).click();
   await page
-    .getByRole("combobox")
+    .getByRole("combobox", { name: /项目与集群/ })
     .selectOption(process.env.MERIDIAN_E2E_CLUSTER!);
   const previous = await page.getByLabel("subject_prefix").inputValue();
   await page.getByLabel("subject_prefix").fill(title);
@@ -66,7 +66,7 @@ test("login, select cluster, edit, preview, publish, verify two replicas, logout
   await modal.getByRole("button", { name: "确认" }).click();
   await expect(modal).toHaveCount(0);
   await page
-    .getByRole("combobox")
+    .getByRole("combobox", { name: /项目与集群/ })
     .selectOption({ label: project + " / dev / app / other" });
   await expect(page.getByLabel("subject_prefix")).toHaveCount(0);
   await page.goBack();

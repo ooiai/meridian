@@ -17,31 +17,36 @@ export type Session = {
   deployment: string;
   items: Target[];
 };
-export type Fields = Record<
+export type Row = Record<string, string | string[]>;
+export type FieldValue = string | number | boolean | null | string[] | Row[];
+export type Fields = Record<string, Record<string, FieldValue>>;
+export type Secrets = Record<
   string,
-  Record<string, string | number | boolean | null>
+  Record<string, { configured: boolean; destination?: string; rows?: Row[] }>
 >;
+export type Rule = {
+  kind: string;
+  editable: boolean;
+  mode: string;
+  optional: boolean;
+  nullable: boolean;
+  format?: string;
+  access?: "managed" | "secret";
+  choices?: string[];
+  min?: number;
+  max?: number;
+  columns?: string[];
+  private?: string[];
+  lists?: string[];
+};
 export type Page = {
   current: string | null;
   pending: string | null;
   version?: string;
+  proposed?: { paths: string[]; values: Fields; secrets: Secrets };
   values: Fields;
-  rules?: Record<
-    string,
-    {
-      required: boolean;
-      fields: Record<
-        string,
-        {
-          kind: string;
-          editable: boolean;
-          mode: string;
-          optional: boolean;
-          nullable: boolean;
-        }
-      >;
-    }
-  >;
+  rules?: Record<string, { required: boolean; fields: Record<string, Rule> }>;
+  secrets?: Secrets;
   contract: { version: string; digest: string };
   items?: Record<string, unknown>[] | null;
 };
@@ -51,6 +56,7 @@ export type Preview = {
   before: Fields;
   after: Fields;
   preview_token: string;
+  secrets?: Secrets;
 };
 export const channel = "meridian-auth";
 export async function api<T>(

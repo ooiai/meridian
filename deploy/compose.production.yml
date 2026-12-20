@@ -1,0 +1,44 @@
+# YAML deployment. The older secret-file interface remains in compose.yml.
+services:
+  server:
+    build:
+      context: ..
+      dockerfile: backend/Dockerfile
+    image: ${MERIDIAN_SERVER_IMAGE:-meridian-server:local}
+    user: "${MERIDIAN_UID:-10001}:${MERIDIAN_GID:-10001}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ulimits:
+      nofile:
+        soft: 8192
+        hard: 8192
+    environment:
+      MERIDIAN_COMPOSE: "1"
+      MERIDIAN_CONFIG_FILE: /etc/meridian/config.yml
+    volumes:
+      - type: bind
+        source: ${MERIDIAN_CONFIG_FILE:?set config file}
+        target: /etc/meridian/config.yml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MERIDIAN_MASTER_FILE:?set key file}
+        target: ${MERIDIAN_MASTER_TARGET:-/etc/meridian/master.key}
+        read_only: true
+        bind:
+          create_host_path: false
+    ports:
+      - "127.0.0.1:${MERIDIAN_MACHINE_PORT:-6622}:6622"
+    restart: unless-stopped
+  console:
+    build:
+      context: ..
+      dockerfile: frontend/apps/console/Dockerfile
+    image: ${MERIDIAN_UI_IMAGE:-meridian-ui:local}
+    environment:
+      MERIDIAN_ADMIN: http://server:6621
+    ports:
+      - "127.0.0.1:${MERIDIAN_CONSOLE_PORT:-8608}:8608"
+    depends_on: [server]
+    restart: unless-stopped

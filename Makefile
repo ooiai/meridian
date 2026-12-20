@@ -3,12 +3,14 @@
 CARGO := cargo
 PNPM := pnpm
 GIT := git
+CONFIG ?= backend/config.yml
 
 MERIDIAN := $(CARGO) run --locked -p meridian --
 SDK_PACKAGES := -p meridian-config-protocol -p meridian-config-client
 CONSOLE := $(PNPM) --filter @ooiai/meridian-console
 
-.PHONY: help install meridian-server meridian-ui migrate \
+.PHONY: config-init config-prod-init config-check server web docker-images docker-logs docker-prod docker-prod-check docker-prod-init docker-prod-stop docker-prod-logs
+.PHONY: help install docker docker-build docker-stop meridian-server meridian-ui migrate \
 	check check-backend check-ui build build-backend build-ui \
 	sdk-check sdk-dry-run git-run git-commit
 
@@ -20,14 +22,53 @@ help: ## 显示常用命令
 install: ## 按锁文件安装前端依赖
 	cd frontend && $(PNPM) install --frozen-lockfile
 
-meridian-server: ## 启动服务端（本地开发先执行 . .lab/env）
-	$(MERIDIAN) serve
+config-init: ## 首次创建本机 backend/config.yml，保留已有文件
+	@/usr/bin/python3 deploy/config_init.py
+
+config-prod-init: ## 在全新外部配置目录创建模板、根密钥和首次管理员口令
+	@sh deploy/docker.sh production config-init
+
+config-check: ## 验证原生启动配置、数据库、Redis 和已有项目密钥
+	MERIDIAN_CONFIG_FILE="$(CONFIG)" $(MERIDIAN) check
+
+server: ## 使用 CONFIG 启动 Rust 服务，默认 backend/config.yml
+	MERIDIAN_CONFIG_FILE="$(CONFIG)" $(MERIDIAN) serve
+
+web: ## 启动本机控制台
+web: meridian-ui
+
+docker docker-build: config-init
+docker: ## 启动本机 Meridian API、控制台和配置选中的内置服务
+	@sh deploy/docker.sh local up
+
+docker-build: ## 重新构建镜像并启动本机 Meridian
+	@sh deploy/docker.sh local build
+
+docker-images: ## 仅构建镜像，无需启动环境或数据库
+	@sh deploy/docker.sh production images
+
+docker-stop: ## 停止本机应用，保留数据库与 Redis
+docker-logs: ## 查看本机应用日志
+docker-stop docker-logs:
+	@sh deploy/docker.sh local $(@:docker-%=%)
+
+docker-prod: ## 使用外部 PostgreSQL、Redis 迁移并启动
+	@sh deploy/docker.sh production up
+
+docker-prod-check: ## 检查外部连接及密钥
+docker-prod-init: ## 外部空库首次迁移并创建管理员
+docker-prod-stop: ## 停止外部部署应用
+docker-prod-logs: ## 查看外部部署日志
+docker-prod-check docker-prod-init docker-prod-stop docker-prod-logs:
+	@sh deploy/docker.sh production $(@:docker-prod-%=%)
+
+meridian-server: server
 
 meridian-ui: ## 启动控制台（默认端口 8608）
 	cd frontend && $(PNPM) dev:console
 
-migrate: ## 对当前环境的数据库执行迁移
-	$(MERIDIAN) migrate
+migrate: ## 对当前环境的数据库执行迁移，可显式指定 CONFIG
+	$(if $(filter command line environment,$(origin CONFIG)),MERIDIAN_CONFIG_FILE="$(CONFIG)") $(MERIDIAN) migrate
 
 # Checks and builds
 check: check-backend check-ui ## 检查完整 Rust 工作区和控制台

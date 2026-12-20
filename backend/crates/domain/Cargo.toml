@@ -8,3 +8,4 @@ serde.workspace = true
 serde_json.workspace = true
 meridian-protocol.workspace = true
 anyhow.workspace = true
+url = "2"

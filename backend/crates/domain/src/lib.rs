@@ -18,6 +18,23 @@ pub struct Field {
     pub mode: Mode,
     #[serde(default)]
     pub editable: bool,
+    // Missing metadata must serialize exactly as v1 for immutable contract digests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<Access>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub columns: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lists: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub private: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cases: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub nullable: bool,
     #[serde(default)]
@@ -35,18 +52,114 @@ pub struct Definition {
 }
 pub type Schema = BTreeMap<String, Definition>;
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    Managed,
+    Secret,
+}
+
 pub fn code(s: &str) -> bool {
     s.len() <= 63
         && s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
         && s.bytes()
             .all(|v| v.is_ascii_lowercase() || v.is_ascii_digit() || v == b'-')
 }
+fn valid_records(f: &Field, v: &Value) -> bool {
+    let Some(rows) = v.as_array() else {
+        return false;
+    };
+    let Some(id) = f.identity.as_deref() else {
+        return false;
+    };
+    let mut keys = std::collections::HashSet::new();
+    !rows.is_empty()
+        && rows.iter().all(|r| {
+            r.as_object()
+                .is_some_and(|m| m.len() == f.columns.len() + f.private.len())
+                && r[id]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty() && keys.insert(s))
+                && f.private
+                    .iter()
+                    .all(|k| r[k].as_str().is_some_and(|s| !s.is_empty()))
+                && f.columns.iter().all(|k| {
+                    if f.lists.contains(k) {
+                        r[k].as_array()
+                            .is_some_and(|a| a.iter().all(Value::is_string))
+                    } else {
+                        r[k].as_str().is_some_and(|s| !s.is_empty())
+                    }
+                })
+        })
+}
+
+fn merge_records(f: &Field, current: &Value, rows: &mut Value) -> Result<()> {
+    let id = f
+        .identity
+        .as_deref()
+        .ok_or_else(|| anyhow::anyhow!("identity"))?;
+    for row in rows
+        .as_array_mut()
+        .ok_or_else(|| anyhow::anyhow!("records"))?
+    {
+        ensure!(row.is_object() && row[id].is_string(), "record");
+        let previous = current
+            .as_array()
+            .and_then(|a| a.iter().find(|r| r[id] == row[id]));
+        if let Some(previous) = previous {
+            for key in &f.private {
+                if row.get(key).is_none() {
+                    row[key] = previous[key].clone();
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_field(f: &Field, v: &Value) -> bool {
     if v.is_null() {
         return f.nullable;
     }
     if !f.choices.is_empty() && !f.choices.contains(v) {
         return false;
+    }
+    if let Some(format) = &f.format {
+        let text = v.as_str().unwrap_or_default();
+        let valid = match format.as_str() {
+            "records" => valid_records(f, v),
+            "strings" => v.as_array().is_some_and(|a| a.iter().all(Value::is_string)),
+            "header" => !text.chars().any(char::is_control) && !text.contains(['<', '>']),
+            "postgres" | "redis" => url::Url::parse(text).is_ok_and(|url| {
+                url.host().is_some()
+                    && match format.as_str() {
+                        "postgres" => matches!(url.scheme(), "postgres" | "postgresql"),
+                        _ => matches!(url.scheme(), "redis" | "rediss"),
+                    }
+            }),
+            "endpoint" => !text.contains(['@', '?', '#']) && !text.chars().any(char::is_control),
+            "http" => url::Url::parse(text).is_ok_and(|u| {
+                matches!(u.scheme(), "http" | "https")
+                    && u.host().is_some()
+                    && u.username().is_empty()
+                    && u.password().is_none()
+                    && u.query().is_none()
+                    && u.fragment().is_none()
+            }),
+            "socket" => text.parse::<std::net::SocketAddr>().is_ok(),
+            "identifier" => {
+                !text.is_empty()
+                    && text.len() <= 64
+                    && text
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            }
+            _ => false,
+        };
+        if !valid {
+            return false;
+        }
     }
     let n = match f.kind.as_str() {
         "string" if v.is_string() => v.as_str().unwrap().len() as i64,
@@ -82,7 +195,29 @@ pub fn validate_schema(s: &Schema) -> Result<()> {
                 !f.editable || matches!(f.kind.as_str(), "string" | "boolean" | "integer"),
                 "scalar edits only"
             );
-            ensure!(f.editable || f.choices.is_empty(), "protected choices");
+            if f.format.as_deref() == Some("records") {
+                ensure!(
+                    f.kind == "array"
+                        && f.access == Some(Access::Secret)
+                        && f.identity.as_ref().is_some_and(|k| f.columns.contains(k))
+                        && f.columns.iter().all(|k| !f.private.contains(k)),
+                    "record schema"
+                );
+            }
+            ensure!(
+                f.requires
+                    .iter()
+                    .chain(f.cases.values().flatten())
+                    .all(|k| set.fields.contains_key(k)),
+                "reference"
+            );
+            if f.access.is_some() {
+                ensure!(!f.editable && f.mode != Mode::Hot, "access");
+            }
+            ensure!(
+                f.editable || f.access == Some(Access::Managed) || f.choices.is_empty(),
+                "protected choices"
+            );
             ensure!(
                 f.min.zip(f.max).is_none_or(|(min, max)| min <= max),
                 "range"
@@ -113,17 +248,36 @@ pub fn validate(s: &Schema, sets: &Value) -> Result<()> {
         for (p, f) in &def.fields {
             match set.get(p) {
                 None => ensure!(f.optional, "required"),
-                Some(v) => ensure!(validate_field(f, v), "type"),
+                Some(v) => {
+                    ensure!(validate_field(f, v), "type");
+                    if !v.is_null() {
+                        let required = v
+                            .as_str()
+                            .and_then(|s| f.cases.get(s))
+                            .into_iter()
+                            .flatten();
+                        ensure!(
+                            f.requires
+                                .iter()
+                                .chain(required)
+                                .all(|key| !set[key].is_null() && set[key] != ""),
+                            "required"
+                        );
+                    }
+                }
             }
         }
     }
     Ok(())
 }
 pub fn visible(s: &Schema, sets: &Value) -> Value {
+    project(s, sets, false)
+}
+pub fn project(s: &Schema, sets: &Value, managed: bool) -> Value {
     let mut out = json!({});
     for (k, d) in s {
         for (p, f) in &d.fields {
-            if f.editable
+            if (f.editable || (managed && f.access == Some(Access::Managed)))
                 && let Some(v) = sets.get(k).and_then(|x| x.get(p))
             {
                 out[k][p] = v.clone()
@@ -133,6 +287,9 @@ pub fn visible(s: &Schema, sets: &Value) -> Value {
     out
 }
 pub fn candidate(s: &Schema, current: &Value, changes: &Value) -> Result<Value> {
+    patch(s, current, changes, false)
+}
+pub fn patch(s: &Schema, current: &Value, changes: &Value, managed: bool) -> Result<Value> {
     let mut out = current.clone();
     for (k, m) in changes
         .as_object()
@@ -142,15 +299,76 @@ pub fn candidate(s: &Schema, current: &Value, changes: &Value) -> Result<Value> 
             ensure!(
                 s.get(k)
                     .and_then(|x| x.fields.get(p))
-                    .is_some_and(|f| f.editable),
+                    .is_some_and(|f| f.editable || (managed && f.access.is_some())),
                 "protected"
             );
-            out[k][p] = v.clone()
+            let f = &s[k].fields[p];
+            let mut value = v.clone();
+            if f.format.as_deref() == Some("records") {
+                merge_records(f, &current[k][p], &mut value)?;
+            }
+            out[k][p] = value;
         }
     }
     validate(s, &out)?;
     Ok(out)
 }
+// Return presence and a credential-free destination, never userinfo or URL parameters.
+pub fn secrets(s: &Schema, sets: &Value) -> Value {
+    let mut out = json!({});
+    for (k, d) in s {
+        for (p, f) in &d.fields {
+            if f.access != Some(Access::Secret) {
+                continue;
+            }
+            let v = &sets[k][p];
+            let mut item = json!({"configured":!v.is_null() && v != ""});
+            if matches!(f.format.as_deref(), Some("postgres" | "redis"))
+                && let Some(url) = v.as_str().and_then(|x| url::Url::parse(x).ok())
+                && let Some(host) = url.host_str()
+            {
+                let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+                item["destination"] =
+                    json!(format!("{}://{host}{port}{}", url.scheme(), url.path()));
+            }
+            if f.format.as_deref() == Some("records")
+                && let Some(rows) = v.as_array()
+            {
+                item["rows"] = Value::Array(
+                    rows.iter()
+                        .map(|row| {
+                            let mut safe = json!({});
+                            for col in &f.columns {
+                                safe[col] = row[col].clone();
+                            }
+                            safe
+                        })
+                        .collect(),
+                );
+            }
+            out[k][p] = item;
+        }
+    }
+    out
+}
+
+pub fn restore(s: &Schema, old: &Value, past: &Value) -> Result<Value> {
+    let mut new = old.clone();
+    for (k, d) in s {
+        for (p, f) in &d.fields {
+            if f.editable || f.access.is_some() {
+                if let Some(value) = past[k].get(p) {
+                    new[k][p] = value.clone();
+                } else if let Some(m) = new[k].as_object_mut() {
+                    m.remove(p);
+                }
+            }
+        }
+    }
+    validate(s, &new)?;
+    Ok(new)
+}
+
 pub fn difference(s: &Schema, a: &Value, b: &Value) -> (Mode, Vec<String>) {
     let mut mode = Mode::Hot;
     let mut paths = vec![];
@@ -172,6 +390,63 @@ pub fn difference(s: &Schema, a: &Value, b: &Value) -> (Mode, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn managed_values_do_not_expose_credentials() {
+        let schema: Schema = serde_json::from_value(json!({"db":{"required":true,"fields":{
+            "url":{"kind":"string","mode":"coordinated","access":"secret","format":"postgres"},
+            "pool":{"kind":"integer","mode":"restart","access":"managed","min":1},
+            "anchor":{"kind":"string","mode":"coordinated"}
+        }}}))
+        .unwrap();
+        let old = json!({"db":{"url":"postgres://name:hidden@localhost:5432/test?token=hidden","pool":3,"anchor":"unchanged"}});
+        validate_schema(&schema).unwrap();
+        assert_eq!(visible(&schema, &old), json!({}));
+        assert_eq!(project(&schema, &old, true), json!({"db":{"pool":3}}));
+        assert_eq!(
+            secrets(&schema, &old)["db"]["url"]["destination"],
+            "postgres://localhost:5432/test"
+        );
+        assert!(patch(&schema, &old, &json!({"db":{"pool":4}}), false).is_err());
+        for change in [
+            json!({"db":{"pool":0}}),
+            json!({"db":{"anchor":"other"}}),
+            json!({"db":{"url":"redis://host"}}),
+        ] {
+            assert!(patch(&schema, &old, &change, true).is_err());
+        }
+        let next = patch(
+            &schema,
+            &old,
+            &json!({"db":{"url":"postgres://other/test"}}),
+            true,
+        )
+        .unwrap();
+        assert_eq!(difference(&schema, &old, &next).0, Mode::Coordinated);
+        assert_eq!(restore(&schema, &next, &old).unwrap(), old);
+    }
+
+    #[test]
+    fn client_secrets_follow_identity_and_stay_private() {
+        let schema: Schema = serde_json::from_value(json!({"access":{"required":true,"fields":{
+            "clients":{"kind":"array","mode":"coordinated","access":"secret","format":"records",
+                "identity":"id","columns":["id","origins"],"lists":["origins"],"private":["token"]}
+        }}}))
+        .unwrap();
+        validate_schema(&schema).unwrap();
+        let old = json!({"access":{"clients":[
+            {"id":"web","origins":[],"token":"first"},
+            {"id":"h5","origins":[],"token":"second"}
+        ]}});
+        let edit = |rows: Value| patch(&schema, &old, &json!({"access":{"clients":rows}}), true);
+        let rows = json!([{"id":"h5","origins":["https://new.test"]}]);
+        let next = edit(rows.clone()).unwrap();
+        assert_eq!(next["access"]["clients"][0]["token"], "second");
+        assert_eq!(secrets(&schema, &next)["access"]["clients"]["rows"], rows);
+        assert_eq!(project(&schema, &next, true), json!({}));
+        assert!(edit(json!([{"id":"new","origins":[]}])).is_err());
+        assert!(edit(json!([rows[0], rows[0]])).is_err());
+    }
+
     #[test]
     fn permissions_and_types() {
         let schema:Schema=serde_json::from_value(json!({"mail":{"required":true,"fields":{"password":{"kind":"string","mode":"restart"},"title":{"kind":"string","mode":"hot","editable":true,"max":6}}}})).unwrap();

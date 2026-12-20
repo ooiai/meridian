@@ -1,0 +1,87 @@
+#!/bin/sh
+# Run from the Meridian root. Never source the local environment for external deployments.
+set -eu
+umask 077
+mode=${1:-local}
+action=${2:-up}
+export MERIDIAN_UID="${MERIDIAN_UID:-$(id -u)}" MERIDIAN_GID="${MERIDIAN_GID:-$(id -g)}"
+if [ "$mode" = local ]; then
+    export MERIDIAN_CONFIG_FILE="$PWD/backend/config.yml" MERIDIAN_MASTER_FILE="$PWD/.lab/key"
+    export MERIDIAN_MASTER_TARGET=/etc/.lab/key
+    project=meridian-local
+else
+    test "$mode" = production
+    dir=${MERIDIAN_CONFIG_DIR:-/etc/meridian}
+    case "$dir" in /*) ;; *) echo 'Use an absolute MERIDIAN_CONFIG_DIR' >&2; exit 1;; esac
+    export MERIDIAN_CONFIG_FILE="$dir/config.yml" MERIDIAN_MASTER_FILE="$dir/master.key"
+    unset MERIDIAN_MASTER_TARGET
+    project=meridian-production
+    if [ "$action" = config-init ]; then
+        # Never mix a newly generated key with files from a previous deployment.
+        if [ -e "$dir" ]; then
+            echo "Directory exists. Restore or reuse its matching files: $dir" >&2
+            exit 1
+        fi
+        command -v openssl >/dev/null
+        mkdir -m 700 "$dir"
+        set -C
+        cat backend/config.production.example.yml >"$MERIDIAN_CONFIG_FILE"
+        openssl rand -hex 32 >"$MERIDIAN_MASTER_FILE"
+        openssl rand -hex 32 >"$dir/admin.secret"
+        echo "Edit $MERIDIAN_CONFIG_FILE before running make docker-prod-check"
+        exit 0
+    fi
+fi
+compose() {
+    if [ -n "${MERIDIAN_DATA_NETWORK:-}" ]; then
+        set -- -f deploy/compose.network.yml "$@"
+    fi
+    if [ "$mode" = local ]; then
+        set -- -f deploy/compose.local.yml "$@"
+    fi
+    docker compose -p "$project" -f deploy/compose.production.yml "$@"
+}
+case "$action" in
+    stop) compose stop; exit ;;
+    logs) compose logs --tail 100; exit ;;
+    images) compose build; exit ;;
+esac
+if [ "$mode" = local ]; then
+    sh deploy/local.sh --docker
+fi
+for file in "$MERIDIAN_CONFIG_FILE" "$MERIDIAN_MASTER_FILE"; do
+    test -f "$file" && test -s "$file" || { echo "Missing or empty $file" >&2; exit 1; }
+done
+compose config -q
+if [ "$mode" = production ] && [ "$action" = init ] && [ ! -s "$dir/admin.secret" ]; then
+    echo 'Missing admin.secret' >&2
+    exit 1
+fi
+if [ "$mode" = local ] && { [ "$action" = build ] ||
+    ! docker image inspect "${MERIDIAN_SERVER_IMAGE:-meridian-server:local}" "${MERIDIAN_UI_IMAGE:-meridian-ui:local}" >/dev/null 2>&1; }; then
+    compose build
+fi
+compose run --rm --no-deps -T server check
+test "$action" != check || exit 0
+compose run --rm --no-deps -T server migrate
+if [ "$mode" = local ]; then
+    compose run --rm --no-deps -T -v "$PWD/.lab/password:/etc/.lab/password:ro" server init-local
+elif [ "$action" = init ]; then
+    compose run --rm --no-deps -T -v "$dir/admin.secret:/etc/meridian/admin.secret:ro" server init-admin
+    exit 0
+fi
+# Recreate to pick up atomically replaced bind mounts and reload YAML at startup.
+compose up -d --no-build --force-recreate --wait
+# The optional local OpenResty tunnel can reach only the console.
+if [ "$mode" = local ] && docker network inspect openresty-meridian-edge >/dev/null 2>&1; then
+    docker network connect --alias meridian-console openresty-meridian-edge "$(compose ps -q console)"
+fi
+probe() {
+    curl --noproxy '*' --retry 12 --retry-all-errors --retry-delay 1 --max-time 4 -fsS "$1" >/dev/null
+}
+probe "http://127.0.0.1:${MERIDIAN_MACHINE_PORT:-6622}/ready"
+probe "http://127.0.0.1:${MERIDIAN_CONSOLE_PORT:-8608}/"
+if [ "$mode" = local ]; then
+    probe http://127.0.0.1:6621/ready
+    echo "Meridian http://meridian.localhost:8608  |  本机口令文件 $PWD/.lab/password"
+fi

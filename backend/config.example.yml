@@ -1,0 +1,20 @@
+# make config-init inserts the local PostgreSQL password on first creation.
+server:
+  deployment: local-test
+  origin: http://meridian.localhost:8608
+  admin_bind: 127.0.0.1:6621
+  machine_bind: 127.0.0.1:6622
+
+database:
+  url: "postgres://postgres@127.0.0.1:35471/meridian"
+  max_connections: 10
+  min_connections: 0
+redis:
+  url: "redis://127.0.0.1:35472/0"
+security:
+  master_key_file: ../.lab/key
+admin:
+  username: developer
+  password_file: ../.lab/password
+log:
+  level: info

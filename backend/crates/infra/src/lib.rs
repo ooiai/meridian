@@ -107,17 +107,56 @@ impl Service {
         cache: &str,
         root: [u8; 32],
         deployment: String,
+        min_connections: u32,
+        max_connections: u32,
     ) -> Result<Self> {
         ensure!(code(&deployment), "deployment");
         Ok(Self {
-            db: PgPool::connect(db).await?,
+            db: sqlx::postgres::PgPoolOptions::new()
+                .min_connections(min_connections)
+                .max_connections(max_connections)
+                .connect(db)
+                .await
+                .context("PostgreSQL connection failed")?,
             root,
             deployment,
-            cache: redis::Client::open(cache)?,
+            cache: redis::Client::open(cache).context("invalid Redis URL")?,
             commands: Default::default(),
             wake: broadcast::channel(4096).0,
             waits: Arc::new(tokio::sync::Semaphore::new(2048)),
         })
+    }
+    pub async fn check_binding(&self) -> Result<()> {
+        // Before the first migration there are no project keys to verify.
+        if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('project_keys') IS NOT NULL")
+            .fetch_one(&self.db)
+            .await?
+        {
+            return Ok(());
+        }
+        let sample = sqlx::query_as::<_, (i64, i64, Vec<u8>)>(
+            "SELECT project_id, version, wrapped_key FROM project_keys WHERE active ORDER BY id LIMIT 1",
+        )
+        .fetch_optional(&self.db)
+        .await?;
+        if let Some((project, version, wrapped)) = sample {
+            open(
+                &self.root,
+                &format!("{}:{project}:{version}", self.deployment),
+                &wrapped,
+            )?;
+        }
+        Ok(())
+    }
+    pub async fn check_redis(&self) -> Result<()> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut connection = self.cache.get_multiplexed_async_connection().await?;
+            redis::cmd("PING")
+                .query_async::<String>(&mut connection)
+                .await
+        })
+        .await??;
+        Ok(())
     }
     pub async fn migrate(&self) -> Result<()> {
         sqlx::migrate!("../../migrations/meridian")
@@ -130,6 +169,11 @@ impl Service {
             .execute(&self.db)
             .await
             .is_ok()
+    }
+    pub async fn has_operators(&self) -> Result<bool> {
+        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT FROM operators)")
+            .fetch_one(&self.db)
+            .await?)
     }
     pub async fn create_user(&self, name: &str, raw: &str, admin: bool) -> Result<i64> {
         ensure!(code(name), "login");

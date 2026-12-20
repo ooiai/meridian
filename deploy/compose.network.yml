@@ -1,0 +1,8 @@
+# Optionally join the API to an existing database network (also works across Compose projects).
+services:
+  server:
+    networks: [default, data]
+networks:
+  data:
+    external: true
+    name: ${MERIDIAN_DATA_NETWORK:?set data network}

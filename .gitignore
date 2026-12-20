@@ -16,3 +16,7 @@ __pycache__/
 
 **/.vite/
 .agents/
+/backend/config.yml
+/backend/config.*.yml
+!/backend/config.example.yml
+!/backend/config.production.example.yml

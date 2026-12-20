@@ -145,12 +145,20 @@ try:
     c = add(1)
     assert add(2) == c
     change()
-    for patch in [{"sms_sign": "other"}, {"subject_prefix": "defer"}]:
+    managed = "schema" in json.loads((lab / "fixture.json").read_text())
+
+    def sign(value):
+        if managed:
+            return {"sms": {"aliyun_sign_name": value}}
+        return {"messaging": {"sms_sign": value}}
+
+    for patch in [sign("other"), {"messaging": {"subject_prefix": "defer"}}]:
         v = dict(
             cluster_id=c,
             request_id=request(),
             expected_release_id=admin(s, "current", dict(cluster_id=c))["current"],
-            changes={"messaging": patch},
+            changes=patch,
+            managed=managed,
             reason="restart gate",
         )
         v["preview_token"] = admin(s, "preview", v)["preview_token"]
@@ -172,7 +180,8 @@ try:
         cluster_id=c,
         request_id=request(),
         expected_release_id=admin(s, "current", dict(cluster_id=c))["current"],
-        changes={"messaging": {"sms_sign": "test"}},
+        changes=sign("test"),
+        managed=managed,
         reason="return to original",
     )
     v["preview_token"] = admin(s, "preview", v)["preview_token"]

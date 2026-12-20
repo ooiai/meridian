@@ -16,7 +16,7 @@ meridian-infra = { path = "backend/crates/infra" }
 meridian-http = { path = "backend/crates/api-http" }
 anyhow = "1"
 axum = "0.8"
-redis = { version = "0.32", features = ["tokio-comp","connection-manager"] }
+redis = { version = "0.32", features = ["tokio-rustls-comp","tls-rustls-webpki-roots","connection-manager"] }
 sqlx = { version = "0.8", default-features = false, features = ["postgres","runtime-tokio-rustls","migrate","macros","json"] }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }

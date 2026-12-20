@@ -159,14 +159,16 @@ impl Service {
                             did
                         };
                         for (name, field) in &d.fields {
-                            if field.editable {
+                            if field.editable || field.access == Some(Access::Managed) {
                                 let restricted: bool = sqlx::query_scalar(
                                     "SELECT EXISTS(SELECT
             FROM config_schema_sets
-            WHERE definition_id=$1 AND (rules->'fields'->$2::text->>'editable')='false')",
+            WHERE definition_id=$1 AND (rules->'fields'->$2::text->>'editable')='false'
+            AND ($3 OR (rules->'fields'->$2::text->>'access') IS DISTINCT FROM 'managed'))",
                                 )
                                 .bind(did)
                                 .bind(name)
+                                .bind(field.editable)
                                 .fetch_one(&mut *tx)
                                 .await?;
                                 ensure!(!restricted, "protected field");

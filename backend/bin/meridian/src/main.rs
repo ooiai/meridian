@@ -1,16 +1,9 @@
+mod config;
 use anyhow::{Context, Result};
 use meridian_infra::Service;
 use serde_json::Value;
-use std::{env, fs, io::Read};
+use std::{env, io::Read};
 
-fn setting(k: &str, default: &str) -> String {
-    env::var(k).unwrap_or_else(|_| default.to_string())
-}
-fn read(k: &str) -> Result<String> {
-    Ok(fs::read_to_string(env::var(k).context(k.to_owned())?)?
-        .trim()
-        .to_owned())
-}
 fn input() -> Result<Value> {
     let mut text = String::new();
     std::io::stdin().take(1200001).read_to_string(&mut text)?;
@@ -25,6 +18,14 @@ async fn main() -> Result<()> {
         if let Some(code) = meridian_infra::db_code(&e) {
             eprintln!("database failure {code}")
         } else if [
+            "invalid configuration",
+            "invalid master key file",
+            "invalid database URL",
+            "invalid Redis URL",
+            "invalid log level",
+            "PostgreSQL connection failed",
+            "Redis connection or PING failed",
+            "check deployment and master key",
             "conflict",
             "forbidden",
             "unauthorized",
@@ -47,44 +48,80 @@ async fn main() -> Result<()> {
 async fn run() -> Result<()> {
     let mut args = env::args().skip(1);
     let op = args.next().context("command")?;
-    let root = hex::decode(read("MERIDIAN_KEY_FILE")?)?
-        .try_into()
-        .map_err(|_| anyhow::anyhow!("key"))?;
+    let cfg = config::Config::load().context("invalid configuration")?;
+    let level = cfg
+        .log
+        .level
+        .parse::<tracing::Level>()
+        .context("invalid log level")?;
+    use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::filter::Targets::new().with_target("meridian", level))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(std::io::stderr)
+                .with_target(false),
+        )
+        .init();
+    let root = cfg.key().context("invalid master key file")?;
+    let db = cfg.postgres().context("invalid database URL")?;
+    let cache = cfg.cache().context("invalid Redis URL")?;
     let s = Service::connect(
-        &read("MERIDIAN_DATABASE_FILE")?,
-        &read("MERIDIAN_REDIS_FILE")?,
+        &db,
+        &cache,
         root,
-        env::var("MERIDIAN_DEPLOYMENT")?,
+        cfg.server.deployment.clone(),
+        cfg.database.min_connections,
+        cfg.database.max_connections,
     )
     .await?;
+    if matches!(op.as_str(), "check" | "serve" | "migrate") {
+        s.check_binding()
+            .await
+            .context("check deployment and master key")?;
+    }
+    if op == "check" {
+        s.check_redis()
+            .await
+            .context("Redis connection or PING failed")?;
+        eprintln!("Meridian configuration and connections OK");
+        return Ok(());
+    }
     if op == "serve" {
+        tracing::info!("Starting Meridian {}", cfg.server.deployment);
         return meridian_http::serve(
             s,
-            setting("MERIDIAN_ORIGIN", "http://meridian.localhost:8608"),
-            setting("MERIDIAN_ADMIN_BIND", "127.0.0.1:6621"),
-            setting("MERIDIAN_MACHINE_BIND", "127.0.0.1:6622"),
+            cfg.server.origin,
+            cfg.server.admin_bind,
+            cfg.server.machine_bind,
         )
         .await;
     }
     if op == "migrate" {
         return s.migrate().await;
     }
+    if op == "init-local" {
+        anyhow::ensure!(cfg.server.deployment == "local-test", "local deployment");
+        if !s.has_operators().await? {
+            s.create_user(&cfg.admin.username, &cfg.password()?, true)
+                .await?;
+        }
+        return Ok(());
+    }
     if op == "init-admin" || op == "add-user" {
-        s.create_user(
-            &args.next().context("login")?,
-            &read("MERIDIAN_PASSWORD_FILE")?,
-            op == "init-admin",
-        )
-        .await?;
+        let login = match args.next() {
+            Some(login) => login,
+            None if op == "init-admin" => cfg.admin.username.clone(),
+            None => anyhow::bail!("login"),
+        };
+        s.create_user(&login, &cfg.password()?, op == "init-admin")
+            .await?;
         return Ok(());
     }
     let v = input()?;
     let result = {
         let (session, _) = s
-            .login(
-                &args.next().context("login")?,
-                read("MERIDIAN_PASSWORD_FILE")?,
-            )
+            .login(&args.next().context("login")?, cfg.password()?)
             .await?;
         let uid = s.session(&session).await?;
         s.logout(&session).await?;

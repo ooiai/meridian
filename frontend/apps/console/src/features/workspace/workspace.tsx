@@ -35,7 +35,23 @@ export function Workspace(props: Props) {
     queryFn: ({ signal }) => api<Session>("auth/session", {}, "", signal),
     refetchInterval: 30000,
   });
-  const [message, setMessage] = useState("");
+  const [failure, setFailure] = useState<
+    "loginFailed" | "wrongOrigin" | "tooMany" | "serviceError" | "sessionError"
+  >();
+  const forbidden = auth.isError && auth.error.message === "403";
+  useEffect(() => {
+    if (
+      forbidden &&
+      location.protocol === "http:" &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)
+    ) {
+      // A preview proxy can assign any loopback port. Never forward credentials
+      // through it or share the application's localhost cookie namespace.
+      const url = new URL("http://meridian.localhost:8608/");
+      url.search = location.search;
+      location.replace(url);
+    }
+  }, [forbidden]);
   const [setup, show] = useState(false);
   const dirty = useRef(false);
   const s = auth.data;
@@ -77,12 +93,20 @@ export function Workspace(props: Props) {
         "auth/signin",
         Object.fromEntries(new FormData(event.currentTarget)),
       );
-      setMessage("");
+      setFailure(undefined);
       cache.clear();
-      await auth.refetch();
-      notify();
-    } catch {
-      setMessage(t.loginFailed);
+      const session = await auth.refetch();
+      if (session.isSuccess) notify();
+      else
+        setFailure(
+          session.error?.message === "401" ? "sessionError" : "serviceError",
+        );
+    } catch (error) {
+      const status = error instanceof Error ? error.message : "";
+      if (status === "401") setFailure("loginFailed");
+      else if (status === "403") setFailure("wrongOrigin");
+      else if (status === "429") setFailure("tooMany");
+      else setFailure("serviceError");
     }
   }
   function notify() {
@@ -143,8 +167,14 @@ export function Workspace(props: Props) {
               autoComplete="current-password"
             />
           </label>
-          {message && <p role="alert">{message}</p>}
-          <button className="primary">
+          {forbidden ? (
+            <p role="alert">{t.wrongOrigin}</p>
+          ) : failure ? (
+            <p role="alert">{t[failure]}</p>
+          ) : auth.isError && auth.error.message !== "401" ? (
+            <p role="alert">{t.serviceError}</p>
+          ) : null}
+          <button className="primary" disabled={forbidden}>
             {t.signin}
             <ArrowRight size={18} />
           </button>

@@ -27,7 +27,7 @@ def client(name):
     )
 
 
-url = (lab / "url").read_text().strip()
+url = Path(os.environ["MERIDIAN_DATABASE_FILE"]).read_text().strip()
 assert "@127.0.0.1:35471/meridian" in url and os.environ[
     "MERIDIAN_DEPLOYMENT"
 ].startswith("local-test")

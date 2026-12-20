@@ -9,12 +9,33 @@ test "$MERIDIAN_ORIGIN" = http://meridian.localhost:18608
 test -n "$MERIDIAN_TEST_POSTGRES"
 test -x "$MONOLITH"
 test -x "$MERIDIAN_BIN"
+# The failure and recovery tests deliberately override individual legacy inputs.
+# Derive ephemeral copies from the isolated YAML so these overrides remain effective.
+inputs=$(mktemp -d)
+export MERIDIAN_DATABASE_FILE="$inputs/database" MERIDIAN_REDIS_FILE="$inputs/redis"
 ulimit -n 8192
 pids=""
 finish() {
+    rm -f "$inputs/database" "$inputs/redis"
+    rmdir "$inputs"
     for pid in $pids; do kill "$pid" 2>/dev/null || true; done
 }
 trap finish EXIT
+/usr/bin/python3 - <<'PYTHON'
+import os
+from pathlib import Path
+from urllib.parse import urlsplit
+import yaml
+
+cfg = yaml.safe_load(Path(os.environ["MERIDIAN_CONFIG_FILE"]).read_text())
+assert cfg["server"]["deployment"] == "local-test"
+for key, port in [("database", 35471), ("redis", 35472)]:
+    value = cfg[key]["url"]
+    url = urlsplit(value)
+    assert url.hostname == "127.0.0.1" and url.port == port
+    Path(os.environ["MERIDIAN_" + key.upper() + "_FILE"]).write_text(value)
+PYTHON
+unset MERIDIAN_CONFIG_FILE
 "$MERIDIAN_BIN" migrate
 "$MERIDIAN_BIN" serve >.lab/service.log 2>&1 &
 pids=$!
