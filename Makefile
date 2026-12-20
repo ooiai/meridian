@@ -38,10 +38,10 @@ web: ## 启动本机控制台
 web: meridian-ui
 
 docker docker-build: config-init
-docker: ## 启动本机 Meridian API、控制台和配置选中的内置服务
+docker: ## 增量构建 API 和控制台镜像，启动本机 Meridian
 	@sh deploy/docker.sh local up
 
-docker-build: ## 重新构建镜像并启动本机 Meridian
+docker-build: ## 跳过 Docker 层缓存重建两个镜像，启动本机 Meridian
 	@sh deploy/docker.sh local build
 
 docker-images: ## 仅构建镜像，无需启动环境或数据库

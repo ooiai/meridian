@@ -16,9 +16,13 @@ test("login, select cluster, edit, preview, publish, verify two replicas, logout
     .getByLabel("密码")
     .fill(readFileSync(process.env.MERIDIAN_E2E_PASSWORD_FILE!, "utf8").trim());
   await page.getByRole("button", { name: "登录" }).click();
+  const scope = page.getByRole("combobox", { name: /项目与集群/ });
+  await scope.click();
   await page
-    .getByRole("combobox", { name: /项目与集群/ })
-    .selectOption(process.env.MERIDIAN_E2E_CLUSTER!);
+    .locator(
+      `[role="option"][data-cluster="${process.env.MERIDIAN_E2E_CLUSTER}"]`,
+    )
+    .click();
   const previous = await page.getByLabel("subject_prefix").inputValue();
   await page.getByLabel("subject_prefix").fill(title);
   await page.getByPlaceholder("变更原因").fill("Isolated console acceptance");
@@ -45,7 +49,6 @@ test("login, select cluster, edit, preview, publish, verify two replicas, logout
   await expect(modal).toHaveCount(0);
   await page.getByRole("button", { name: "运行配置" }).click();
   await expect(page.getByLabel("subject_prefix")).toHaveValue(previous);
-  page.on("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "项目与授权" }).click();
   const project = "browser-" + Date.now();
   await modal.getByLabel("初始负责人").fill("developer");
@@ -64,10 +67,15 @@ test("login, select cluster, edit, preview, publish, verify two replicas, logout
     await modal.locator('[name="' + name + '"]').fill(value);
   }
   await modal.getByRole("button", { name: "确认" }).click();
-  await expect(modal).toHaveCount(0);
   await page
-    .getByRole("combobox", { name: /项目与集群/ })
-    .selectOption({ label: project + " / dev / app / other" });
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "确认" })
+    .click();
+  await expect(modal).toHaveCount(0);
+  await scope.click();
+  await page
+    .getByRole("option", { name: project + " / dev / app / other" })
+    .click();
   await expect(page.getByLabel("subject_prefix")).toHaveCount(0);
   await page.goBack();
   await expect(page.getByLabel("subject_prefix")).toHaveValue(previous);

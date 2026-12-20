@@ -23,7 +23,7 @@ Meridian 启动前需要能访问自己的 PostgreSQL 和 Redis。StackLoom 的�
 
 前两行由本机开发模式自动转换。第三行在原生开发时使用本机回环地址，在 Docker 内通过宿主机网关连接。Linux 上仅监听 `127.0.0.1` 的服务通常无法通过网关访问。第四行用 `MERIDIAN_DATA_NETWORK=实际网络名 make docker`，原生进程需要能自行解析并访问这些别名。详见[地址规则](docs/operations.md)。
 
-地址转换只在内存中进行。修改后重启服务，已有旧镜像时先执行 `make docker-build`。首次初始化随机生成内置数据库密码，已有配置不会被覆盖。实际配置仅限运行账号读取，禁止提交。
+地址转换只在内存中进行。修改代码或配置后，执行 `make docker` 更新本机 Docker 服务。首次初始化随机生成内置数据库密码，已有配置不会被覆盖。实际配置仅限运行账号读取，禁止提交。
 
 ### 外部 PostgreSQL 和 Redis
 
@@ -47,13 +47,13 @@ make docker-prod
 
 ## 本机 Docker 启动
 
-在 Meridian 根目录运行 `make docker`。需要 Docker Compose v2 或更高版本、系统 Python 3 和 PyYAML、OpenSSL 和支持 `--retry-all-errors` 的 curl。首次自动构建缺失的镜像、按配置创建所需的内置服务、执行迁移，并在空库初始化管理员。已有 `deploy/local.sh` 环境复用原来的容器、数据卷和 `.lab`。请先停掉占用 6621、6622、8608 的原生 Meridian 服务。命令不会停止其他进程。
+在 Meridian 根目录运行 `make docker`。需要 Docker Compose v2 或更高版本、系统 Python 3 和 PyYAML、OpenSSL 和支持 `--retry-all-errors` 的 curl。每次启动都会增量构建 API 和控制台镜像，复用未变更的 Docker 构建层。构建成功后使用新镜像检查配置、执行迁移并重建两个应用容器。首次启动按配置创建所需的内置服务，并在空库初始化管理员。已有 `deploy/local.sh` 环境复用原来的容器、数据卷和 `.lab`。请先停掉占用 6621、6622、8608 的原生 Meridian 服务。命令不会停止其他进程。
 
 打开 [Meridian 控制台](http://meridian.localhost:8608/)，本机初始账号为 `developer`，密码在仓库根目录的 `.lab/password`，不含末尾换行。管理员账号独立于 StackLoom 和 PostgreSQL。重复启动不会重置口令，修改口令文件也不能更改数据库中已有的密码。本机 HTTP 预览地址遇到来源校验拒绝时会跳转到专用控制台，并保留集群和页签。若预览工具拦截跳转，请在浏览器直接打开上面的地址。
 
 StackLoom 契约 v2 在“运行配置”中管理数据库、Redis、Apalis、对象存储、通知、身份、监听和监控等。选择正确的项目、环境和集群，确认有 read、import 和 publish 权限。敏感字段仅支持替换。发布、排空及回滚见[运维手册](docs/operations.md)。
 
-- `make docker-build` 在修改代码后重新构建并启动。
+- `make docker-build` 跳过 Docker 层缓存，强制重建两个镜像并启动。Cargo 仍可复用挂载的编译缓存。
 - `make docker-stop` 停止 API 与控制台，保留本机 PostgreSQL、Redis 和数据，便于切回原生开发。已绑定的业务实例冷启动需要机器 API 在线。
 - 容器仅绑定本机回环端口。备份时将 PostgreSQL 数据与匹配的 `.lab/key` 安全保存。请勿删除或重新生成已有环境的密钥。业务首次绑定使用宿主机 CLI，按下节执行 `cargo build --locked`。
 

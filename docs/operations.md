@@ -10,7 +10,7 @@
 
 ### 连接与访问
 
-- 直接填写 `database.url` 和 `redis.url`，支持 `postgres://`、`postgresql://`、`redis://` 和 `rediss://`。用户名、密码中的特殊字符按 URL 编码。配置文件权限 0600，禁止写入 Git 和镜像。旧版 YAML 升级时将两项连接文件内容分别放进对应的 url 字段，移除原文件引用。先备份再运行 `make config-check`，更新镜像后运行 `make docker-build`。
+- 直接填写 `database.url` 和 `redis.url`，支持 `postgres://`、`postgresql://`、`redis://` 和 `rediss://`。用户名、密码中的特殊字符按 URL 编码。配置文件权限 0600，禁止写入 Git 和镜像。旧版 YAML 升级时将两项连接文件内容分别放进对应的 url 字段，移除原文件引用。先备份再运行 `make config-check`，本机环境运行 `make docker` 增量构建并启动。
 - 原生开发与 `make docker` 共用 `backend/config.yml`。`local-test` 按 `database.url`、`redis.url` 分别选路，只启动配置引用的内置依赖。改动后重启。地址转换保留认证、库名及查询参数，不回写 YAML，连接失败不会自动换库。
   - 内置 PostgreSQL 使用回环端口 35471 或 `meridian-local-pg:5432`，Redis 使用回环端口 35472 或 `meridian-local-redis:6379`。原生进程连接本机发布端口，容器走服务名。回环地址支持 `127.0.0.1`、`localhost`、`[::1]`。
   - 其他回环端口在 `make docker` 中转换为 `host.docker.internal` 并保留端口。显式填写 `host.docker.internal` 时始终选择宿主机，原生开发解析为 `127.0.0.1`。API 容器通过 `host-gateway` 访问宿主机。Linux 上需确保服务监听或发布到 Docker 网关可达的地址，并允许对应来源。仅绑定回环通常不可达，无需对公网开放。

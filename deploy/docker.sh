@@ -57,10 +57,11 @@ if [ "$mode" = production ] && [ "$action" = init ] && [ ! -s "$dir/admin.secret
     echo 'Missing admin.secret' >&2
     exit 1
 fi
-if [ "$mode" = local ] && { [ "$action" = build ] ||
-    ! docker image inspect "${MERIDIAN_SERVER_IMAGE:-meridian-server:local}" "${MERIDIAN_UI_IMAGE:-meridian-ui:local}" >/dev/null 2>&1; }; then
-    compose build
-fi
+# Use the same freshly built server for checks, migrations and startup.
+case "$mode:$action" in
+    local:up) compose build ;;
+    local:build) compose build --no-cache ;;
+esac
 compose run --rm --no-deps -T server check
 test "$action" != check || exit 0
 compose run --rm --no-deps -T server migrate

@@ -1,3 +1,26 @@
+import { Boxes, UsersRound } from "lucide-react";
+import { Alert, AlertDescription } from "@/shared/ui/alert";
+import { Button } from "@/shared/ui/button";
+import { Checkbox } from "@/shared/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/shared/ui/dialog";
+import {
+  Field,
+  FieldGroup,
+  FieldDescription,
+  FieldLabel,
+  FieldLegend,
+  FieldSet,
+} from "@/shared/ui/field";
+import { Input } from "@/shared/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/shared/ui/tabs";
+import { Textarea } from "@/shared/ui/textarea";
+import { useConfirmation } from "./confirmation";
 import { useState, type FormEvent } from "react";
 import { api, type Session, type Target } from "../../shared/api";
 
@@ -26,11 +49,12 @@ export function Administration({
   const [create, mode] = useState(true);
   const [busy, pending] = useState(false);
   const [failed, error] = useState(false);
-  async function submit(event: FormEvent<HTMLFormElement>) {
+  const { confirmAction, confirmation } = useConfirmation(zh);
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const login = String(data.get("login"));
-    pending(true);
+
     error(false);
     try {
       const payload = create
@@ -53,139 +77,199 @@ export function Administration({
             capabilities: data.getAll("cap"),
             hours: Number(data.get("hours")),
           };
-      if (
-        !confirm(
-          create
-            ? zh
-              ? "创建集群并指定负责人？"
-              : "Create cluster and assign owner?"
-            : zh
-              ? "替换该成员在当前集群的全部权限？未勾选任何项将撤销全部权限。"
-              : "Replace grants for this cluster? Empty selection revokes all access.",
-        )
-      )
-        return;
-      await api("config/provision", payload, session.csrf);
-      await done();
+      confirmAction(
+        create
+          ? zh
+            ? "创建集群并指定负责人？"
+            : "Create cluster and assign owner?"
+          : zh
+            ? "替换该成员在当前集群的全部权限？未勾选任何项将撤销全部权限。"
+            : "Replace grants for this cluster? Empty selection revokes all access.",
+        async () => {
+          pending(true);
+          try {
+            await api("config/provision", payload, session.csrf);
+            await done();
+          } catch {
+            error(true);
+          } finally {
+            pending(false);
+          }
+        },
+      );
     } catch {
       error(true);
-    } finally {
-      pending(false);
     }
   }
   return (
-    <div className="backdrop">
-      <form
-        role="dialog"
-        aria-modal="true"
-        className="card dialog setup"
-        onSubmit={submit}
+    <Dialog
+      open
+      onOpenChange={() => {
+        if (!busy) close();
+      }}
+    >
+      <DialogContent
+        className="max-h-[90dvh] overflow-y-auto sm:max-w-lg"
+        aria-describedby={undefined}
+        showCloseButton={false}
+        onInteractOutside={(event) => event.preventDefault()}
       >
-        <div className="actions">
-          <button
-            type="button"
-            className={create ? "primary" : ""}
-            onClick={() => mode(true)}
+        <DialogHeader>
+          <DialogTitle>{zh ? "项目与授权" : "Projects & grants"}</DialogTitle>
+        </DialogHeader>
+        <form className="flex flex-col gap-4" onSubmit={submit}>
+          <Tabs
+            value={create ? "create" : "grant"}
+            onValueChange={(value) => mode(value === "create")}
+            className="gap-4"
           >
-            {zh ? "创建集群" : "Create cluster"}
-          </button>
-          <button
-            type="button"
-            disabled={!target}
-            className={create ? "" : "primary"}
-            onClick={() => mode(false)}
-          >
-            {zh ? "成员授权" : "Member grants"}
-          </button>
-        </div>
-        <label>
-          {create
-            ? zh
-              ? "初始负责人"
-              : "Initial owner"
-            : zh
-              ? "成员账号"
-              : "Account"}
-          <input name="login" required pattern="[a-z][a-z0-9\-]{0,62}" />
-        </label>
-        {create ? (
-          <>
-            {["project", "environment", "application", "cluster"].map(
-              (name, i) => (
-                <label key={name}>
-                  {zh ? ["项目", "环境", "应用", "集群"][i] : name}
-                  <input name={name} required pattern="[a-z][a-z0-9\-]{0,62}" />
-                </label>
-              ),
-            )}
-            <label>
-              <input type="checkbox" name="production" />
-              {zh ? "生产环境" : "Production"}
-            </label>
-            <label>
-              {zh ? "契约版本" : "Contract version"}
-              <input
-                name="version"
-                type="number"
-                min="1"
-                defaultValue="1"
+            <TabsList className="w-full">
+              <TabsTrigger value="create" disabled={busy}>
+                <Boxes />
+                {zh ? "创建集群" : "Create cluster"}
+              </TabsTrigger>
+              <TabsTrigger value="grant" disabled={!target || busy}>
+                <UsersRound />
+                {zh ? "成员授权" : "Member grants"}
+              </TabsTrigger>
+            </TabsList>
+            <Field>
+              <FieldLabel htmlFor="member">
+                {create
+                  ? zh
+                    ? "初始负责人"
+                    : "Initial owner"
+                  : zh
+                    ? "成员账号"
+                    : "Account"}
+              </FieldLabel>
+              <Input
+                id="member"
+                name="login"
                 required
+                pattern="[a-z][a-z0-9\-]{0,62}"
               />
-            </label>
-            <label>
-              {zh
-                ? "契约 JSON，仅填字段规则，不填配置值"
-                : "Contract JSON, field rules only"}
-              <textarea rows={6} name="schema" required />
-            </label>
-          </>
-        ) : (
-          <>
-            <p>
-              {[
-                target?.project,
-                target?.environment,
-                target?.application,
-                target?.cluster,
-              ].join(" / ")}
-            </p>
-            <label>
-              {zh ? "有效小时" : "Valid hours"}
-              <input
-                type="number"
-                name="hours"
-                min="1"
-                max="720"
-                defaultValue={24}
-                required
-              />
-            </label>
-            <div>
-              {capabilities.map((cap) => (
-                <label key={cap}>
-                  <input type="checkbox" name="cap" value={cap} />
-                  {cap}{" "}
-                </label>
-              ))}
-            </div>
-          </>
-        )}
-        {failed && (
-          <p role="alert">
-            {zh
-              ? "操作失败，请检查账号、契约与权限"
-              : "Check account, contract and privileges."}
-          </p>
-        )}
-        <div className="actions">
-          <button type="button" disabled={busy} onClick={close}>
-            {zh ? "取消" : "Cancel"}
-          </button>
-          <button className="primary" disabled={busy}>
-            {zh ? "确认" : "Confirm"}
-          </button>
-        </div>
-      </form>
-    </div>
+            </Field>
+            <TabsContent value="create">
+              <FieldGroup className="gap-4">
+                <FieldGroup className="grid grid-cols-2">
+                  {["project", "environment", "application", "cluster"].map(
+                    (name, i) => (
+                      <Field key={name}>
+                        <FieldLabel htmlFor={name}>
+                          {zh ? ["项目", "环境", "应用", "集群"][i] : name}
+                        </FieldLabel>
+                        <Input
+                          id={name}
+                          name={name}
+                          required
+                          pattern="[a-z][a-z0-9\-]{0,62}"
+                        />
+                      </Field>
+                    ),
+                  )}
+                </FieldGroup>
+                <Field orientation="horizontal">
+                  <Checkbox name="production" id="production" />
+                  <FieldLabel htmlFor="production">
+                    {zh ? "生产环境" : "Production"}
+                  </FieldLabel>
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="version">
+                    {zh ? "契约版本" : "Contract version"}
+                  </FieldLabel>
+                  <Input
+                    id="version"
+                    name="version"
+                    type="number"
+                    min="1"
+                    defaultValue="1"
+                    required
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="schema">
+                    {zh ? "契约 JSON" : "Contract JSON"}
+                  </FieldLabel>
+                  <FieldDescription>
+                    {zh
+                      ? "仅填字段规则，不填配置值"
+                      : "Field rules only, without configuration values."}
+                  </FieldDescription>
+                  <Textarea
+                    id="schema"
+                    className="min-h-32"
+                    rows={6}
+                    name="schema"
+                    required
+                  />
+                </Field>
+              </FieldGroup>
+            </TabsContent>
+            <TabsContent value="grant">
+              <FieldGroup>
+                <FieldDescription className="wrap-anywhere">
+                  {[
+                    target?.project,
+                    target?.environment,
+                    target?.application,
+                    target?.cluster,
+                  ].join(" / ")}
+                </FieldDescription>
+                <Field>
+                  <FieldLabel htmlFor="hours">
+                    {zh ? "有效小时" : "Valid hours"}
+                  </FieldLabel>
+                  <Input
+                    id="hours"
+                    type="number"
+                    name="hours"
+                    min="1"
+                    max="720"
+                    defaultValue={24}
+                    required
+                  />
+                </Field>
+                <FieldSet>
+                  <FieldLegend>{zh ? "权限" : "Permissions"}</FieldLegend>
+                  <FieldGroup className="grid grid-cols-2 sm:grid-cols-3">
+                    {capabilities.map((cap) => (
+                      <Field key={cap} orientation="horizontal">
+                        <Checkbox id={cap} name="cap" value={cap} />
+                        <FieldLabel htmlFor={cap}>{cap}</FieldLabel>
+                      </Field>
+                    ))}
+                  </FieldGroup>
+                </FieldSet>
+              </FieldGroup>
+            </TabsContent>
+          </Tabs>
+          {failed && (
+            <Alert variant="destructive">
+              <AlertDescription>
+                {zh
+                  ? "操作失败，请检查账号、契约与权限"
+                  : "Check account, contract and privileges."}
+              </AlertDescription>
+            </Alert>
+          )}
+          <DialogFooter>
+            <Button
+              variant="outline"
+              type="button"
+              disabled={busy}
+              onClick={close}
+            >
+              {zh ? "取消" : "Cancel"}
+            </Button>
+            <Button type="submit" disabled={busy}>
+              {zh ? "确认" : "Confirm"}
+            </Button>
+          </DialogFooter>
+        </form>
+        {confirmation}
+      </DialogContent>
+    </Dialog>
   );
 }

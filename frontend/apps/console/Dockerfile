@@ -1,7 +1,11 @@
 FROM node:26-bookworm-slim AS build
 WORKDIR /app
+RUN npm install -g pnpm@12.29.0
+COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
+COPY frontend/apps/console/package.json apps/console/
+RUN pnpm install --frozen-lockfile
 COPY frontend/ .
-RUN npm install -g pnpm@12.29.0 && pnpm install --frozen-lockfile && pnpm --filter @ooiai/meridian-console build
+RUN pnpm --filter @ooiai/meridian-console build
 FROM node:26-bookworm-slim
 WORKDIR /app
 COPY --from=build /app/node_modules node_modules

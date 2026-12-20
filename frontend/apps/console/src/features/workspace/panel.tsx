@@ -1,7 +1,71 @@
-import { ConfigurationFields } from "./fields";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+  TooltipProvider,
+} from "@/shared/ui/tooltip";
+import { Alert, AlertDescription } from "@/shared/ui/alert";
+import { Button } from "@/shared/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from "@/shared/ui/card";
+import { Checkbox } from "@/shared/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/shared/ui/dialog";
+import { Empty, EmptyTitle } from "@/shared/ui/empty";
+import { Field, FieldLabel } from "@/shared/ui/field";
+import { ButtonGroup } from "@/shared/ui/button-group";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+} from "@/shared/ui/input-group";
+import {
+  Item,
+  ItemGroup,
+  ItemContent,
+  ItemTitle,
+  ItemMedia,
+  ItemDescription,
+} from "@/shared/ui/item";
+import { Separator } from "@/shared/ui/separator";
+import { Spinner } from "@/shared/ui/spinner";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/shared/ui/table";
+import { useConfirmation } from "./confirmation";
+import { ConfigurationFields, PolicyBadge } from "./fields";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, RotateCw } from "lucide-react";
+import {
+  ArrowRight,
+  RotateCw,
+  GitBranch,
+  FileCode2,
+  Clock3,
+  Search,
+  PencilLine,
+  ChevronLeft,
+  ChevronRight,
+  Minus,
+  Plus,
+} from "lucide-react";
 import {
   api,
   type Page,
@@ -21,6 +85,34 @@ type Edit = {
   request_id: string;
   rollback_of?: string;
 };
+function ChangeDiff({
+  path,
+  before,
+  after,
+}: {
+  path: string;
+  before?: string;
+  after?: string;
+}) {
+  return (
+    <Item variant="outline" className="diff">
+      <ItemContent className="min-w-0">
+        <ItemTitle className="line-clamp-none">
+          <code>{path}</code>
+        </ItemTitle>
+        <del>
+          <Minus aria-hidden size={15} />
+          {before ?? "—"}
+        </del>
+        <ins>
+          <Plus aria-hidden size={15} />
+          {after ?? "—"}
+        </ins>
+      </ItemContent>
+    </Item>
+  );
+}
+
 export function Panel({
   target,
   csrf,
@@ -37,6 +129,7 @@ export function Panel({
 }) {
   const t = labels[lang],
     cache = useQueryClient();
+  const { confirmAction, confirmation } = useConfirmation(lang === "zh");
   const [before, cursor] = useState<string[]>([]);
   const cid = target.scope.cluster;
   const [changes, edit] = useState<Fields>({});
@@ -99,8 +192,14 @@ export function Panel({
       setBusy(false);
     }
   }
-  if (!access || data.isError) return <p role="alert">{t.failure}</p>;
-  if (!page) return <p>{t.loading}…</p>;
+  if (!access || data.isError)
+    return (
+      <Alert variant="destructive">
+        <AlertDescription>{t.failure}</AlertDescription>
+      </Alert>
+    );
+  if (!page)
+    return <Spinner className="mx-auto my-10" aria-label={t.loading} />;
   const title = tabs.find((x) => x[0] === tab)!;
   const canWrite = target.capabilities.includes("publish") && !page.pending;
   const req = {
@@ -122,79 +221,107 @@ export function Panel({
       reason: rollback_of ? "Rollback " + rollback_of : reason,
       ...(rollback_of ? { rollback_of } : { changes }),
     });
+  function refresh() {
+    reset();
+    void data.refetch();
+  }
+  const facts = [
+    {
+      label: t.current,
+      icon: GitBranch,
+      value: page.version ? "v" + page.version : "#" + (page.current ?? "—"),
+    },
+    { label: t.schema, icon: FileCode2, value: "v" + page.contract.version },
+    { label: t.pending, icon: Clock3, value: page.pending ?? "—" },
+  ];
   return (
-    <section>
+    <section className="workspace-panel">
+      {confirmation}
       <div className="title">
         <h1>{title[lang === "zh" ? 1 : 2]}</h1>
-        <button
-          title="Refresh"
+        <Button
+          variant="outline"
+          size="lg"
+          aria-label={lang === "zh" ? "刷新" : "Refresh"}
           onClick={() => {
-            if (base === undefined || confirm(t.abandon)) {
-              reset();
-              void data.refetch();
-            }
+            if (base === undefined) refresh();
+            else confirmAction(t.abandon, refresh);
           }}
         >
-          <RotateCw size={17} />
-        </button>
+          <RotateCw data-icon="inline-start" />
+          {lang === "zh" ? "刷新" : "Refresh"}
+        </Button>
       </div>
-      <div className="facts">
-        <div>
-          {t.current}{" "}
-          <b>
-            {page.version ? "v" + page.version : "#" + (page.current ?? "—")}
-          </b>
-        </div>
-        <div>
-          {t.schema} <b>v{page.contract.version}</b>
-        </div>
-        <div>
-          {t.pending} <b>{page.pending ?? "—"}</b>
-        </div>
-      </div>
-      {message && <p role="alert">{message}</p>}
+      <ItemGroup className="facts">
+        {facts.map(({ label, icon: Icon, value }) => (
+          <Item key={label} role="listitem">
+            <ItemMedia>
+              <Icon aria-hidden />
+            </ItemMedia>
+            <ItemContent className="min-w-0">
+              <ItemDescription>{label}</ItemDescription>
+              <ItemTitle className="line-clamp-none">
+                <b>{value}</b>
+              </ItemTitle>
+            </ItemContent>
+          </Item>
+        ))}
+      </ItemGroup>
+      {message && (
+        <Alert variant="destructive">
+          <AlertDescription>{message}</AlertDescription>
+        </Alert>
+      )}
       {page.proposed && (
-        <article className="card">
-          <h2>
-            {t.pending} · #{page.pending}
-          </h2>
-          {page.proposed.paths.map((path) => {
-            const [group, key] = path.split(".");
-            const proposed = page.proposed!;
-            const secret = proposed.secrets[group]?.[key];
-            return (
-              <div key={path} className="diff">
-                {path}
-                <del>
-                  {secret
-                    ? (page.secrets?.[group]?.[key]?.destination ?? "••••")
-                    : JSON.stringify(current[group]?.[key])}
-                </del>
-                <ins>
-                  {secret
-                    ? (secret.destination ??
-                      (secret.configured ? "••••" : "null"))
-                    : JSON.stringify(proposed.values[group]?.[key])}
-                </ins>
-              </div>
-            );
-          })}
-        </article>
+        <Card>
+          <CardHeader>
+            <CardTitle>
+              {t.pending} · #{page.pending}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3">
+            {page.proposed.paths.map((path) => {
+              const [group, key] = path.split(".");
+              const proposed = page.proposed!;
+              const secret = proposed.secrets[group]?.[key];
+              return (
+                <ChangeDiff
+                  key={path}
+                  path={path}
+                  before={
+                    secret
+                      ? (page.secrets?.[group]?.[key]?.destination ?? "••••")
+                      : JSON.stringify(current[group]?.[key])
+                  }
+                  after={
+                    secret
+                      ? (secret.destination ??
+                        (secret.configured ? "••••" : "null"))
+                      : JSON.stringify(proposed.values[group]?.[key])
+                  }
+                />
+              );
+            })}
+          </CardContent>
+        </Card>
       )}
       {page.pending && target.capabilities.includes("activate") && (
-        <div className="card">
-          <label>
-            <input
-              type="checkbox"
-              checked={drain}
-              onChange={(e) => setDrain(e.target.checked)}
-            />
-            {t.drain}
-          </label>
-          <div className="actions">
+        <Card>
+          <CardContent>
+            <Field orientation="horizontal">
+              <Checkbox
+                id="drain"
+                checked={drain}
+                onCheckedChange={(checked) => setDrain(checked === true)}
+              />
+              <FieldLabel htmlFor="drain">{t.drain}</FieldLabel>
+            </Field>
+          </CardContent>
+          <CardFooter className="justify-end gap-2">
             {["cancel", "activate"].map((op, i) => (
-              <button
+              <Button
                 key={op}
+                variant={i ? "default" : "outline"}
                 disabled={busy || (!drain && i === 1)}
                 onClick={() =>
                   act(op, {
@@ -206,58 +333,70 @@ export function Panel({
                 }
               >
                 {i ? t.activate : t.discard}
-              </button>
+              </Button>
             ))}
-          </div>
-        </div>
+          </CardFooter>
+        </Card>
       )}
       {tab === "schema" ? (
-        <article className="card table">
-          <p>{page.contract.digest}</p>
-          <table>
-            <thead>
-              <tr>
-                {(lang === "zh"
-                  ? ["字段", "类型", "必填", "可编辑", "策略"]
-                  : ["Field", "Type", "Required", "Editable", "Mode"]
-                ).map((text) => (
-                  <th key={text}>{text}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {Object.entries(page.rules ?? {}).flatMap(([set, def]) =>
-                Object.entries(def.fields).map(([name, f]) => (
-                  <tr key={set + "." + name}>
-                    <td>
-                      {set}.{name}
-                    </td>
-                    <td>
-                      {f.kind}
-                      {f.nullable ? "?" : ""}
-                    </td>
-                    <td>{def.required && !f.optional ? "✓" : "—"}</td>
-                    <td>
-                      {f.access === "secret"
-                        ? lang === "zh"
-                          ? "只写"
-                          : "Write only"
-                        : f.editable || (managed && f.access)
-                          ? "✓"
-                          : "—"}
-                    </td>
-                    <td>{f.mode}</td>
-                  </tr>
-                )),
-              )}
-            </tbody>
-          </table>
-        </article>
+        <Card>
+          <CardHeader>
+            <CardDescription className="wrap-anywhere">
+              {page.contract.digest}
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  {(lang === "zh"
+                    ? ["字段", "类型", "必填", "可编辑", "策略"]
+                    : ["Field", "Type", "Required", "Editable", "Mode"]
+                  ).map((text) => (
+                    <TableHead key={text}>{text}</TableHead>
+                  ))}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {Object.entries(page.rules ?? {}).flatMap(([set, def]) =>
+                  Object.entries(def.fields).map(([name, f]) => (
+                    <TableRow key={set + "." + name}>
+                      <TableCell>
+                        {set}.{name}
+                      </TableCell>
+                      <TableCell>
+                        {f.kind}
+                        {f.nullable ? "?" : ""}
+                      </TableCell>
+                      <TableCell>
+                        {def.required && !f.optional ? "✓" : "—"}
+                      </TableCell>
+                      <TableCell>
+                        {f.access === "secret"
+                          ? lang === "zh"
+                            ? "只写"
+                            : "Write only"
+                          : f.editable || (managed && f.access)
+                            ? "✓"
+                            : "—"}
+                      </TableCell>
+                      <TableCell>
+                        <PolicyBadge mode={f.mode} zh={lang === "zh"} />
+                      </TableCell>
+                    </TableRow>
+                  )),
+                )}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
       ) : tab === "current" ? (
         <>
           {!Object.keys(current).length &&
             !Object.keys(page.secrets ?? {}).length && (
-              <div className="card">{t.noFields}</div>
+              <Empty>
+                <EmptyTitle>{t.noFields}</EmptyTitle>
+              </Empty>
             )}
           <ConfigurationFields
             page={page}
@@ -279,213 +418,276 @@ export function Panel({
             }}
           />
           {canWrite && (
-            <div className="actions">
-              <input
-                placeholder={t.reason}
-                value={reason}
-                disabled={!!candidate}
-                maxLength={240}
-                onChange={(e) => explain(e.target.value)}
-              />
-              <button
-                className="primary"
-                disabled={
-                  !reason.trim() ||
-                  busy ||
-                  !Object.keys(changes).length ||
-                  !!candidate
-                }
-                onClick={() => prepare()}
-              >
-                {t.preview}
-                <ArrowRight size={16} />
-              </button>
-            </div>
+            <Card className="publish-bar" size="sm">
+              <CardContent className="flex items-center gap-3">
+                <InputGroup>
+                  <InputGroupInput
+                    aria-label={t.reason}
+                    placeholder={t.reason}
+                    value={reason}
+                    disabled={!!candidate}
+                    maxLength={240}
+                    onChange={(e) => explain(e.target.value)}
+                  />
+                  <InputGroupAddon>
+                    <PencilLine />
+                  </InputGroupAddon>
+                </InputGroup>
+                <Button
+                  size="lg"
+                  disabled={
+                    !reason.trim() ||
+                    busy ||
+                    !Object.keys(changes).length ||
+                    !!candidate
+                  }
+                  onClick={() => prepare()}
+                >
+                  {t.preview}
+                  <ArrowRight data-icon="inline-end" />
+                </Button>
+              </CardContent>
+            </Card>
           )}
         </>
       ) : (
-        <article className="card table">
-          <input
-            placeholder={lang === "zh" ? "筛选当前页" : "Filter page"}
-            value={filter}
-            onChange={(e) => filterBy(e.target.value)}
-          />
-          {rows.length ? (
-            <table>
-              <thead>
-                <tr>
-                  {columns.map((k) => (
-                    <th key={k}>{k}</th>
-                  ))}
-                  {(tab === "history" || tab === "clients") && <th />}
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((row, i) => (
-                  <tr key={i}>
-                    {columns.map((k) => (
-                      <td key={k}>
-                        {typeof row[k] === "object"
-                          ? JSON.stringify(row[k])
-                          : String(row[k])}
-                      </td>
+        <Card>
+          <CardHeader>
+            <InputGroup className="max-w-sm">
+              <InputGroupInput
+                aria-label={lang === "zh" ? "筛选当前页" : "Filter page"}
+                placeholder={lang === "zh" ? "筛选当前页" : "Filter page"}
+                value={filter}
+                onChange={(e) => filterBy(e.target.value)}
+              />
+              <InputGroupAddon>
+                <Search />
+              </InputGroupAddon>
+            </InputGroup>
+          </CardHeader>
+          <CardContent>
+            {rows.length ? (
+              <TooltipProvider>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      {columns.map((k) => (
+                        <TableHead key={k}>{k}</TableHead>
+                      ))}
+                      {(tab === "history" || tab === "clients") && (
+                        <TableHead />
+                      )}
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {rows.map((row, i) => (
+                      <TableRow key={i}>
+                        {columns.map((k) => (
+                          <TableCell key={k}>
+                            {typeof row[k] === "object"
+                              ? JSON.stringify(row[k])
+                              : String(row[k])}
+                          </TableCell>
+                        ))}
+                        {tab === "clients" && (
+                          <TableCell>
+                            {!row.revoked &&
+                              target.capabilities.includes("issue") && (
+                                <Button
+                                  variant="destructive"
+                                  size="sm"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    confirmAction(
+                                      (lang === "zh"
+                                        ? "撤销机器凭据？"
+                                        : "Revoke credential? ") +
+                                        [
+                                          target.project,
+                                          row.instance,
+                                          row.key,
+                                        ].join(" / "),
+                                      () =>
+                                        act("revoke", {
+                                          op: "revoke",
+                                          cluster_id: cid,
+                                          instance: row.instance,
+                                          public_id: row.key,
+                                        }),
+                                    )
+                                  }
+                                >
+                                  {lang === "zh" ? "撤销" : "Revoke"}
+                                </Button>
+                              )}
+                          </TableCell>
+                        )}
+                        {tab === "history" && (
+                          <TableCell>
+                            {row.event === "activated" &&
+                              row.id !== page.current &&
+                              canWrite &&
+                              target.capabilities.includes("rollback") &&
+                              (managed &&
+                              row.contract !== page.contract.version ? (
+                                <Tooltip>
+                                  <TooltipTrigger asChild>
+                                    <span tabIndex={0}>
+                                      <Button
+                                        variant="outline"
+                                        size="sm"
+                                        disabled
+                                      >
+                                        {t.restore}
+                                      </Button>
+                                    </span>
+                                  </TooltipTrigger>
+                                  <TooltipContent>
+                                    {lang === "zh"
+                                      ? "跨契约恢复需迁移"
+                                      : "Contract migration required"}
+                                  </TooltipContent>
+                                </Tooltip>
+                              ) : (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  disabled={busy}
+                                  onClick={() => prepare(String(row.id))}
+                                >
+                                  {t.restore}
+                                </Button>
+                              ))}
+                          </TableCell>
+                        )}
+                      </TableRow>
                     ))}
-                    {tab === "clients" && (
-                      <td>
-                        {!row.revoked &&
-                          target.capabilities.includes("issue") && (
-                            <button
-                              disabled={busy}
-                              onClick={() => {
-                                if (
-                                  confirm(
-                                    (lang === "zh"
-                                      ? "撤销机器凭据？"
-                                      : "Revoke credential? ") +
-                                      target.project +
-                                      " / " +
-                                      row.instance +
-                                      " / " +
-                                      row.key,
-                                  )
-                                )
-                                  void act("revoke", {
-                                    op: "revoke",
-                                    cluster_id: cid,
-                                    instance: row.instance,
-                                    public_id: row.key,
-                                  });
-                              }}
-                            >
-                              {lang === "zh" ? "撤销" : "Revoke"}
-                            </button>
-                          )}
-                      </td>
-                    )}
-                    {tab === "history" && (
-                      <td>
-                        {row.event === "activated" &&
-                          row.id !== page.current &&
-                          canWrite &&
-                          target.capabilities.includes("rollback") && (
-                            <button
-                              disabled={
-                                busy ||
-                                !!page.pending ||
-                                (managed &&
-                                  row.contract !== page.contract.version)
-                              }
-                              title={
-                                managed &&
-                                row.contract !== page.contract.version
-                                  ? lang === "zh"
-                                    ? "跨契约恢复需迁移"
-                                    : "Contract migration required"
-                                  : undefined
-                              }
-                              onClick={() => prepare(String(row.id))}
-                            >
-                              {t.restore}
-                            </button>
-                          )}
-                      </td>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          ) : page.items === null ? (
-            t.unavailable
-          ) : (
-            t.empty
-          )}
+                  </TableBody>
+                </Table>
+              </TooltipProvider>
+            ) : (
+              <Empty>
+                <EmptyTitle>
+                  {page.items === null ? t.unavailable : t.empty}
+                </EmptyTitle>
+              </Empty>
+            )}
+          </CardContent>
           {(tab === "history" || tab === "audit") && (
-            <div className="actions">
-              <button
-                disabled={!before.length}
-                onClick={() => cursor(before.slice(0, -1))}
-              >
-                {t.prev}
-              </button>
-              <button
-                disabled={(page.items?.length ?? 0) < 50}
-                onClick={() =>
-                  cursor([...before, String(page.items?.at(-1)?.id)])
-                }
-              >
-                {t.next}
-              </button>
-            </div>
+            <CardFooter className="justify-end">
+              <ButtonGroup>
+                <Button
+                  variant="outline"
+                  disabled={!before.length}
+                  onClick={() => cursor(before.slice(0, -1))}
+                >
+                  <ChevronLeft data-icon="inline-start" />
+                  {t.prev}
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={(page.items?.length ?? 0) < 50}
+                  onClick={() =>
+                    cursor([...before, String(page.items?.at(-1)?.id)])
+                  }
+                >
+                  {t.next}
+                  <ChevronRight data-icon="inline-end" />
+                </Button>
+              </ButtonGroup>
+            </CardFooter>
           )}
-        </article>
+        </Card>
       )}
       {candidate && (
-        <div className="backdrop">
-          <article className="card dialog" role="dialog" aria-modal="true">
-            <h2>
-              {t.preview} · {candidate.result.mode}
-            </h2>
-            <p>
-              {[
-                target.project,
-                target.environment,
-                target.application,
-                target.cluster,
-              ].join(" / ")}
-            </p>
+        <Dialog
+          open
+          onOpenChange={() => {
+            if (!busy) preview(undefined);
+          }}
+        >
+          <DialogContent
+            className="max-h-[85dvh] overflow-y-auto wrap-anywhere sm:max-w-xl"
+            showCloseButton={false}
+          >
+            <DialogHeader>
+              <DialogTitle>
+                {t.preview}{" "}
+                <PolicyBadge mode={candidate.result.mode} zh={lang === "zh"} />
+              </DialogTitle>
+              <DialogDescription>
+                {[
+                  target.project,
+                  target.environment,
+                  target.application,
+                  target.cluster,
+                ].join(" / ")}
+              </DialogDescription>
+            </DialogHeader>
             <p>
               #{candidate.data.expected_release_id ?? "—"} ·{" "}
               {candidate.data.reason}
             </p>
             {candidate.data.rollback_of && !candidate.data.managed && (
-              <strong>
-                {lang === "zh"
-                  ? "受保护字段沿用当前值"
-                  : "Protected fields keep current values"}
-              </strong>
+              <Alert>
+                <AlertDescription>
+                  {lang === "zh"
+                    ? "受保护字段沿用当前值"
+                    : "Protected fields keep current values"}
+                </AlertDescription>
+              </Alert>
             )}
             {candidate.result.mode !== "hot" && (
-              <p>
-                {lang === "zh"
-                  ? candidate.result.mode === "coordinated"
-                    ? "先发布候选，排空旧实例与任务后激活，再重启并检查运行实例。"
-                    : "重启实例后生效，请核对 applied 版本。"
-                  : "Restart required. Drain before coordinated activation and verify applied versions."}
-              </p>
+              <Alert>
+                <AlertDescription>
+                  {lang === "zh"
+                    ? candidate.result.mode === "coordinated"
+                      ? "先发布候选，排空旧实例与任务后激活，再重启并检查运行实例。"
+                      : "重启实例后生效，请核对 applied 版本。"
+                    : "Restart required. Drain before coordinated activation and verify applied versions."}
+                </AlertDescription>
+              </Alert>
             )}
+            <Separator />
             {candidate.result.paths.map((path) => {
               const [set, k] = path.split(".");
               const secret = candidate.result.secrets?.[set]?.[k];
-              if (secret)
-                return (
-                  <div className="diff" key={path}>
-                    {path}
-                    <del>{page.secrets?.[set]?.[k]?.destination ?? "••••"}</del>
-                    <ins>
-                      {secret.destination ??
+              return (
+                <ChangeDiff
+                  key={path}
+                  path={path}
+                  before={
+                    secret
+                      ? (page.secrets?.[set]?.[k]?.destination ?? "••••")
+                      : JSON.stringify(candidate.result.before[set]?.[k])
+                  }
+                  after={
+                    secret
+                      ? (secret.destination ??
                         (secret.configured
                           ? lang === "zh"
                             ? "已替换（隐藏）"
                             : "Replaced (hidden)"
-                          : "null")}
-                    </ins>
-                  </div>
-                );
-              return (
-                <div className="diff" key={path}>
-                  {path}
-                  <del>{JSON.stringify(candidate.result.before[set]?.[k])}</del>
-                  <ins>{JSON.stringify(candidate.result.after[set]?.[k])}</ins>
-                </div>
+                          : "null"))
+                      : JSON.stringify(candidate.result.after[set]?.[k])
+                  }
+                />
               );
             })}
-            {message && <p role="alert">{message}</p>}
-            <div className="actions">
-              <button disabled={busy} onClick={() => preview(undefined)}>
+            {message && (
+              <Alert variant="destructive">
+                <AlertDescription>{message}</AlertDescription>
+              </Alert>
+            )}
+            <DialogFooter>
+              <Button
+                variant="outline"
+                disabled={busy}
+                onClick={() => preview(undefined)}
+              >
                 {t.cancel}
-              </button>
-              <button
-                className="primary"
+              </Button>
+              <Button
                 disabled={busy}
                 onClick={() =>
                   act("publish", {
@@ -495,10 +697,10 @@ export function Panel({
                 }
               >
                 {t.publish}
-              </button>
-            </div>
-          </article>
-        </div>
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       )}
     </section>
   );
