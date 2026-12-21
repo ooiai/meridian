@@ -18,6 +18,16 @@ changing live state. A rejected update advances the observed version while the
 applied version stays unchanged. Older clients receive the original protocol's
 field projection from an upgraded server.
 
+For operator-triggered rotation with 0.1.2, call `.with_automatic_rotation()`
+on the client before startup. Use one private writable Unix directory per instance
+and a 0600 credential file. Mount the directory, not an individual file. The SDK
+stages a random key locally, registers only the digest over the machine endpoint,
+checks a snapshot, then atomically replaces the credential. An existing matching
+`.id` sidecar for a `.secret` slot tracks its public ID. The server retires the
+old key on a verified new heartbeat. An in-flight request rejected during the
+handoff retries once only if the local credential changed. Older servers and
+read-only files retain manual rotation.
+
 See [the worker example](https://github.com/ooiai/meridian/blob/main/sdk/rust/meridian-client/examples/worker.rs)
 for a sample contract. Use HTTPS outside loopback. Keep the credential file private
 and never log snapshots, which may contain secrets.

@@ -89,6 +89,7 @@ async fn run() -> Result<()> {
     }
     if op == "serve" {
         tracing::info!("Starting Meridian {}", cfg.server.deployment);
+        tokio::spawn(s.clone().run_notifications());
         return meridian_http::serve(
             s,
             cfg.server.origin,

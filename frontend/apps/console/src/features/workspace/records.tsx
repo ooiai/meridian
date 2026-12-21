@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { ChevronRight, Clock3, Search, SearchX, X } from "lucide-react";
-import type { Page, Tab } from "@/shared/api";
+import type { Page, PanelTab } from "@/shared/api";
 import { Badge } from "@/shared/ui/badge";
 import { Button } from "@/shared/ui/button";
 import { CardContent, CardHeader, CardDescription } from "@/shared/ui/card";
@@ -30,12 +30,12 @@ import {
 import { PolicyBadge, policyName } from "./fields";
 import { labels } from "./messages";
 
-type RecordTab = Exclude<Tab, "current">;
+type RecordTab = Exclude<PanelTab, "current">;
 type Entry = Record<string, unknown>;
 
 const columns = {
   schema: ["field", "kind", "required", "editable", "mode"],
-  history: ["version", "event", "mode", "reason", "time"],
+  history: ["version", "event", "mode", "reason", "time", "metadata"],
   instances: [
     "instance",
     "status",
@@ -43,12 +43,33 @@ const columns = {
     "applied",
     "build",
     "heartbeat",
+    "metadata",
   ],
-  clients: ["instance", "key", "expires", "revoked"],
+  clients: ["instance", "key", "issued", "expires", "revoked"],
   audit: ["id", "action", "actor", "time", "metadata"],
 } as const;
 
 const names: Record<string, [string, string]> = {
+  "bootstrap-account": ["命令行创建账号", "Created via CLI"],
+  "create-member": ["创建成员", "Member created"],
+  "change-password": ["本人修改密码", "Password changed by member"],
+  "reset-password": ["重置密码", "Password reset"],
+  disable: ["停用账号", "Account disabled"],
+  enable: ["启用账号", "Account enabled"],
+  missing: ["暂无心跳", "No heartbeat"],
+  out_of_sync: ["版本未同步", "Out of sync"],
+  soon: ["7 天内到期", "Due within 7 days"],
+  urgent: ["24 小时内到期", "Due within 24h"],
+  "batch-grant": ["批量权限变更", "Bulk access change"],
+  members: ["成员账号", "Members"],
+  freeze: ["冻结项目", "Freeze project"],
+  unfreeze: ["解冻项目", "Unfreeze project"],
+  author: ["发布人", "Author"],
+  base: ["上一发布 ID", "Base release ID"],
+  rollback: ["恢复来源 ID", "Restored from ID"],
+  contract: ["应用协议", "Protocol"],
+  run_id: ["运行 ID", "Run ID"],
+  hint: ["处理建议", "Next step"],
   field: ["字段", "Field"],
   optional: ["可选", "Optional"],
   readonly: ["只读", "Read only"],
@@ -68,11 +89,12 @@ const names: Record<string, [string, string]> = {
   build: ["构建版本", "Build"],
   heartbeat: ["最近心跳", "Last heartbeat"],
   key: ["凭据 ID", "Credential ID"],
+  issued: ["签发时间", "Issued"],
   expires: ["到期时间", "Expires"],
-  revoked: ["撤销状态", "Revocation"],
+  revoked: ["凭据状态", "Status"],
   id: ["记录 ID", "Record ID"],
   action: ["操作", "Action"],
-  actor: ["操作人 ID", "Operator ID"],
+  actor: ["操作人", "Operator"],
   metadata: ["详情", "Details"],
   release_id: ["发布 ID", "Release ID"],
   paths: ["变更字段", "Changed fields"],
@@ -97,6 +119,14 @@ const names: Record<string, [string, string]> = {
   activate: ["激活候选", "Activate"],
   cancel: ["取消候选", "Cancel"],
   issue: ["签发凭据", "Issue credential"],
+  "cancel-rotation": ["取消自动轮换", "Cancel automatic rotation"],
+  "save-channel": ["保存通知渠道", "Save channel"],
+  "delete-channel": ["删除通知渠道", "Delete channel"],
+  "test-channel": ["测试通知渠道", "Test channel"],
+  "save-rule": ["保存告警规则", "Save alert rule"],
+  "delete-rule": ["删除告警规则", "Delete alert rule"],
+  "request-rotation": ["发起自动轮换", "Request automatic rotation"],
+  next: ["新凭据 ID", "New key ID"],
   rotate: ["轮换凭据", "Rotate credential"],
   revoke: ["撤销凭据", "Revoke credential"],
   create: ["创建集群", "Create cluster"],
@@ -109,7 +139,10 @@ const clock = new Intl.DateTimeFormat("sv-SE", {
   dateStyle: "short",
   timeStyle: "medium",
 });
-function localTime(value: unknown) {
+export function recordLabel(key: string, zh: boolean) {
+  return names[key]?.[zh ? 0 : 1] ?? key;
+}
+export function localTime(value: unknown) {
   if (value == null || value === "") return "—";
   // Heartbeats use Redis seconds. PostgreSQL timestamps include their UTC offset.
   const date = new Date(
@@ -137,7 +170,7 @@ export function Records({
 }) {
   const zh = lang === "zh";
   const t = labels[lang];
-  const label = (key: string) => names[key]?.[zh ? 0 : 1] ?? key;
+  const label = (key: string) => recordLabel(key, zh);
   const items: Entry[] =
     tab === "schema"
       ? Object.entries(page.rules ?? {}).flatMap(([group, def]) =>
@@ -159,7 +192,26 @@ export function Records({
         )
       : (page.items ?? []);
   const revoked = zh ? "已撤销" : "Revoked";
-  const notRevoked = zh ? "未撤销" : "Not revoked";
+  const notRevoked = zh ? "有效" : "Valid";
+  const expired = zh ? "已过期" : "Expired";
+  const credentialState = (r: Entry) =>
+    r.revoked
+      ? revoked
+      : Date.parse(String(r.expires)) <= Date.now()
+        ? expired
+        : r.pending === "switching"
+          ? zh
+            ? "等待实例切换"
+            : "Awaiting switch"
+          : r.pending === "confirming"
+            ? zh
+              ? "等待新凭据心跳"
+              : "Awaiting confirmation"
+            : r.overlap
+              ? zh
+                ? "轮换中"
+                : "Overlapping"
+              : notRevoked;
   const query = filter.trim().toLowerCase();
   const rows = !query
     ? items
@@ -169,10 +221,11 @@ export function Records({
           row.id === page.current && tab === "history" ? t.current : "",
           row.version ? "v" + row.version : "",
           row.id ? "#" + row.id : "",
-          tab === "clients" ? (row.revoked ? revoked : notRevoked) : "",
+          tab === "clients" ? credentialState(row) : "",
           zh && row.mode ? policyName(String(row.mode)) : "",
+          label(String(row.alert ?? row.notice ?? "")),
           label(String(row.event ?? row.status ?? row.action ?? "")),
-          ...[row.time, row.expires, row.revoked]
+          ...[row.time, row.issued, row.expires, row.revoked]
             .filter((v) => v != null)
             .map(localTime),
         ]
@@ -218,7 +271,10 @@ export function Records({
       case "event":
       case "status": {
         const current = key === "event" && row.id === page.current;
+        if (row.alert === "out_of_sync")
+          return <Badge variant="outline">{label("out_of_sync")}</Badge>;
         const failed = [
+          "missing",
           "offline",
           "validation_failed",
           "apply_failed",
@@ -246,6 +302,7 @@ export function Records({
         return <PolicyBadge mode={text} zh={zh} />;
       case "time":
       case "heartbeat":
+      case "issued":
       case "expires":
         return (
           <span className="tabular-nums">
@@ -261,14 +318,96 @@ export function Records({
             </span>
           </div>
         ) : (
-          <Badge variant="outline">{notRevoked}</Badge>
+          <div className="grid gap-1">
+            <Badge
+              variant={row.notice === "expired" ? "destructive" : "outline"}
+            >
+              {credentialState(row)}
+            </Badge>
+            {(row.notice === "urgent" || row.notice === "soon") && (
+              <Badge
+                variant={row.notice === "urgent" ? "destructive" : "secondary"}
+              >
+                {label(row.notice)}
+              </Badge>
+            )}
+            {row.pickup_until != null && (
+              <span className="text-xs text-muted-foreground">
+                {zh ? "接收截止 " : "Pickup by "}
+                {localTime(row.pickup_until)}
+              </span>
+            )}
+          </div>
         );
+      case "actor":
+        return row.login ? String(row.login) + " · #" + text : text;
       case "action":
         return <Badge variant="secondary">{label(text)}</Badge>;
       case "metadata": {
-        const entries = Object.entries(value ?? {}).filter(
-          ([, v]) => v != null,
-        );
+        const instance = tab === "instances";
+        const release = tab === "history";
+        const hints: Record<string, [string, string]> = {
+          missing: [
+            "有有效凭据但未收到心跳，请确认实例是否已启动或需要撤销凭据。",
+            "Valid credential without a heartbeat. Check the service or retire the credential.",
+          ],
+          out_of_sync: [
+            "检查配置同步和应用日志，确认版本是否持续落后。",
+            "Check synchronization and application logs.",
+          ],
+          stale: [
+            "检查配置中心连接和最近一次同步时间。",
+            "Check connectivity and the last synchronization.",
+          ],
+          pending_restart: [
+            "确认维护窗口后重启应用。",
+            "Restart during a maintenance window.",
+          ],
+          validation_failed: [
+            "核对应用所需字段和类型，必要时恢复旧版本。",
+            "Check required fields and types or restore a release.",
+          ],
+          apply_failed: [
+            "检查应用日志和依赖状态。",
+            "Check application logs and dependencies.",
+          ],
+          incompatible: [
+            "核对应用构建支持的配置协议。",
+            "Check protocol support in this build.",
+          ],
+          offline: [
+            "检查服务进程和网络连接。",
+            "Check process and network connectivity.",
+          ],
+          unauthorized: [
+            "检查接入凭据是否已过期或被撤销。",
+            "Check credential expiry and revocation.",
+          ],
+          identity_conflict: [
+            "同一实例标识只能由一个进程使用。",
+            "Use a unique ID for each process.",
+          ],
+        };
+        const entries = Object.entries(
+          release
+            ? {
+                author: row.author,
+                reason: row.reason,
+                base: row.base,
+                rollback: row.rollback,
+                contract: row.contract,
+              }
+            : instance
+              ? {
+                  run_id: row.run_id,
+                  key: row.key,
+                  build: row.build,
+                  observed: row.observed,
+                  applied: row.applied,
+                  hint: hints[String(row.alert ?? row.status)]?.[zh ? 0 : 1],
+                }
+              : (value ?? {}),
+        ).filter(([, v]) => v != null);
         if (!entries.length) return "—";
         return (
           <Dialog>
@@ -281,10 +420,21 @@ export function Records({
             <DialogContent className="max-h-[85dvh] overflow-y-auto wrap-anywhere">
               <DialogHeader>
                 <DialogTitle>
-                  {label(String(row.action))} · #{String(row.id)}
+                  {instance
+                    ? String(row.instance)
+                    : release
+                      ? "v" + String(row.version) + " · #" + String(row.id)
+                      : label(String(row.action)) + " · #" + String(row.id)}
                 </DialogTitle>
                 <DialogDescription>
-                  {label("actor")} {String(row.actor)} · {localTime(row.time)}
+                  {instance
+                    ? label(String(row.status))
+                    : release
+                      ? label(String(row.event))
+                      : label("actor") +
+                        " " +
+                        String(row.login ?? row.actor)}{" "}
+                  · {localTime(row.time)}
                 </DialogDescription>
               </DialogHeader>
               <dl className="grid gap-3">

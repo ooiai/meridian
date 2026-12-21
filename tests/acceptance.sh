@@ -45,6 +45,9 @@ curl -fsS http://127.0.0.1:36621/ready
 /usr/bin/python3 tests/editor.py
 /usr/bin/python3 tests/compatibility.py
 /usr/bin/python3 tests/governance.py
+/usr/bin/python3 tests/rotation.py
+export MERIDIAN_E2E_OPS_PROJECT="ops-$(openssl rand -hex 6)"
+/usr/bin/python3 tests/operations.py
 docker exec -i "${MERIDIAN_TEST_POSTGRES:?test container required}" psql -X -U postgres -d meridian -v ON_ERROR_STOP=1 < tests/invariants.sql
 if [ ! -e .lab/fixture.json ]; then /usr/bin/python3 tests/fixture.py; fi
 if [ ! -e .lab/ca.key ]; then sh tests/tls.sh >.lab/tls.log 2>&1; fi

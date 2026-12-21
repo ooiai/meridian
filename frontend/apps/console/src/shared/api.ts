@@ -1,5 +1,7 @@
-export type Tab =
+export type PanelTab =
   "schema" | "current" | "history" | "instances" | "clients" | "audit";
+export type Tab =
+  PanelTab | "source" | "overview" | "notifications" | "projects" | "members";
 export type Target = {
   project: string;
   environment: string;
@@ -7,7 +9,12 @@ export type Target = {
   cluster: string;
   production: boolean;
   epoch: string;
-  scope: { cluster: string };
+  scope: {
+    project: string;
+    environment: string;
+    application: string;
+    cluster: string;
+  };
   capabilities: string[];
 };
 export type Session = {
@@ -63,6 +70,8 @@ export type Page = {
   rules?: Rules;
   secrets?: Secrets;
   contract: Contract;
+  notices?: { total: number; urgent: number };
+  has_more?: boolean;
   items?: Record<string, unknown>[] | null;
 };
 export type Preview = {
@@ -90,7 +99,13 @@ export async function api<T>(
     signal,
   });
   if (!r.ok) {
-    if ((r.status === 401 || r.status === 403) && path.startsWith("config/"))
+    if (
+      (r.status === 401 || r.status === 403) &&
+      (path.startsWith("config/") ||
+        ["auth/member", "auth/manage", "auth/password", "auth/verify"].includes(
+          path,
+        ))
+    )
       window.dispatchEvent(new Event(channel));
     throw Error(String(r.status));
   }

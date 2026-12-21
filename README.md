@@ -51,7 +51,9 @@ make docker-prod
 
 打开 [Meridian 控制台](http://meridian.localhost:8608/)，本机初始账号为 `developer`，密码在仓库根目录的 `.lab/password`，不含末尾换行。管理员账号独立于 StackLoom 和 PostgreSQL。重复启动不会重置口令，修改口令文件也不能更改数据库中已有的密码。本机 HTTP 预览地址遇到来源校验拒绝时会跳转到专用控制台，并保留集群和页签。若预览工具拦截跳转，请在浏览器直接打开上面的地址。
 
-StackLoom 契约 v2 在“运行配置”中管理数据库、Redis、Apalis、对象存储、通知、身份、监听和监控等。选择正确的项目、环境和集群，确认有 read、import 和 publish 权限。敏感字段仅支持替换。发布、排空及回滚见[运维手册](docs/operations.md)。
+平台管理员可在“成员与权限 → 新建成员”创建普通账号，随后按集群添加授权。在权限详情中可停用、启用普通账号或重置密码。本人改密入口位于侧边栏。具有 read 和 issue 权限的成员可在“接入凭据”签发、轮换和撤销机器凭据。在线且支持自动轮换的实例可一键换证，SDK 登记新凭据前可取消轮换。中心收到新凭据心跳后自动撤销旧凭据。首次签发和手动轮换的文件仅下载一次。操作步骤见[运维手册](docs/operations.md)。
+
+StackLoom 契约 v2 在“配置管理”中管理数据库、Redis、Apalis、对象存储、通知、身份、监听和监控等。选择正确的项目、环境和集群，确认有 read、import 和 publish 权限。敏感字段仅支持替换。发布、排空及回滚见[运维手册](docs/operations.md)。
 
 - `make docker-build` 跳过 Docker 层缓存，强制重建两个镜像并启动。Cargo 仍可复用挂载的编译缓存。
 - `make docker-stop` 停止 API 与控制台，保留本机 PostgreSQL、Redis 和数据，便于切回原生开发。已绑定的业务实例冷启动需要机器 API 在线。

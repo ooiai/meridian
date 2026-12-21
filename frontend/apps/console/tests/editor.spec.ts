@@ -57,7 +57,7 @@ test("isolated visual structure, dynamic releases, imports, downloads and delete
   await page.getByLabel("密码").fill(readFileSync(password!, "utf8").trim());
   await button("登录").click();
   await button("项目管理").click();
-  await dialog.getByLabel("初始负责人").fill("developer");
+  await button("新建项目").click();
   for (const [name, value] of Object.entries({
     project,
     environment: "dev",
@@ -116,14 +116,28 @@ test("isolated visual structure, dynamic releases, imports, downloads and delete
     await expect(dialog).toHaveCount(0);
     await expect(page.getByLabel("timeout")).toHaveValue("30");
   }
-  await button("编辑文本").click();
-  await dialog.getByRole("tab", { name: "YAML", exact: true }).click();
-  await expect(dialog.getByLabel("配置文本")).toHaveValue(/label: final/);
-  await dialog.getByLabel("配置文本").fill("runtime:\n  label: x\n  label: y");
-  await dialog.getByLabel("变更原因").fill("Duplicate key");
-  await preview.click();
-  await expect(dialog.getByRole("alert")).toContainText("重复键");
-  await button("取消").click();
+  await page.getByRole("tab", { name: "源码视图" }).click();
+  await page.getByRole("tab", { name: "YAML", exact: true }).click();
+  await expect(page.getByLabel("配置文本")).toHaveValue(/label: final/);
+  await page.getByLabel("配置文本").fill("runtime:\n  label: x\n  label: y");
+  await page.getByLabel("变更原因").fill("Duplicate key");
+  await button("预览变更").click();
+  await expect(page.getByRole("alert")).toContainText("重复键");
+  await button("返回表单").click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "确认" })
+    .click();
+  await page.getByRole("tab", { name: "源码视图" }).click();
+  await page.getByRole("tab", { name: "YAML", exact: true }).click();
+  await page
+    .getByLabel("配置文本")
+    .fill("runtime:\n  label: source\n  timeout: 30");
+  await page.getByLabel("变更原因").fill("Source update");
+  await button("预览变更").click();
+  await release();
+  await page.getByRole("tab", { name: "表单视图" }).click();
+  await expect(page.getByLabel("label", { exact: true })).toHaveValue("source");
   await button("新增字段").click();
   await dialog.getByLabel("字段名称").fill("enabled");
   await dialog.getByRole("combobox", { name: "字段类型" }).click();
@@ -133,7 +147,7 @@ test("isolated visual structure, dynamic releases, imports, downloads and delete
   await review();
   await release();
   await expect(page.getByRole("checkbox", { name: "enabled" })).toBeChecked();
-  await button("字段管理").click();
+  await page.getByRole("tab", { name: "字段管理" }).click();
   await button("新增配置集").click();
   await dialog.getByLabel("新配置集名称").fill("worker");
   await dialog.getByLabel("字段名称").fill("name");
@@ -165,10 +179,11 @@ test("isolated visual structure, dynamic releases, imports, downloads and delete
   await page.reload();
   await expect(page.getByRole("table")).toContainText("runtime.timeout");
   await expect(field).toHaveCount(0);
-  await button("发布记录").click();
+  await button("发布历史").click();
   await button("恢复此版本").first().click();
   await expect(dialog).toContainText("新增 · worker.name");
   await release();
-  await button("字段管理").click();
+  await button("配置管理").click();
+  await page.getByRole("tab", { name: "字段管理" }).click();
   await expect(field).toBeVisible();
 });

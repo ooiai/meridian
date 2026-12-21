@@ -86,10 +86,19 @@ export function importEdit(
   };
 }
 
-export function download(name: string, text: string, format: Format) {
+export function download(
+  name: string,
+  text: string,
+  format: Format | "secret",
+) {
   const url = URL.createObjectURL(
     new Blob([text], {
-      type: format === "json" ? "application/json" : "application/yaml",
+      type:
+        format === "secret"
+          ? "application/octet-stream"
+          : format === "json"
+            ? "application/json"
+            : "application/yaml",
     }),
   );
   const link = document.createElement("a");

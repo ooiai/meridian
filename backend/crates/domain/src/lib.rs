@@ -1,3 +1,6 @@
+mod comparison;
+pub mod notifications;
+pub use comparison::compare_versions;
 mod editor;
 use anyhow::{Result, ensure};
 pub use editor::{document, legacy_projection, restructure, structure_changes};
@@ -59,6 +62,13 @@ pub type Schema = BTreeMap<String, Definition>;
 pub enum Access {
     Managed,
     Secret,
+}
+
+pub fn valid_digest(hash: &str) -> bool {
+    hash.len() == 64
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 pub fn code(s: &str) -> bool {
@@ -391,9 +401,53 @@ pub fn difference(s: &Schema, a: &Value, b: &Value) -> (Mode, Vec<String>) {
     (mode, paths)
 }
 
+pub fn annotate_instances(items: &mut Vec<Value>, expected: &[String], version: Option<&str>) {
+    let mut missing: std::collections::BTreeSet<_> = expected.iter().map(String::as_str).collect();
+    for item in items.iter_mut() {
+        if let Some(instance) = item["instance"].as_str() {
+            missing.remove(instance);
+        }
+        let alert = match item["status"].as_str() {
+            Some("active") if version.is_some() && item["applied"].as_str() != version => {
+                "out_of_sync"
+            }
+            Some("active" | "starting" | "stopping") | None => continue,
+            Some(status) => status,
+        };
+        item["alert"] = json!(alert);
+    }
+    items.extend(
+        missing
+            .into_iter()
+            .map(|instance| json!({"instance":instance,"status":"missing","alert":"missing"})),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn alerts_follow_heartbeat_status_and_clear_on_recovery() {
+        let mut items = vec![
+            json!({"instance":"one","status":"active","applied":"1"}),
+            json!({"instance":"two","status":"offline"}),
+            json!({"instance":"three","status":"active","applied":"2"}),
+        ];
+        annotate_instances(
+            &mut items,
+            &["one".into(), "two".into(), "absent".into()],
+            Some("2"),
+        );
+        assert_eq!(items[0]["alert"], "out_of_sync");
+        assert_eq!(items[1]["alert"], "offline");
+        assert!(items[2].get("alert").is_none());
+        assert_eq!(items[3]["status"], "missing");
+        let mut recovered = vec![json!({"instance":"absent","status":"active","applied":"2"})];
+        annotate_instances(&mut recovered, &["absent".into()], Some("2"));
+        assert_eq!(recovered.len(), 1);
+        assert!(recovered[0].get("alert").is_none());
+    }
+
     #[test]
     fn managed_values_do_not_expose_credentials() {
         let schema: Schema = serde_json::from_value(json!({"db":{"required":true,"fields":{

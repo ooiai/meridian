@@ -203,6 +203,44 @@ impl Service {
         }
         Ok(rid)
     }
+    async fn version_data(
+        &self,
+        tx: &mut Tx<'_>,
+        row: &PgRow,
+        version: i64,
+    ) -> Result<(Schema, V)> {
+        let (rid, sid): (i64, i64) = sqlx::query_as(
+            "SELECT id,schema_id FROM config_releases WHERE cluster_id=$1 AND version=$2",
+        )
+        .bind(row.get::<i64, _>("id"))
+        .bind(version)
+        .fetch_optional(&mut **tx)
+        .await?
+        .context("invalid")?;
+        let snapshot = self.snapshot(tx, row, rid).await?;
+        Ok((schema(tx, sid).await?.0, snapshot.sets))
+    }
+
+    pub(super) async fn monitored_instances(&self, c: i64, version: Option<&str>) -> Result<V> {
+        // Heartbeats expire after 90 s. Keep missing instances visible even
+        // after Redis drops their last report, until their keys are retired.
+        let expected: Vec<String> = sqlx::query_scalar(
+            "SELECT l.instance_id::text FROM clients l WHERE l.cluster_id=$1 AND l.enabled
+                       AND EXISTS (SELECT FROM client_credentials k WHERE k.client_id=l.id
+                         AND k.revoked_at IS NULL AND k.expires_at>now()
+                         AND k.valid_from < now()-interval '90 seconds')",
+        )
+        .bind(c)
+        .fetch_all(&self.db)
+        .await?;
+
+        let mut live = self.instances(c).await.unwrap_or(V::Null);
+        if let Some(items) = live.as_array_mut() {
+            annotate_instances(items, &expected, version);
+        }
+        Ok(live)
+    }
+
     pub async fn read(&self, uid: i64, v: &V, action: &str) -> Result<V> {
         let c = id(v, "cluster_id")?;
         let mut tx = self.db.begin().await?;
@@ -224,6 +262,18 @@ impl Service {
         let current: Option<i64> = row.get("current_release_id");
         let pending: Option<i64> = row.get("pending_release_id");
         let mut out = json!({"cluster_id":c.to_string(),"current":current.map(|n|n.to_string()),"pending":pending.map(|n|n.to_string()),"contract":contract});
+        if let Some(rid) = current
+            && action != "current"
+        {
+            out["version"] = sqlx::query_scalar::<_, String>(
+                "SELECT version::text FROM config_releases WHERE cluster_id=$1 AND id=$2",
+            )
+            .bind(c)
+            .bind(rid)
+            .fetch_one(&mut *tx)
+            .await?
+            .into();
+        }
         match action {
             "schema" => {
                 let mut rules = serde_json::to_value(&s)?;
@@ -240,11 +290,44 @@ impl Service {
                 }
                 out["rules"] = rules;
             }
+            "compare" => {
+                let from = id(v, "from_version")?;
+                let to = id(v, "to_version")?;
+                ensure!(from > 0 && to > 0 && from != to, "invalid");
+                let (a, old) = self.version_data(&mut tx, &row, from).await?;
+                let (b, new) = self.version_data(&mut tx, &row, to).await?;
+                return Ok(compare_versions(&s, (&a, &old), (&b, &new), managed));
+            }
             "audit" => {
+                let filters = &v["filters"];
+                let text = |k: &str| -> Result<Option<&str>> {
+                    let value = filters.get(k).map(|_| string(filters, k)).transpose()?;
+                    ensure!(value.is_none_or(|x| x.len() <= 512), "invalid");
+                    Ok(value)
+                };
+                let time = |k: &str| -> Result<Option<i64>> {
+                    filters
+                        .get(k)
+                        .map(|t| {
+                            t.as_i64()
+                                .filter(|n| (0..=253402300800000).contains(n))
+                                .context("invalid")
+                        })
+                        .transpose()
+                };
+                let start = time("start")?;
+                let end = time("end")?;
+                ensure!(filters.is_null() || filters.is_object(), "invalid");
+                ensure!(start.zip(end).is_none_or(|(a, b)| a < b), "invalid");
                 out["items"] = V::Array(
                     sqlx::query_scalar(include_str!("../sql/audit.sql"))
                         .bind(c)
                         .bind(before)
+                        .bind(text("action")?)
+                        .bind(text("actor")?)
+                        .bind(start)
+                        .bind(end)
+                        .bind(text("keyword")?)
                         .fetch_all(&mut *tx)
                         .await?,
                 )
@@ -259,16 +342,36 @@ impl Service {
                 )
             }
             "clients" => {
-                out["items"] = V::Array(
-                    sqlx::query_scalar(include_str!("../sql/clients.sql"))
+                let (mut keys, total, urgent): (Vec<V>, i64, i64) =
+                    sqlx::query_as(include_str!("../sql/clients.sql"))
                         .bind(c)
-                        .fetch_all(&mut *tx)
-                        .await?,
-                )
+                        .bind(v["before"].as_str())
+                        .bind(v["attention"] == true)
+                        .bind(v["summary"] == true)
+                        .fetch_one(&mut *tx)
+                        .await?;
+                tx.commit().await?;
+                out["notices"] = json!({"total":total,"urgent":urgent});
+                if v["summary"] == true {
+                    return Ok(out);
+                }
+                if let Ok(V::Array(live)) = self.instances(c).await {
+                    let capable: std::collections::HashSet<_> = live
+                        .iter()
+                        .filter(|item| rotation::capable(item))
+                        .filter_map(|item| item["key"].as_str())
+                        .collect();
+                    for key in &mut keys {
+                        if key["key"].as_str().is_some_and(|id| capable.contains(id)) {
+                            key["automatic"] = json!(true);
+                        }
+                    }
+                }
+                out["items"] = V::Array(keys);
             }
             "instances" => {
                 tx.commit().await?;
-                out["items"] = self.instances(c).await.unwrap_or(V::Null);
+                out["items"] = self.monitored_instances(c, out["version"].as_str()).await?;
                 return Ok(out);
             }
             "current" => {
@@ -323,6 +426,12 @@ impl Service {
                 }
             }
             _ => anyhow::bail!("invalid"),
+        }
+        if let Some(rows) = out.get_mut("items").and_then(V::as_array_mut) {
+            let size = if action == "clients" { 100 } else { 50 };
+            let more = rows.len() > size;
+            rows.truncate(size);
+            out["has_more"] = json!(more);
         }
         Ok(out)
     }

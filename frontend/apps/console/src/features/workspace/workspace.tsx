@@ -36,17 +36,20 @@ import {
 } from "@/shared/ui/sidebar";
 import { TooltipProvider } from "@/shared/ui/tooltip";
 import { Spinner } from "@/shared/ui/spinner";
-import { useConfirmation } from "./confirmation";
+import { useBlocker } from "@tanstack/react-router";
+import { Confirmation, useConfirmation } from "./confirmation";
 import { Panel } from "./panel";
 import { labels } from "./messages";
 import { tabs, sections } from "./navigation";
-import { Administration } from "./administration";
+import { ProtectedWrites } from "./protected-writes";
+import { PasswordDialog } from "./password-dialog";
+import { Directory } from "./directory";
+import { Overview } from "./overview";
+import { Notifications } from "./notifications";
 import { useState, useEffect, useRef, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Orbit,
-  UsersRound,
-  FolderKanban,
   type LucideIcon,
   LogOut,
   ArrowRight,
@@ -59,7 +62,8 @@ import { api, channel, type Tab, type Session } from "../../shared/api";
 export type Props = {
   cluster?: string;
   tab: Tab;
-  select: (cluster: string, tab: Tab) => void;
+  detail?: string;
+  select: (cluster: string, tab: Tab, detail?: string) => void;
 };
 function Brand() {
   return (
@@ -130,19 +134,29 @@ export function Workspace(props: Props) {
       location.replace(url);
     }
   }, [forbidden]);
-  const [setup, show] = useState<"create" | "grant">();
+  const [password, setPassword] = useState<"edit" | "saved">();
+  const [logoutFailed, setLogoutFailed] = useState(false);
   const { confirmAction, confirmation, dismiss } = useConfirmation(
     lang === "zh",
   );
   const dirty = useRef(false);
+  const blocker = useBlocker({
+    shouldBlockFn: () => dirty.current,
+    enableBeforeUnload: () => dirty.current,
+    withResolver: true,
+  });
+  const broadcast = useRef<BroadcastChannel | null>(null);
   const s = auth.data;
-  const target =
-    s?.items.find((r) => r.scope.cluster === props.cluster) ?? s?.items[0];
+  const target = props.cluster
+    ? s?.items.find((r) => r.scope.cluster === props.cluster)
+    : s?.items[0];
   const key = [
     s?.login,
+    s?.admin,
     s?.csrf.slice(0, 8),
     target?.scope.cluster,
     target?.epoch,
+    target?.capabilities.join(","),
   ].join("/");
   useEffect(() => {
     const clear = () => {
@@ -150,6 +164,7 @@ export function Workspace(props: Props) {
       void auth.refetch();
     };
     const bc = new BroadcastChannel(channel);
+    broadcast.current = bc;
     bc.onmessage = clear;
     window.addEventListener(channel, clear);
     return () => {
@@ -158,13 +173,14 @@ export function Workspace(props: Props) {
     };
   }, [cache]);
   useEffect(() => {
-    show(undefined);
+    setLogoutFailed(false);
+    setPassword(undefined);
     dismiss();
     dirty.current = false;
     cache.removeQueries({
       predicate: (q) => q.queryKey[0] === "config" && q.queryKey[1] !== key,
     });
-  }, [key, cache, dismiss]);
+  }, [key, cache, dismiss, props.tab]);
   useEffect(() => {
     if (auth.isError) cache.removeQueries({ queryKey: ["config"] });
   }, [auth.isError, cache]);
@@ -192,26 +208,28 @@ export function Workspace(props: Props) {
     }
   }
   function notify() {
-    const bc = new BroadcastChannel(channel);
-    bc.postMessage("change");
-    bc.close();
+    broadcast.current?.postMessage("change");
   }
   async function exit() {
     try {
       await api("auth/logout", {}, s?.csrf);
-    } finally {
-      cache.clear();
-      notify();
-      void auth.refetch();
+    } catch (error) {
+      if (!(error instanceof Error && error.message === "401")) {
+        setLogoutFailed(true);
+        return;
+      }
     }
+    cache.clear();
+    notify();
+    void auth.refetch();
   }
+  const active =
+    props.tab === "schema" || props.tab === "source" ? "current" : props.tab;
+  const global = active === "projects" || active === "members";
   const switchTo = (id: string, tab: Tab) => {
-    const navigate = () => {
-      dirty.current = false;
-      props.select(id, tab);
-    };
-    if (dirty.current) confirmAction(t.abandon, navigate);
-    else navigate();
+    if (tab === props.tab && !props.detail && id === target?.scope.cluster)
+      return;
+    props.select(id, tab);
   };
   const locale = lang === "zh" ? "EN" : "中文";
   const toggleLanguage = () => language(lang === "zh" ? "en" : "zh");
@@ -352,43 +370,44 @@ export function Workspace(props: Props) {
                   key={en}
                   className="px-3 py-1 group-data-[collapsible=icon]:px-2"
                 >
-                  <SidebarGroupLabel className="pointer-events-none">
-                    {heading}
-                  </SidebarGroupLabel>
+                  {heading && (
+                    <SidebarGroupLabel className="pointer-events-none">
+                      {heading}
+                    </SidebarGroupLabel>
+                  )}
                   <SidebarGroupContent>
-                    <SidebarMenu className="gap-1" aria-label={heading}>
+                    <SidebarMenu
+                      className="gap-1"
+                      aria-label={heading || t.workspace}
+                    >
                       {tabs
-                        .filter(([id]) => ids.some((key) => key === id))
+                        .filter(
+                          ([id]) =>
+                            ids.some((key) => key === id) &&
+                            (s.admin ||
+                              (id !== "projects" &&
+                                id !== "members" &&
+                                id !== "notifications")),
+                        )
                         .map(([id, zh, label, Icon]) => (
                           <WorkspaceMenuItem
                             key={id}
                             icon={Icon}
                             label={lang === "zh" ? zh : label}
-                            active={id === props.tab}
+                            active={id === active}
                             disabled={
-                              !target ||
-                              !target.capabilities.includes(
+                              id !== "overview" &&
+                              id !== "projects" &&
+                              id !== "members" &&
+                              !target?.capabilities.includes(
                                 id === "audit" ? "audit" : "read",
                               )
                             }
-                            onClick={() => switchTo(target!.scope.cluster, id)}
+                            onClick={() =>
+                              switchTo(target?.scope.cluster ?? "", id)
+                            }
                           />
                         ))}
-                      {s.admin && ids[0] === "audit" && (
-                        <>
-                          <WorkspaceMenuItem
-                            icon={FolderKanban}
-                            label={lang === "zh" ? "项目管理" : "Projects"}
-                            onClick={() => show("create")}
-                          />
-                          <WorkspaceMenuItem
-                            icon={UsersRound}
-                            label={lang === "zh" ? "成员授权" : "Member grants"}
-                            disabled={!target}
-                            onClick={() => show("grant")}
-                          />
-                        </>
-                      )}
                     </SidebarMenu>
                   </SidebarGroupContent>
                 </SidebarGroup>
@@ -397,6 +416,11 @@ export function Workspace(props: Props) {
           </SidebarContent>
           <SidebarFooter className="px-3 pb-4 group-data-[collapsible=icon]:px-2">
             <SidebarMenu className="gap-1">
+              <WorkspaceMenuItem
+                icon={LockKeyhole}
+                label={lang === "zh" ? "修改密码" : "Change password"}
+                onClick={() => setPassword("edit")}
+              />
               <WorkspaceMenuItem
                 icon={Globe2}
                 label={locale}
@@ -409,7 +433,20 @@ export function Workspace(props: Props) {
                 <SidebarMenuButton
                   size="lg"
                   className="group-data-[collapsible=icon]:justify-center"
-                  onClick={exit}
+                  onClick={() =>
+                    confirmAction(
+                      (lang === "zh"
+                        ? "确认退出账号 " + s.login + "？"
+                        : "Sign out of " + s.login + "?") +
+                        (dirty.current
+                          ? lang === "zh"
+                            ? "未发布的修改将丢失。"
+                            : " Unpublished edits will be lost."
+                          : ""),
+                      exit,
+                      lang === "zh" ? "退出登录" : "Sign out",
+                    )
+                  }
                   aria-label={s.login + " · " + t.signout}
                   tooltip={t.signout}
                 >
@@ -433,19 +470,57 @@ export function Workspace(props: Props) {
       </TooltipProvider>
       <SidebarInset className="min-w-0">
         {confirmation}
-        {setup && s.admin && (
-          <Administration
-            initial={setup}
-            session={s}
-            target={target}
+        {blocker.status === "blocked" && (
+          <Confirmation
             zh={lang === "zh"}
-            close={() => show(undefined)}
-            done={async () => {
-              show(undefined);
-              await auth.refetch();
-              notify();
+            message={t.abandon}
+            proceed={blocker.proceed}
+            dismiss={blocker.reset}
+          />
+        )}
+        {password === "edit" && (
+          <PasswordDialog
+            mode="change"
+            login={s.login}
+            zh={lang === "zh"}
+            close={() => setPassword(undefined)}
+            save={async (data) => {
+              await api(
+                "auth/password",
+                {
+                  current: data.get("current"),
+                  password: data.get("password"),
+                },
+                s.csrf,
+              );
+              setPassword("saved");
             }}
           />
+        )}
+        {password === "saved" && (
+          <Alert>
+            <AlertDescription className="flex items-center justify-between">
+              {lang === "zh"
+                ? "密码已修改，其他会话已失效。"
+                : "Password updated. Other sessions have ended."}
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setPassword(undefined)}
+              >
+                {lang === "zh" ? "知道了" : "Dismiss"}
+              </Button>
+            </AlertDescription>
+          </Alert>
+        )}
+        {logoutFailed && (
+          <Alert variant="destructive">
+            <AlertDescription>
+              {lang === "zh"
+                ? "退出失败，请重试"
+                : "Sign out failed. Try again."}
+            </AlertDescription>
+          </Alert>
         )}
         <header className="workspace-bar">
           <SidebarTrigger
@@ -460,7 +535,9 @@ export function Workspace(props: Props) {
               </BreadcrumbItem>
               <BreadcrumbSeparator />
               <BreadcrumbItem>
-                <BreadcrumbPage>{t.workspace}</BreadcrumbPage>
+                <BreadcrumbPage>
+                  {tabs.find(([id]) => id === active)?.[lang === "zh" ? 1 : 2]}
+                </BreadcrumbPage>
               </BreadcrumbItem>
             </BreadcrumbList>
           </Breadcrumb>
@@ -469,25 +546,111 @@ export function Workspace(props: Props) {
             items={s.items}
             target={target}
             lang={lang}
-            onSelect={(id) => switchTo(id, "current")}
+            onSelect={(id) =>
+              switchTo(
+                id,
+                !target ? "overview" : global ? "current" : props.tab,
+              )
+            }
           />
         </header>
-        {target ? (
-          <Panel
-            key={key + props.tab}
-            {...props}
-            target={target}
-            admin={s.admin}
-            csrf={s.csrf}
-            lang={lang}
-            scopeKey={key}
-            dirty={(value) => (dirty.current = value)}
-          />
-        ) : (
-          <Empty>
-            <EmptyTitle>{t.unassigned}</EmptyTitle>
-          </Empty>
-        )}
+        <ProtectedWrites
+          key={JSON.stringify([key, props.tab, props.detail])}
+          session={s}
+          zh={lang === "zh"}
+        >
+          {props.tab === "projects" || props.tab === "members" ? (
+            s.admin ? (
+              <Directory
+                key={s.login + s.csrf.slice(0, 8) + props.tab + props.detail}
+                detail={props.detail}
+                open={(detail) =>
+                  props.select(
+                    target?.scope.cluster ?? "",
+                    props.tab,
+                    detail || undefined,
+                  )
+                }
+                scopeKey={key}
+                tab={props.tab}
+                session={s}
+                target={target}
+                zh={lang === "zh"}
+                select={switchTo}
+                changed={async () => {
+                  await auth.refetch();
+                  notify();
+                }}
+              />
+            ) : (
+              <Empty>
+                <EmptyTitle>
+                  {lang === "zh"
+                    ? "需要平台管理员权限"
+                    : "Administrator access required"}
+                </EmptyTitle>
+              </Empty>
+            )
+          ) : props.cluster && !target ? (
+            <Empty>
+              <EmptyTitle>
+                {lang === "zh"
+                  ? "该集群不存在或访问权限已失效"
+                  : "Cluster unavailable or access revoked"}
+              </EmptyTitle>
+              {s.items.length > 0 && (
+                <p>
+                  {lang === "zh"
+                    ? "请从顶部重新选择有权访问的集群。"
+                    : "Select an available cluster above."}
+                </p>
+              )}
+            </Empty>
+          ) : props.tab === "notifications" ? (
+            s.admin && target?.capabilities.includes("read") ? (
+              <Notifications
+                scopeKey={key}
+                session={s}
+                target={target}
+                zh={lang === "zh"}
+              />
+            ) : (
+              <Empty>
+                <EmptyTitle>
+                  {lang === "zh"
+                    ? "需要平台管理员和集群读取权限"
+                    : "Administrator and cluster read access required"}
+                </EmptyTitle>
+              </Empty>
+            )
+          ) : props.tab === "overview" ? (
+            <Overview
+              key={key}
+              scopeKey={key}
+              session={s}
+              target={target}
+              lang={lang}
+              select={switchTo}
+            />
+          ) : target ? (
+            <Panel
+              key={key + props.tab}
+              tab={props.tab}
+              navigate={(tab) => switchTo(target.scope.cluster, tab)}
+              target={target}
+              deployment={s.deployment}
+              admin={s.admin}
+              csrf={s.csrf}
+              lang={lang}
+              scopeKey={key}
+              dirty={(value) => (dirty.current = value)}
+            />
+          ) : (
+            <Empty>
+              <EmptyTitle>{t.unassigned}</EmptyTitle>
+            </Empty>
+          )}
+        </ProtectedWrites>
       </SidebarInset>
     </SidebarProvider>
   );

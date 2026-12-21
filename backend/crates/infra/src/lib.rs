@@ -1,8 +1,13 @@
+mod accounts;
 mod admin;
+mod batch;
 pub mod crypto;
+mod delivery;
 mod inventory;
 mod machine;
+mod notifications;
 mod releases;
+mod rotation;
 use anyhow::{Context, Result, ensure};
 use crypto::*;
 use meridian_domain::*;
@@ -256,13 +261,12 @@ impl Service {
             .await?;
         Ok(())
     }
-    pub async fn require_recent(&self, session: &str) -> Result<()> {
-        sqlx::query("SELECT 1
+    pub async fn recent_login(&self, session: &str) -> Result<bool> {
+        Ok(sqlx::query("SELECT 1
             FROM operator_sessions
             WHERE digest=$1 AND authenticated_at>now()-interval '15 minutes' AND revoked_at IS NULL")
             .bind(digest(session))
-            .fetch_optional(&self.db).await?.context("unauthorized")?;
-        Ok(())
+            .fetch_optional(&self.db).await?.is_some())
     }
     pub async fn session(&self, s: &str) -> Result<i64> {
         sqlx::query_scalar("SELECT o.id

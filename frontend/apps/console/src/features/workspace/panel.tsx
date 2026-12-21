@@ -6,6 +6,7 @@ import {
 } from "@/shared/ui/tooltip";
 import { Alert, AlertDescription } from "@/shared/ui/alert";
 import { Button } from "@/shared/ui/button";
+import { Badge } from "@/shared/ui/badge";
 import {
   Card,
   CardContent,
@@ -41,16 +42,22 @@ import {
 import { Separator } from "@/shared/ui/separator";
 import { Spinner } from "@/shared/ui/spinner";
 import { ConfigEditor, StructureSummary, type Tool } from "./config-editor";
-import { Records } from "./records";
+import { useWrite } from "./protected-writes";
+import { VerificationCancelled } from "./password-dialog";
+import { CredentialDialog, type CredentialAction } from "./credential-dialog";
+import { Records, localTime, recordLabel } from "./records";
+import { Monitoring } from "./monitoring";
+import { VersionComparison } from "./version-comparison";
+import { AuditFilters, type Filters } from "./audit-filters";
 import { useConfirmation } from "./confirmation";
 import { ConfigurationFields, PolicyBadge } from "./fields";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRight,
+  KeyRound,
   Upload,
   Download,
-  FilePenLine,
   FolderPlus,
   RotateCw,
   GitBranch,
@@ -70,8 +77,9 @@ import {
   type Target,
 } from "../../shared/api";
 import { labels } from "./messages";
-import { tabs } from "./navigation";
-import type { Props } from "./workspace";
+import { Tabs, TabsList, TabsTrigger } from "@/shared/ui/tabs";
+import { tabs, descriptions } from "./navigation";
+import type { PanelTab } from "../../shared/api";
 type Edit = {
   changes?: Fields;
   managed?: boolean;
@@ -112,19 +120,27 @@ function ChangeDiff({
 export function Panel({
   target,
   admin,
+  deployment,
   csrf,
-  tab,
+  tab: view,
+  navigate,
   lang,
   scopeKey,
   dirty,
-}: Props & {
+}: {
+  tab: PanelTab | "source";
+  navigate: (view: PanelTab | "source") => void;
   target: Target;
   admin: boolean;
+  deployment: string;
   csrf: string;
   lang: "zh" | "en";
   scopeKey: string;
   dirty: (v: boolean) => void;
 }) {
+  const tab = view === "source" ? "current" : view;
+  const [sourceDirty, markSource] = useState(false);
+  const [revision, bump] = useState(0);
   const t = labels[lang],
     cache = useQueryClient();
   const { confirmAction, confirmation } = useConfirmation(lang === "zh");
@@ -132,8 +148,24 @@ export function Panel({
   const cid = target.scope.cluster;
   const [changes, edit] = useState<Fields>({});
   const [filter, filterBy] = useState("");
+  const [compare, setCompare] = useState<[string, string]>();
+  const [filters, setFilters] = useState<Filters>({});
+  const [attention, setAttention] = useState(false);
+  function applyFilters(next: Filters) {
+    setFilters(next);
+    cursor([]);
+    filterBy("");
+  }
   const [reason, explain] = useState("");
   const [message, error] = useState("");
+  const [credential, setCredential] = useState<CredentialAction>();
+  const write = useWrite();
+  const [rotation, setRotation] = useState<{
+    next: string;
+    old: string;
+    submitted: number;
+  }>();
+  const [issued, setIssued] = useState<{ key: string; previous?: string }>();
   const [busy, setBusy] = useState(false);
   const [candidate, preview] = useState<{ data: Edit; result: Preview }>();
   const [drain, setDrain] = useState(false);
@@ -144,17 +176,30 @@ export function Panel({
   const managed = target.capabilities.includes("import");
   const [tool, setTool] = useState<Tool>();
   const data = useQuery({
-    queryKey: ["config", scopeKey, tab, before.at(-1)],
+    queryKey: [
+      "config",
+      scopeKey,
+      tab,
+      before.at(-1),
+      filters,
+      tab === "clients" && attention,
+    ],
     enabled: access,
-    refetchOnWindowFocus: !tool && base === undefined,
+    refetchOnWindowFocus: !tool && !sourceDirty && base === undefined,
     queryFn: ({ signal }) =>
       api<Page>(
         "config/" + tab,
-        { cluster_id: cid, before: before.at(-1), managed },
+        {
+          cluster_id: cid,
+          before: before.at(-1),
+          managed,
+          filters: tab === "audit" ? filters : undefined,
+          attention: tab === "clients" ? attention : undefined,
+        },
         csrf,
         signal,
       ),
-    refetchInterval: tab === "instances" ? 5000 : false,
+    refetchInterval: tab === "instances" || tab === "clients" ? 5000 : false,
   });
   const page = data.data;
   const zh = lang === "zh";
@@ -185,10 +230,14 @@ export function Panel({
   function back() {
     if (busy) return;
     error("");
-    if (candidate) preview(undefined);
-    else openTool();
+    if (candidate) {
+      preview(undefined);
+      dirty(sourceDirty || base !== undefined || !!tool);
+    } else openTool();
   }
   function reset() {
+    markSource(false);
+    bump((n) => n + 1);
     setTool(undefined);
     edit({});
     preview(undefined);
@@ -201,7 +250,11 @@ export function Panel({
     setBusy(true);
     error("");
     try {
-      const res = await api<Preview>("config/" + op, payload, csrf);
+      const res = await write<Preview>("config/" + op, payload);
+      if (op === "revoke" || op === "cancelrotation") {
+        setIssued(undefined);
+        setRotation(undefined);
+      }
       if (op === "preview") {
         preview({ data: payload as Edit, result: res });
         dirty(true);
@@ -210,7 +263,17 @@ export function Panel({
         await cache.invalidateQueries({ queryKey: ["config", scopeKey] });
       }
     } catch (e) {
+      if (e instanceof VerificationCancelled) return;
       const status = e instanceof Error ? e.message : "";
+      if (op === "cancelrotation") {
+        error(
+          zh
+            ? "轮换状态已变化或无法取消，请核对最新凭据。"
+            : "Unable to cancel. Check the latest rotation status.",
+        );
+        await data.refetch();
+        return;
+      }
       error(
         status === "409"
           ? t.conflict
@@ -232,7 +295,12 @@ export function Panel({
     );
   if (!page)
     return <Spinner className="mx-auto my-10" aria-label={t.loading} />;
-  const title = tabs.find((x) => x[0] === tab)!;
+  const successor =
+    rotation && page.items?.find((row) => row.key === rotation.next);
+  const predecessor =
+    rotation && page.items?.find((row) => row.key === rotation.old);
+  const section = tab === "schema" ? "current" : tab;
+  const title = tabs.find((x) => x[0] === section)!;
   const canWrite = target.capabilities.includes("publish") && !page.pending;
   const req = {
     cluster_id: cid,
@@ -261,6 +329,20 @@ export function Panel({
   }
   const tooling = canWrite && managed && !!page.rules;
   const editing = busy || base !== undefined;
+  const submitDocument: React.ComponentProps<typeof ConfigEditor>["submit"] = (
+    edit,
+    reason,
+    original,
+  ) =>
+    act("preview", {
+      cluster_id: cid,
+      managed: true,
+      expected_release_id: original.current,
+      request_id: crypto.randomUUID(),
+      base_contract: original.contract,
+      reason,
+      ...edit,
+    });
   let recordAction;
   if (tab === "schema" && admin && tooling) {
     recordAction = (row: Record<string, unknown>) => {
@@ -281,7 +363,8 @@ export function Panel({
   }
   if (tab === "clients" && target.capabilities.includes("issue")) {
     recordAction = (row: Record<string, unknown>) => {
-      if (row.revoked) return null;
+      if (row.revoked || Date.parse(String(row.expires)) <= Date.now())
+        return null;
       const description = [
         target.project,
         target.environment,
@@ -291,26 +374,88 @@ export function Panel({
         row.key,
       ].join(" / ");
       return (
-        <Button
-          variant="destructive"
-          size="sm"
-          disabled={busy}
-          onClick={() =>
-            confirmAction(
-              (lang === "zh" ? "撤销机器凭据？" : "Revoke credential? ") +
-                description,
-              () =>
-                act("revoke", {
-                  op: "revoke",
-                  cluster_id: cid,
-                  instance: row.instance,
-                  public_id: row.key,
-                }),
-            )
-          }
-        >
-          {lang === "zh" ? "撤销" : "Revoke"}
-        </Button>
+        <div className="flex flex-wrap gap-2 justify-end">
+          {row.pickup_until != null && row.pending === "switching" && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() =>
+                confirmAction(
+                  description +
+                    (zh
+                      ? "\n取消这次自动轮换？当前凭据不受影响。"
+                      : "\nCancel this request? The current key remains valid."),
+                  () =>
+                    act("cancelrotation", {
+                      deployment,
+                      scope: target.scope,
+                      instance: row.instance,
+                      public_id: row.key,
+                      next: row.next,
+                    }),
+                  zh ? "取消轮换" : "Cancel rotation",
+                )
+              }
+            >
+              {zh ? "取消轮换" : "Cancel rotation"}
+            </Button>
+          )}
+          {!row.overlap && !row.pending && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() =>
+                setCredential({
+                  op: "rotate",
+                  instance: String(row.instance),
+                  key: String(row.key),
+                  automatic: row.automatic === true,
+                })
+              }
+            >
+              {row.automatic
+                ? zh
+                  ? "自动轮换"
+                  : "Auto-rotate"
+                : zh
+                  ? "手动轮换"
+                  : "Rotate manually"}
+            </Button>
+          )}
+          <Button
+            variant="destructive"
+            size="sm"
+            disabled={busy}
+            onClick={() =>
+              confirmAction(
+                description +
+                  (row.pending
+                    ? zh
+                      ? "\n自动轮换尚未完成。撤销旧凭据也会撤销待确认的新凭据，实例可能停止同步。仅在紧急情况下操作。"
+                      : "\nRotation is pending. Revoking the old key also revokes its pending replacement and can stop synchronization."
+                    : !row.overlap
+                      ? zh
+                        ? "\n撤销后，使用此凭据的实例将无法继续同步。"
+                        : "\nInstances using this key will stop syncing."
+                      : zh
+                        ? "\n撤销后，使用此凭据的实例将无法继续同步。手动轮换时，请在“运行实例 → 查看详情”核对新凭据 ID，确认心跳正常并再等 35 秒，让旧请求结束。"
+                        : "\nInstances using this key will stop syncing. For rotation, verify the new key ID and heartbeat in Instances → View details, then allow 35 seconds for old requests to finish."),
+                () =>
+                  act("revoke", {
+                    op: "revoke",
+                    cluster_id: cid,
+                    instance: row.instance,
+                    public_id: row.key,
+                  }),
+                zh ? "撤销机器凭据？" : "Revoke credential?",
+              )
+            }
+          >
+            {lang === "zh" ? "撤销" : "Revoke"}
+          </Button>
+        </div>
       );
     };
   }
@@ -353,6 +498,28 @@ export function Panel({
       );
     };
   }
+  if (tab === "history") {
+    const restore = recordAction;
+    recordAction = (row: Record<string, unknown>) => {
+      const selected = String(row.version);
+      const current = page.version ?? String(page.items?.[0]?.version);
+      const other = page.items?.find((r) => r.version !== selected);
+      const left =
+        selected === current ? String(other?.version ?? selected) : selected;
+      return (
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setCompare([left, current])}
+          >
+            {zh ? "版本对比" : "Compare"}
+          </Button>
+          {restore?.(row)}
+        </div>
+      );
+    };
+  }
   const facts = [
     {
       label: page.version
@@ -373,21 +540,167 @@ export function Panel({
   return (
     <section className="workspace-panel">
       {confirmation}
-      <div className="title">
-        <h1>{title[lang === "zh" ? 1 : 2]}</h1>
-        <Button
-          variant="outline"
-          size="lg"
-          aria-label={lang === "zh" ? "刷新" : "Refresh"}
-          onClick={() => {
-            if (base === undefined) refresh();
-            else confirmAction(t.abandon, refresh);
+      {credential && (
+        <CredentialDialog
+          action={credential}
+          target={target}
+          deployment={deployment}
+          zh={zh}
+          close={() => setCredential(undefined)}
+          registered={(key) => {
+            const auto = credential.op === "rotate" && credential.automatic;
+            setRotation(
+              auto
+                ? { next: key, old: credential.key, submitted: Date.now() }
+                : undefined,
+            );
+            setIssued(
+              auto
+                ? undefined
+                : {
+                    key,
+                    previous:
+                      credential.op === "rotate" ? credential.key : undefined,
+                  },
+            );
+            setCredential(undefined);
+            setAttention(false);
+            filterBy("");
+            cursor([]);
+            error("");
+            void cache.invalidateQueries({ queryKey: ["config", scopeKey] });
           }}
-        >
-          <RotateCw data-icon="inline-start" />
-          {lang === "zh" ? "刷新" : "Refresh"}
-        </Button>
+        />
+      )}
+      <div className="title flex-wrap">
+        <div className="grid gap-1">
+          <h1>{title[zh ? 1 : 2]}</h1>
+          <p className="text-sm text-muted-foreground">
+            {descriptions[section][zh ? 0 : 1]}
+          </p>
+        </div>
+        <div className="flex gap-2">
+          {tab === "audit" && (
+            <AuditFilters zh={zh} value={filters} apply={applyFilters} />
+          )}
+          {tab === "clients" && target.capabilities.includes("issue") && (
+            <Button
+              size="lg"
+              disabled={busy}
+              onClick={() => setCredential({ op: "issue" })}
+            >
+              <KeyRound data-icon="inline-start" />
+              {zh ? "签发凭据" : "Issue credential"}
+            </Button>
+          )}
+          <Button
+            variant="outline"
+            size="lg"
+            aria-label={lang === "zh" ? "刷新" : "Refresh"}
+            onClick={() => {
+              if (base === undefined && !sourceDirty) refresh();
+              else confirmAction(t.abandon, refresh);
+            }}
+          >
+            <RotateCw data-icon="inline-start" />
+            {lang === "zh" ? "刷新" : "Refresh"}
+          </Button>
+        </div>
       </div>
+      {compare && (
+        <VersionComparison
+          pair={compare}
+          scopeKey={scopeKey}
+          cluster={cid}
+          managed={managed}
+          csrf={csrf}
+          zh={zh}
+          close={() => setCompare(undefined)}
+        />
+      )}
+      {tab === "audit" && Object.values(filters).some(Boolean) && (
+        <div className="flex flex-wrap items-center gap-2">
+          {[
+            filters.action && recordLabel(filters.action, zh),
+            filters.actor,
+            filters.keyword,
+            filters.start && "≥ " + localTime(filters.start / 1000),
+            filters.end && "< " + localTime(filters.end / 1000),
+          ].map((text, i) =>
+            text ? (
+              <Badge
+                variant="secondary"
+                className="max-w-full truncate"
+                key={i}
+              >
+                {text}
+              </Badge>
+            ) : null,
+          )}
+          <Button variant="ghost" size="sm" onClick={() => applyFilters({})}>
+            {zh ? "清空筛选" : "Clear filters"}
+          </Button>
+        </div>
+      )}
+      {(tab === "instances" || tab === "clients") && (
+        <Monitoring
+          tab={tab}
+          page={page}
+          zh={zh}
+          only={attention}
+          action={() => {
+            setAttention(!attention);
+            filterBy("");
+            cursor([]);
+          }}
+        />
+      )}
+      {rotation && before.length === 0 && (
+        <Alert>
+          <AlertDescription>
+            {successor &&
+            !successor.pending &&
+            !successor.revoked &&
+            Date.parse(String(successor.expires)) > Date.now()
+              ? zh
+                ? "自动轮换完成，旧凭据已撤销。新凭据 ID "
+                : "Rotation complete. Previous key revoked. New key ID "
+              : data.dataUpdatedAt > rotation.submitted &&
+                  (successor?.revoked ||
+                    (predecessor &&
+                      predecessor.next !== rotation.next &&
+                      !successor))
+                ? zh
+                  ? "本次轮换已取消或超时，请核对凭据后重试。目标凭据 ID "
+                  : "Request cancelled or expired. Check credentials before retrying. Target key ID "
+                : zh
+                  ? "已提交自动轮换，列表每 5 秒刷新。目标凭据 ID "
+                  : "Rotation submitted. Refreshing every 5 seconds. Target key ID "}
+            {rotation.next}
+          </AlertDescription>
+        </Alert>
+      )}
+      {issued && (
+        <Alert>
+          <AlertDescription>
+            {zh
+              ? "已登记凭据 " +
+                issued.key +
+                "，请核对 .secret 文件已下载。若下载失败，请撤销该凭据后重试。"
+              : "Registered " +
+                issued.key +
+                ". Verify the .secret download. Revoke this key if the download failed."}
+            {issued.previous &&
+              (zh
+                ? "在“运行实例 → 查看详情”核对新凭据 ID 和心跳，再等 35 秒后撤销旧凭据 " +
+                  issued.previous +
+                  "。"
+                : " Verify the new key ID and heartbeat in Instances → View details. Wait 35 seconds before revoking " +
+                  issued.previous +
+                  ".")}
+          </AlertDescription>
+        </Alert>
+      )}
       <ItemGroup className="facts">
         {facts.map(({ label, icon: Icon, value }) => (
           <Item key={label} role="listitem">
@@ -403,7 +716,25 @@ export function Panel({
           </Item>
         ))}
       </ItemGroup>
-      {(tab === "current" || (tab === "schema" && admin && tooling)) && (
+      {section === "current" && (
+        <Tabs
+          value={view}
+          onValueChange={(v) => navigate(v as "current" | "source" | "schema")}
+        >
+          <TabsList className="w-full sm:w-fit">
+            <TabsTrigger value="current">
+              {zh ? "表单视图" : "Form"}
+            </TabsTrigger>
+            <TabsTrigger value="source">
+              {zh ? "源码视图" : "Source"}
+            </TabsTrigger>
+            <TabsTrigger value="schema">
+              {zh ? "字段管理" : "Fields"}
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
+      )}
+      {(view === "current" || (tab === "schema" && admin && tooling)) && (
         <div className="flex flex-wrap items-center gap-2">
           {tooling && admin && (
             <>
@@ -435,14 +766,6 @@ export function Panel({
                   >
                     <Upload data-icon="inline-start" />
                     {zh ? "导入配置" : "Import configuration"}
-                  </Button>
-                  <Button
-                    variant="outline"
-                    disabled={editing}
-                    onClick={() => openTool({ kind: "source" })}
-                  >
-                    <FilePenLine data-icon="inline-start" />
-                    {zh ? "编辑文本" : "Edit document"}
                   </Button>
                 </>
               )}
@@ -476,7 +799,7 @@ export function Panel({
           </AlertDescription>
         </Alert>
       )}
-      {message && !candidate && !tool && (
+      {message && !candidate && !tool && view !== "source" && (
         <Alert variant="destructive">
           <AlertDescription>{message}</AlertDescription>
         </Alert>
@@ -517,40 +840,74 @@ export function Panel({
           </CardContent>
         </Card>
       )}
-      {page.pending && target.capabilities.includes("activate") && (
+      {view === "current" &&
+        page.pending &&
+        target.capabilities.includes("activate") && (
+          <Card>
+            <CardContent>
+              <Field orientation="horizontal">
+                <Checkbox
+                  id="drain"
+                  checked={drain}
+                  onCheckedChange={(checked) => setDrain(checked === true)}
+                />
+                <FieldLabel htmlFor="drain">{t.drain}</FieldLabel>
+              </Field>
+            </CardContent>
+            <CardFooter className="justify-end gap-2">
+              {["cancel", "activate"].map((op, i) => (
+                <Button
+                  key={op}
+                  variant={i ? "default" : "outline"}
+                  disabled={busy || (!drain && i === 1)}
+                  onClick={() =>
+                    confirmAction(
+                      (i ? t.activate : t.discard) +
+                        " · #" +
+                        page.pending +
+                        "？",
+                      () =>
+                        act(op, {
+                          ...req,
+                          request_id: crypto.randomUUID(),
+                          pending_id: page.pending,
+                          drained: drain,
+                        }),
+                    )
+                  }
+                >
+                  {i ? t.activate : t.discard}
+                </Button>
+              ))}
+            </CardFooter>
+          </Card>
+        )}
+      {view === "source" ? (
         <Card>
           <CardContent>
-            <Field orientation="horizontal">
-              <Checkbox
-                id="drain"
-                checked={drain}
-                onCheckedChange={(checked) => setDrain(checked === true)}
-              />
-              <FieldLabel htmlFor="drain">{t.drain}</FieldLabel>
-            </Field>
+            <ConfigEditor
+              key={revision + "-" + page.current}
+              page={page}
+              target={target}
+              tool={{ kind: "source" }}
+              admin={admin}
+              zh={zh}
+              busy={busy}
+              message={message}
+              reviewing={!!candidate}
+              close={() => navigate("current")}
+              submit={submitDocument}
+              inline={{
+                readOnly: !tooling,
+                dirty: () => {
+                  markSource(true);
+                  dirty(true);
+                },
+              }}
+            />
           </CardContent>
-          <CardFooter className="justify-end gap-2">
-            {["cancel", "activate"].map((op, i) => (
-              <Button
-                key={op}
-                variant={i ? "default" : "outline"}
-                disabled={busy || (!drain && i === 1)}
-                onClick={() =>
-                  act(op, {
-                    ...req,
-                    request_id: crypto.randomUUID(),
-                    pending_id: page.pending,
-                    drained: drain,
-                  })
-                }
-              >
-                {i ? t.activate : t.discard}
-              </Button>
-            ))}
-          </CardFooter>
         </Card>
-      )}
-      {tab === "current" ? (
+      ) : tab === "current" ? (
         <>
           <ConfigurationFields
             page={page}
@@ -609,13 +966,17 @@ export function Panel({
           <Records
             tab={tab}
             managed={managed}
-            page={page}
+            page={
+              tab === "instances" && attention && page.items
+                ? { ...page, items: page.items.filter((item) => item.alert) }
+                : page
+            }
             lang={lang}
             filter={filter}
             onFilter={filterBy}
             action={recordAction}
           />
-          {(tab === "history" || tab === "audit") && (
+          {(tab === "history" || tab === "audit" || tab === "clients") && (
             <CardFooter className="justify-end">
               <ButtonGroup>
                 <Button
@@ -628,9 +989,14 @@ export function Panel({
                 </Button>
                 <Button
                   variant="outline"
-                  disabled={(page.items?.length ?? 0) < 50}
+                  disabled={!page.has_more}
                   onClick={() =>
-                    cursor([...before, String(page.items?.at(-1)?.id)])
+                    cursor([
+                      ...before,
+                      String(
+                        page.items?.at(-1)?.[tab === "clients" ? "key" : "id"],
+                      ),
+                    ])
                   }
                 >
                   {t.next}
@@ -682,17 +1048,7 @@ export function Panel({
                     message={message}
                     reviewing={!!candidate}
                     close={back}
-                    submit={(edit, reason, original) =>
-                      act("preview", {
-                        cluster_id: cid,
-                        managed: true,
-                        expected_release_id: original.current,
-                        request_id: crypto.randomUUID(),
-                        base_contract: original.contract,
-                        reason,
-                        ...edit,
-                      })
-                    }
+                    submit={submitDocument}
                   />
                 )}
               </div>

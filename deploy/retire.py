@@ -13,11 +13,14 @@ p.add_argument("--stopped", action="store_true", required=True)
 args = p.parse_args()
 client = json.loads(args.profile.read_text())["client"]
 assert client["deployment"] == os.environ["MERIDIAN_DEPLOYMENT"]
+sidecar = args.profile.with_suffix(".id")
+if not sidecar.exists() and Path(client["credential_file"]).parent.name == "keys":
+    sidecar = args.profile.parent / args.profile.stem / sidecar.name
 data = dict(
     op="revoke",
     cluster_id=client["scope"]["cluster"],
     instance=client["instance"],
-    public_id=args.profile.with_suffix(".id").read_text().strip(),
+    public_id=sidecar.read_text().strip(),
 )
 subprocess.run(
     [os.environ.get("MERIDIAN_BIN", "meridian"), "credential", args.login],

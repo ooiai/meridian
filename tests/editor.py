@@ -62,6 +62,11 @@ def run():
     assert after["pending"] is None
     assert after["contract"] == active["contract"] == preview["contract"]
     assert after["values"] == edit["document"]
+    diff = admin(
+        other, "compare", dict(**scope, from_version="2", to_version=after["version"])
+    )
+    assert diff["structure"][0]["path"] == "mail.count"
+    assert diff["changes"] == [dict(path="mail.count", kind="added", after=4)]
     cred = cli("credential", dict(op="issue", cluster_id=c, instance="test"))
     assert cred["contract"] == active["contract"]
     headers = {"Authorization": "Bearer " + cred["credential"]}

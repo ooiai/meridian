@@ -121,9 +121,11 @@ def create(bundle):
 def bind(cid, bundle, slot):
     name = f"{args.instance}-{slot}"
     profile = args.directory / (name + ".json")
-    secret = args.directory / (name + ".secret")
+    slot_dir = args.directory / name if args.mount else args.directory
+    secret = slot_dir / (name + ".secret")
     if (
         profile.exists()
+        or (args.mount and slot_dir.exists())
         or secret.exists()
         or (args.directory / (name + ".id")).exists()
     ):
@@ -139,14 +141,19 @@ def bind(cid, bundle, slot):
             ),
         )
         raise SystemExit("environment protection mismatch")
+    if args.mount:
+        slot_dir.mkdir(mode=0o700)
     write(secret, cred.pop("credential"))
     public = cred.pop("public_id")
-    write(args.directory / (name + ".id"), public)
+    write(secret.with_suffix(".id"), public)
     print("Issued", name, public, flush=True)
     contract = cred.pop("contract")
     cred.update(
         endpoint=args.endpoint,
-        credential_file=str(Path(args.mount or args.directory.resolve()) / secret.name),
+        credential_file=str(
+            (Path(args.mount) / "keys" if args.mount else args.directory.resolve())
+            / secret.name
+        ),
         supported=[contract],
     )
     deployment = json.loads(json.dumps(bundle["deployment"]))

@@ -14,6 +14,7 @@ services:
         hard: 8192
     environment:
       MERIDIAN_COMPOSE: "1"
+      MERIDIAN_NOTIFICATION_PRIVATE_HOSTS: "${MERIDIAN_NOTIFICATION_PRIVATE_HOSTS:-}"
       MERIDIAN_CONFIG_FILE: /etc/meridian/config.yml
     volumes:
       - type: bind

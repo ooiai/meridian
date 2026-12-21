@@ -132,7 +132,7 @@ export function ScopePicker({
             aria-expanded={open}
             aria-label={t.scope}
             aria-description={target && scopeName(target, t.production)}
-            disabled={!target}
+            disabled={!items.length}
             className="min-w-0 shrink gap-2"
           >
             {target ? (
@@ -146,6 +146,12 @@ export function ScopePicker({
                   </span>
                 </span>
               </>
+            ) : items.length ? (
+              lang === "zh" ? (
+                "请选择集群"
+              ) : (
+                "Select a cluster"
+              )
             ) : (
               t.unassigned
             )}

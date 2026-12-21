@@ -1,4 +1,12 @@
-import { Boxes, UsersRound } from "lucide-react";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/shared/ui/select";
+import type { DirectoryData, Task } from "./directory";
 import { Alert, AlertDescription } from "@/shared/ui/alert";
 import { Button } from "@/shared/ui/button";
 import { Checkbox } from "@/shared/ui/checkbox";
@@ -18,16 +26,18 @@ import {
   FieldSet,
 } from "@/shared/ui/field";
 import { Input } from "@/shared/ui/input";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/shared/ui/tabs";
+import { Tabs, TabsList, TabsTrigger } from "@/shared/ui/tabs";
 import { Textarea } from "@/shared/ui/textarea";
 import { FieldEditor, fieldEdit } from "./field-editor";
 import { useConfirmation } from "./confirmation";
 import { useState, type FormEvent } from "react";
-import { api, type Session, type Target } from "../../shared/api";
+import { useWrite } from "./protected-writes";
+import { VerificationCancelled } from "./password-dialog";
+import type { Session, Target } from "../../shared/api";
 
 const firstField = { kind: "field", group: "+" } as const;
 const blank = { values: {}, rules: {} };
-const capabilities = [
+export const capabilities = [
   ["read", "读取配置", "Read configuration"],
   ["publish", "发布配置", "Publish"],
   ["rollback", "恢复版本", "Restore releases"],
@@ -38,37 +48,70 @@ const capabilities = [
 ] as const;
 
 export function Administration({
-  initial,
+  task,
+  directory,
   session,
   target,
   close,
   done,
   zh,
 }: {
-  initial: "create" | "grant";
+  task: Task;
+  directory: DirectoryData;
   session: Session;
   target?: Target;
   close: () => void;
   done: () => Promise<void>;
   zh: boolean;
 }) {
-  const [create, mode] = useState(initial === "create");
+  const create = task.kind === "create";
+  const project = create ? task.project : undefined;
+  const available = directory.clusters.filter((c) => c.enabled);
+  const [cluster, setCluster] = useState(
+    (!create && task.cluster) ||
+      target?.scope.cluster ||
+      available[0]?.scope.cluster,
+  );
+  const selectedCluster = available.find((c) => c.scope.cluster === cluster);
+  const [login, setLogin] = useState(
+    create ? session.login : (task.login ?? ""),
+  );
+  const grant = directory.grants.find(
+    (g) => g.login === login && g.cluster === cluster,
+  );
+  const [app, setApp] = useState("");
+  const [env, setEnv] = useState("");
+  const existing = available.filter((c) => c.scope.project === project?.id);
+  const templates = existing.filter((c) => c.application === app);
+  const environment = existing.find((c) => c.environment === env);
+  const title = create
+    ? project
+      ? zh
+        ? "新增集群"
+        : "Add cluster"
+      : zh
+        ? "新建项目"
+        : "New project"
+    : zh
+      ? "成员授权"
+      : "Grant access";
   const [advanced, setAdvanced] = useState(false);
+  const write = useWrite();
   const [busy, pending] = useState(false);
   const [failed, error] = useState(false);
   const { confirmAction, confirmation } = useConfirmation(zh);
   const scope =
-    target &&
+    selectedCluster &&
     [
-      target.project,
-      target.environment,
-      target.application,
-      target.cluster,
+      selectedCluster.project,
+      selectedCluster.environment,
+      selectedCluster.application,
+      selectedCluster.cluster,
     ].join(" / ");
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    const login = String(data.get("login"));
+    if (!login || (!create && !selectedCluster)) return;
     const grants = data.getAll("cap");
     const selected = capabilities
       .filter(([code]) => grants.includes(code))
@@ -85,24 +128,36 @@ export function Administration({
             application: data.get("application"),
             cluster: data.get("cluster"),
             environment: data.get("environment"),
-            production: data.has("production"),
-            schema: advanced
-              ? JSON.parse(String(data.get("schema")))
-              : fieldEdit(blank, firstField, data).structure!.rules,
+            new_project: !project,
+            project_id: project?.id,
+            expected_epoch: project?.epoch,
+            production: environment?.production ?? data.has("production"),
+            template_cluster: templates.length
+              ? data.get("template")
+              : undefined,
+            schema: templates.length
+              ? undefined
+              : advanced
+                ? JSON.parse(String(data.get("schema")))
+                : fieldEdit(blank, firstField, data).structure!.rules,
           }
         : {
             op: "grant",
             login,
-            project: target?.project,
-            cluster_id: target?.scope.cluster,
+            project: selectedCluster?.project,
+            project_id: selectedCluster?.scope.project,
+            expected_epoch: selectedCluster?.epoch,
+            cluster_id: cluster,
             capabilities: grants,
             hours: Number(data.get("hours")),
           };
       confirmAction(
         create
-          ? zh
-            ? "创建集群并指定负责人？"
-            : "Create cluster and assign owner?"
+          ? [data.get("project"), env, app, data.get("cluster")].join(" / ") +
+              "\n" +
+              (zh
+                ? "创建集群并指定 " + login + " 为初始负责人？"
+                : "Create cluster and assign " + login + " as owner?")
           : [
               scope,
               selected
@@ -116,10 +171,10 @@ export function Administration({
         async () => {
           pending(true);
           try {
-            await api("config/provision", payload, session.csrf);
+            await write("config/provision", payload);
             await done();
-          } catch {
-            error(true);
+          } catch (e) {
+            if (!(e instanceof VerificationCancelled)) error(true);
           } finally {
             pending(false);
           }
@@ -143,24 +198,10 @@ export function Administration({
         onInteractOutside={(event) => event.preventDefault()}
       >
         <DialogHeader>
-          <DialogTitle>{zh ? "项目与授权" : "Projects & grants"}</DialogTitle>
+          <DialogTitle>{title}</DialogTitle>
         </DialogHeader>
         <form className="flex flex-col gap-4" onSubmit={submit}>
-          <Tabs
-            value={create ? "create" : "grant"}
-            onValueChange={(value) => mode(value === "create")}
-            className="gap-4"
-          >
-            <TabsList className="w-full">
-              <TabsTrigger value="create" disabled={busy}>
-                <Boxes />
-                {zh ? "创建集群" : "Create cluster"}
-              </TabsTrigger>
-              <TabsTrigger value="grant" disabled={!target || busy}>
-                <UsersRound />
-                {zh ? "成员授权" : "Member grants"}
-              </TabsTrigger>
-            </TabsList>
+          <FieldGroup className="gap-4">
             <Field>
               <FieldLabel htmlFor="member">
                 {create
@@ -171,14 +212,31 @@ export function Administration({
                     ? "成员账号"
                     : "Account"}
               </FieldLabel>
-              <Input
-                id="member"
-                name="login"
+              <Select
                 required
-                pattern="[a-z][a-z0-9\-]{0,62}"
-              />
+                value={login}
+                onValueChange={setLogin}
+                disabled={!create && !!task.login}
+              >
+                <SelectTrigger id="member" className="w-full">
+                  <SelectValue
+                    placeholder={zh ? "选择已有账号" : "Select account"}
+                  />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {directory.members
+                      .filter((m) => m.enabled)
+                      .map((m) => (
+                        <SelectItem key={m.login} value={m.login}>
+                          {m.login}
+                        </SelectItem>
+                      ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
             </Field>
-            <TabsContent value="create">
+            {create ? (
               <FieldGroup className="gap-4">
                 <FieldGroup className="grid grid-cols-2">
                   {["project", "environment", "application", "cluster"].map(
@@ -190,6 +248,14 @@ export function Administration({
                         <Input
                           id={name}
                           name={name}
+                          defaultValue={
+                            name === "project" ? project?.name : undefined
+                          }
+                          readOnly={name === "project" && !!project}
+                          onChange={(e) => {
+                            if (name === "application") setApp(e.target.value);
+                            if (name === "environment") setEnv(e.target.value);
+                          }}
                           required
                           pattern="[a-z][a-z0-9\-]{0,62}"
                         />
@@ -198,109 +264,152 @@ export function Administration({
                   )}
                 </FieldGroup>
                 <Field orientation="horizontal">
-                  <Checkbox name="production" id="production" />
+                  <Checkbox
+                    key={env + (environment?.scope.environment ?? "")}
+                    name="production"
+                    id="production"
+                    defaultChecked={environment?.production}
+                    disabled={!!environment}
+                  />
                   <FieldLabel htmlFor="production">
                     {zh ? "生产环境" : "Production"}
                   </FieldLabel>
                 </Field>
-                <Tabs
-                  value={advanced ? "json" : "visual"}
-                  onValueChange={(value) => setAdvanced(value === "json")}
-                >
-                  <TabsList className="w-full">
-                    <TabsTrigger value="visual">
-                      {zh ? "首个字段" : "First field"}
-                    </TabsTrigger>
-                    <TabsTrigger value="json">
-                      {zh ? "字段规则 JSON" : "Field rules JSON"}
-                    </TabsTrigger>
-                  </TabsList>
-                </Tabs>
-                {!advanced ? (
-                  <>
-                    <FieldDescription>
-                      {zh
-                        ? "创建后在运行配置中填写初始值，也可以导入文件添加更多字段。"
-                        : "Set the first value or import more fields after creation."}
-                    </FieldDescription>
-                    <FieldEditor
-                      page={blank}
-                      tool={firstField}
-                      zh={zh}
-                      definitionOnly
-                    />
-                  </>
-                ) : (
+                <FieldDescription>
+                  {zh
+                    ? "生产环境负责人默认仅可读取和审计。环境与应用可使用已有名称。"
+                    : "Production owners start with read and audit only. Existing names may be reused."}
+                </FieldDescription>
+                {templates.length ? (
                   <Field>
-                    <FieldLabel htmlFor="schema">
-                      {zh ? "字段规则 JSON" : "Field rules JSON"}
+                    <FieldLabel htmlFor="template">
+                      {zh ? "复用字段结构" : "Copy field definitions"}
                     </FieldLabel>
+                    <Select
+                      key={app}
+                      name="template"
+                      defaultValue={templates[0].scope.cluster}
+                    >
+                      <SelectTrigger id="template" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectGroup>
+                          {templates.map((c) => (
+                            <SelectItem
+                              value={c.scope.cluster}
+                              key={c.scope.cluster}
+                            >
+                              {c.environment} / {c.cluster}
+                            </SelectItem>
+                          ))}
+                        </SelectGroup>
+                      </SelectContent>
+                    </Select>
                     <FieldDescription>
                       {zh
-                        ? "仅填字段规则，不填配置值"
-                        : "Field rules only, without configuration values."}
+                        ? "同一应用可沿用其他集群的字段定义，不复制配置值与凭据。"
+                        : "Reuse field definitions without values or credentials."}
                     </FieldDescription>
-                    <Textarea
-                      id="schema"
-                      className="min-h-32"
-                      rows={6}
-                      name="schema"
-                      required
-                    />
                   </Field>
+                ) : (
+                  <>
+                    <Tabs
+                      value={advanced ? "json" : "visual"}
+                      onValueChange={(value) => setAdvanced(value === "json")}
+                    >
+                      <TabsList className="w-full">
+                        <TabsTrigger value="visual">
+                          {zh ? "首个字段" : "First field"}
+                        </TabsTrigger>
+                        <TabsTrigger value="json">
+                          {zh ? "字段规则 JSON" : "Field rules JSON"}
+                        </TabsTrigger>
+                      </TabsList>
+                    </Tabs>
+                    {!advanced ? (
+                      <>
+                        <FieldDescription>
+                          {zh
+                            ? "创建后在配置管理中填写初始值，也可以导入文件添加更多字段。"
+                            : "Set the first value or import more fields after creation."}
+                        </FieldDescription>
+                        <FieldEditor
+                          page={blank}
+                          tool={firstField}
+                          zh={zh}
+                          definitionOnly
+                        />
+                      </>
+                    ) : (
+                      <Field>
+                        <FieldLabel htmlFor="schema">
+                          {zh ? "字段规则 JSON" : "Field rules JSON"}
+                        </FieldLabel>
+                        <FieldDescription>
+                          {zh
+                            ? "仅填字段规则，不填配置值"
+                            : "Field rules only, without configuration values."}
+                        </FieldDescription>
+                        <Textarea
+                          id="schema"
+                          className="min-h-32"
+                          rows={6}
+                          name="schema"
+                          required
+                        />
+                      </Field>
+                    )}
+                  </>
                 )}
               </FieldGroup>
-            </TabsContent>
-            <TabsContent value="grant">
-              <FieldGroup>
-                <FieldDescription className="wrap-anywhere">
-                  {scope}
-                </FieldDescription>
+            ) : (
+              <FieldGroup className="gap-4">
                 <Field>
-                  <FieldLabel htmlFor="hours">
-                    {zh ? "有效小时" : "Valid hours"}
+                  <FieldLabel htmlFor="cluster">
+                    {zh ? "授权集群" : "Cluster"}
                   </FieldLabel>
-                  <Input
-                    id="hours"
-                    type="number"
-                    name="hours"
-                    min="1"
-                    max="720"
-                    defaultValue={24}
+                  <Select
                     required
-                  />
+                    value={cluster}
+                    onValueChange={setCluster}
+                    disabled={!!task.cluster}
+                  >
+                    <SelectTrigger className="w-full" id="cluster">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectGroup>
+                        {available.map((c) => (
+                          <SelectItem
+                            key={c.scope.cluster}
+                            value={c.scope.cluster}
+                          >
+                            {[
+                              c.project,
+                              c.environment,
+                              c.application,
+                              c.cluster,
+                            ].join(" / ")}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
                 </Field>
-                <FieldSet>
-                  <FieldLegend>{zh ? "权限" : "Permissions"}</FieldLegend>
-                  <FieldDescription>
-                    {zh
-                      ? "保存将替换该成员在此集群的权限。全部留空会撤销授权。"
-                      : "Saving replaces access on this cluster. Leave all unchecked to revoke access."}
-                  </FieldDescription>
-                  <FieldGroup className="grid grid-cols-2 gap-2">
-                    {capabilities.map(([cap, cn, en]) => (
-                      <FieldLabel key={cap} htmlFor={cap}>
-                        <Field orientation="horizontal" className="gap-2 p-2.5">
-                          <Checkbox id={cap} name="cap" value={cap} />
-                          <span className="flex min-w-0 flex-col gap-0.5 wrap-anywhere">
-                            {zh ? cn : en}
-                            <code className="text-xs text-muted-foreground">
-                              {cap}
-                            </code>
-                          </span>
-                        </Field>
-                      </FieldLabel>
-                    ))}
-                  </FieldGroup>
-                </FieldSet>
+                <GrantFields
+                  key={login + "/" + cluster}
+                  zh={zh}
+                  granted={grant?.capabilities}
+                />
               </FieldGroup>
-            </TabsContent>
-          </Tabs>
+            )}
+          </FieldGroup>
           {failed && (
             <Alert variant="destructive">
               <AlertDescription>
                 {zh
-                  ? "操作失败，请检查账号、字段规则与权限"
+                  ? "操作失败，请检查项目或集群是否重名、字段规则和登录有效期"
                   : "Check account, field rules and privileges."}
               </AlertDescription>
             </Alert>
@@ -314,7 +423,7 @@ export function Administration({
             >
               {zh ? "取消" : "Cancel"}
             </Button>
-            <Button type="submit" disabled={busy}>
+            <Button type="submit" disabled={busy || !login}>
               {zh ? "确认" : "Confirm"}
             </Button>
           </DialogFooter>
@@ -322,5 +431,65 @@ export function Administration({
         {confirmation}
       </DialogContent>
     </Dialog>
+  );
+}
+
+export function GrantFields({
+  zh,
+  granted,
+  batch = false,
+}: {
+  zh: boolean;
+  granted?: string[];
+  batch?: boolean;
+}) {
+  return (
+    <>
+      {" "}
+      <Field>
+        <FieldLabel htmlFor="hours">
+          {zh ? "有效小时" : "Valid hours"}
+        </FieldLabel>
+        <Input
+          id="hours"
+          type="number"
+          name="hours"
+          min="1"
+          max="720"
+          defaultValue={24}
+          required
+        />
+      </Field>
+      <FieldSet>
+        <FieldLegend>{zh ? "权限" : "Permissions"}</FieldLegend>
+        <FieldDescription>
+          {batch
+            ? zh
+              ? "将替换所选范围内的全部原授权及到期时间，须至少选择一项权限。"
+              : "Replace all grants and expirations in the selection. Choose at least one permission."
+            : zh
+              ? "有效期为 1 至 720 小时。保存会替换现有权限及到期时间，全部留空将撤销授权。"
+              : "Saving replaces access on this cluster. Leave all unchecked to revoke access."}
+        </FieldDescription>
+        <FieldGroup className="grid grid-cols-2 gap-2">
+          {capabilities.map(([cap, cn, en]) => (
+            <FieldLabel key={cap} htmlFor={cap}>
+              <Field orientation="horizontal" className="gap-2 p-2.5">
+                <Checkbox
+                  id={cap}
+                  name="cap"
+                  value={cap}
+                  defaultChecked={granted?.includes(cap)}
+                />
+                <span className="flex min-w-0 flex-col gap-0.5 wrap-anywhere">
+                  {zh ? cn : en}
+                  <code className="text-xs text-muted-foreground">{cap}</code>
+                </span>
+              </Field>
+            </FieldLabel>
+          ))}
+        </FieldGroup>
+      </FieldSet>
+    </>
   );
 }

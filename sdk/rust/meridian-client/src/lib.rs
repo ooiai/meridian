@@ -1,3 +1,4 @@
+mod rotation;
 use anyhow::{Context, Result, bail, ensure};
 use meridian_protocol::Request;
 pub use meridian_protocol::{Contract, Scope, Snapshot};
@@ -23,6 +24,7 @@ pub struct MeridianClient {
     http: Client,
     config: Bootstrap,
     request: Request,
+    automatic: bool,
 }
 #[derive(PartialEq, Eq, Debug, Clone, Copy)]
 pub enum Apply {
@@ -73,15 +75,33 @@ impl MeridianClient {
             http: builder.build()?,
             config,
             request,
+            automatic: false,
         })
     }
     async fn call(&self, op: &str) -> Result<Value> {
+        let key = self.credential()?;
+        let result = self.send(op, &key, "").await;
+        // A long poll may have authenticated before the last successful handoff.
+        if result
+            .as_ref()
+            .is_err_and(|e| e.to_string() == "unauthorized")
+        {
+            let current = self.credential()?;
+            if current.trim() != key.trim() {
+                return self.send(op, &current, "").await;
+            }
+        }
+        result
+    }
+    fn credential(&self) -> Result<String> {
+        std::fs::read_to_string(&self.config.credential_file).context("credential")
+    }
+    async fn send(&self, op: &str, key: &str, rotation: &str) -> Result<Value> {
         let url = format!(
             "{}/internal/v1/config/{op}",
             self.config.endpoint.trim_end_matches('/')
         );
-        let key = std::fs::read_to_string(&self.config.credential_file).context("credential")?;
-        let mut response = self
+        let mut request = self
             .http
             .post(url)
             .timeout(Duration::from_secs(if op == "wait" { 36 } else { 6 }))
@@ -89,7 +109,11 @@ impl MeridianClient {
             // every fetch, but a release may add fields within that protocol.
             .header("X-Meridian-Fields", "dynamic")
             .bearer_auth(key.trim())
-            .json(&self.request)
+            .json(&self.request);
+        if !rotation.is_empty() {
+            request = request.header("X-Meridian-Rotation", rotation);
+        }
+        let mut response = request
             .send()
             .await
             .map_err(|_| anyhow::anyhow!("offline"))?;
@@ -108,7 +132,10 @@ impl MeridianClient {
         Ok(serde_json::from_slice(&buf)?)
     }
     async fn fetch(&self) -> Result<Snapshot> {
-        let snap: Snapshot = serde_json::from_value(self.call("get").await?)?;
+        self.validate(self.call("get").await?)
+    }
+    fn validate(&self, value: Value) -> Result<Snapshot> {
+        let snap: Snapshot = serde_json::from_value(value)?;
         ensure!(
             snap.scope == self.request.scope
                 && snap.deployment == self.request.deployment
@@ -157,7 +184,7 @@ impl MeridianClient {
         let heartbeat = async move {
             loop {
                 let state = rx.borrow_and_update().clone();
-                if state.call("report").await.is_err() {
+                if state.heartbeat().await.is_err() {
                     eprintln!("Meridian heartbeat unavailable")
                 }
                 match timeout(Duration::from_secs(10), rx.changed()).await {

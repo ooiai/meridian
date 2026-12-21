@@ -1,22 +1,53 @@
 import {
   Layers3,
-  ScrollText,
   History,
   Radio,
+  BellRing,
   KeyRound,
   ClipboardList,
+  LayoutDashboard,
+  FolderKanban,
+  UsersRound,
 } from "lucide-react";
+
 export const tabs = [
-  ["current", "运行配置", "Configuration", Layers3],
-  ["schema", "字段管理", "Fields", ScrollText],
-  ["history", "发布记录", "Releases", History],
+  ["overview", "工作台", "Overview", LayoutDashboard],
+  ["current", "配置管理", "Configuration", Layers3],
+  ["history", "发布历史", "Releases", History],
   ["instances", "运行实例", "Instances", Radio],
-  ["clients", "机器凭据", "Clients", KeyRound],
+  ["clients", "接入凭据", "Credentials", KeyRound],
+  ["notifications", "告警通知", "Notifications", BellRing],
+  ["projects", "项目管理", "Projects", FolderKanban],
+  ["members", "成员与权限", "Members & access", UsersRound],
   ["audit", "审计日志", "Audit", ClipboardList],
 ] as const;
 
 export const sections = [
-  ["配置管理", "Configuration", ["current", "schema", "history"]],
-  ["运行监控", "Monitoring", ["instances", "clients"]],
-  ["安全管理", "Security", ["audit"]],
+  ["", "", ["overview"]],
+  ["配置中心", "Configuration", ["current", "history"]],
+  ["应用管理", "Applications", ["instances", "clients", "notifications"]],
+  ["系统管理", "Administration", ["projects", "members", "audit"]],
 ] as const;
+
+export const descriptions = {
+  current: [
+    "编辑配置值和字段规则，预览差异后发布。",
+    "Edit values and field rules, then review changes before publishing.",
+  ],
+  history: [
+    "查看版本、生效方式和变更原因。恢复旧版本会生成一次新发布。",
+    "Review releases and reasons. Restoring a version creates a new release.",
+  ],
+  instances: [
+    "每 5 秒刷新。已观测是实例发现的版本，已应用是实际运行的版本。",
+    "Refreshes every 5 seconds. Compare observed and applied versions to track rollout.",
+  ],
+  clients: [
+    "支持自动轮换的在线实例会自行换证。旧版 SDK 或只读挂载需手动轮换。",
+    "Supported online instances rotate automatically. Older SDKs and read-only mounts require manual rotation.",
+  ],
+  audit: [
+    "追溯当前集群的操作人、时间和变更字段。",
+    "Track operators, timestamps and affected fields in this cluster.",
+  ],
+} as const;

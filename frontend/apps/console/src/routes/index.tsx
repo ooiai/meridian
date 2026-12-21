@@ -3,9 +3,22 @@ import { z } from "zod";
 import { Workspace } from "../features/workspace";
 const search = z.object({
   cluster: z.coerce.string().optional(),
+  detail: z.coerce.string().optional(),
   tab: z
-    .enum(["schema", "current", "history", "instances", "clients", "audit"])
-    .default("current"),
+    .enum([
+      "overview",
+      "projects",
+      "members",
+      "source",
+      "schema",
+      "current",
+      "history",
+      "instances",
+      "clients",
+      "notifications",
+      "audit",
+    ])
+    .default("overview"),
 });
 export const Route = createFileRoute("/")({
   ssr: false,
@@ -18,7 +31,11 @@ function Page() {
   return (
     <Workspace
       {...context}
-      select={(cluster, tab) => void navigate({ search: { cluster, tab } })}
+      select={(cluster, tab, detail) =>
+        void navigate({
+          search: { cluster: cluster || undefined, tab, detail },
+        })
+      }
     />
   );
 }

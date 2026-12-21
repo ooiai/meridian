@@ -54,6 +54,9 @@ const errors: Record<string, [string, string]> = {
     "Use a mapping of groups to fields. Check duplicate keys and types.",
   ],
 };
+function InlineActions({ children }: { children: React.ReactNode }) {
+  return <div className="flex justify-end gap-2">{children}</div>;
+}
 export function ConfigEditor({
   page: initial,
   target,
@@ -65,6 +68,7 @@ export function ConfigEditor({
   submit,
   close,
   message,
+  inline,
 }: {
   page: Page;
   target: Target;
@@ -74,11 +78,12 @@ export function ConfigEditor({
   busy: boolean;
   message: string;
   reviewing: boolean;
+  inline?: { dirty: () => void; readOnly: boolean };
   submit: (edit: DocumentEdit, reason: string, original: Page) => void;
   close: () => void;
 }) {
   const [page] = useState(initial);
-  const exporting = tool.kind === "export";
+  const exporting = tool.kind === "export" || inline?.readOnly;
   const editing = tool.kind === "field";
   const [format, setFormat] = useState<Format>("json");
   const [text, setText] = useState(() =>
@@ -149,6 +154,7 @@ export function ConfigEditor({
       fail(e);
     }
   }
+  const Footer = inline ? InlineActions : DialogFooter;
   const title = editing
     ? tool.name
       ? `${tool.group}.${tool.name}`
@@ -172,7 +178,7 @@ export function ConfigEditor({
           : "Edit document";
   return (
     <>
-      {!reviewing && (
+      {!reviewing && !inline && (
         <DialogHeader>
           <DialogTitle className="wrap-anywhere">{title}</DialogTitle>
           <DialogDescription className="wrap-anywhere">
@@ -185,7 +191,11 @@ export function ConfigEditor({
           </DialogDescription>
         </DialogHeader>
       )}
-      <form className="flex flex-col gap-5" onSubmit={prepare}>
+      <form
+        className="flex flex-col gap-5"
+        onSubmit={prepare}
+        onChange={inline?.dirty}
+      >
         <FieldGroup className="gap-4">
           {editing ? (
             <FieldEditor page={page} tool={tool} zh={zh} />
@@ -234,7 +244,11 @@ export function ConfigEditor({
                 </TabsList>
               </Tabs>
               <Textarea
-                className="field-sizing-fixed h-48 font-mono text-sm"
+                className={
+                  inline
+                    ? "field-sizing-fixed h-[42vh] font-mono text-sm"
+                    : "field-sizing-fixed h-48 font-mono text-sm"
+                }
                 aria-label={zh ? "配置文本" : "Document"}
                 readOnly={exporting || reading}
                 spellCheck={false}
@@ -305,14 +319,20 @@ export function ConfigEditor({
             <AlertDescription>{error || message}</AlertDescription>
           </Alert>
         )}
-        <DialogFooter>
+        <Footer>
           <Button
             type="button"
             variant="outline"
             disabled={busy}
             onClick={close}
           >
-            {zh ? "取消" : "Cancel"}
+            {inline
+              ? zh
+                ? "返回表单"
+                : "Back to form"
+              : zh
+                ? "取消"
+                : "Cancel"}
           </Button>
           <Button
             type="submit"
@@ -330,7 +350,7 @@ export function ConfigEditor({
               </>
             )}
           </Button>
-        </DialogFooter>
+        </Footer>
       </form>
     </>
   );

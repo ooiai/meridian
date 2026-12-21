@@ -27,6 +27,8 @@ fn response(result: Result<Value>) -> Response {
                 "unauthorized" => (401, "unauthorized"),
                 "forbidden" => (403, "forbidden"),
                 "conflict" => (409, "conflict"),
+                "wrong_password" => (422, "wrong_password"),
+                "recent_login" => (428, "recent_login"),
                 "unpublished" => (409, "unpublished"),
                 "incompatible" => (422, "incompatible"),
                 "busy" => (429, "busy"),
@@ -61,15 +63,18 @@ async fn admin(
     let ans = async {
         ensure!(value(&h, "origin") == a.origin, "forbidden");
         let path = format!("{group}/{op}");
-        if path == "auth/signin" {
-            {
-                let mut meter = a.logins.lock().unwrap();
-                if meter.0 != now() / 60 {
-                    *meter = (now() / 60, 0)
-                }
-                meter.1 += 1;
-                ensure!(meter.1 <= 60, "busy")
+        if matches!(
+            path.as_str(),
+            "auth/signin" | "auth/verify" | "auth/password"
+        ) {
+            let mut meter = a.logins.lock().unwrap();
+            if meter.0 != now() / 60 {
+                *meter = (now() / 60, 0)
             }
+            meter.1 += 1;
+            ensure!(meter.1 <= 60, "busy")
+        }
+        if path == "auth/signin" {
             let _permit = a.password_slots.try_acquire().context("busy")?;
             let (cookie, csrf) = s
                 .login(
@@ -93,18 +98,77 @@ async fn admin(
         }
         ensure!(csrf == value(&h, "x-csrf-token"), "forbidden");
         if matches!(
-            op.as_str(),
-            "publish" | "activate" | "cancel" | "provision" | "revoke"
+            path.as_str(),
+            "config/publish"
+                | "config/activate"
+                | "config/cancel"
+                | "config/provision"
+                | "config/revoke"
+                | "auth/member"
+                | "auth/manage"
+                | "config/register"
+                | "config/rotate"
+                | "config/cancelrotation"
+                | "config/notify"
         ) {
-            s.require_recent(session).await?;
+            ensure!(s.recent_login(session).await?, "recent_login");
         }
         match path.as_str() {
+            "auth/verify" | "auth/password" => {
+                let _permit = a.password_slots.try_acquire().context("busy")?;
+                let next = if op == "password" {
+                    Some(v["password"].as_str().context("invalid")?.to_owned())
+                } else {
+                    None
+                };
+                s.verify_identity(
+                    uid,
+                    session,
+                    v["current"].as_str().context("invalid")?.to_owned(),
+                    next,
+                )
+                .await
+            }
+            "auth/manage" => {
+                let _permit = a.password_slots.try_acquire().context("busy")?;
+                s.manage_member(uid, &v).await
+            }
+            "config/notifications" => s.notifications(uid, &v, false).await,
+            "config/notify" => s.notifications(uid, &v, true).await,
+            "config/cancelrotation" => s.cancel_rotation(uid, &v).await,
+            "auth/member" => {
+                ensure!(
+                    v.as_object().is_some_and(|fields| fields.len() == 2),
+                    "invalid"
+                );
+                let _permit = a.password_slots.try_acquire().context("busy")?;
+                s.create_member(
+                    uid,
+                    v["login"].as_str().context("invalid")?,
+                    v["password"].as_str().context("invalid")?.to_owned(),
+                )
+                .await
+            }
+            "config/rotate" => s.request_rotation(uid, &v).await,
+            "config/register" => s.register_client(uid, &v).await,
+            "config/directory" => s.directory(uid).await,
+            "config/accountactivity" => s.account_activity(uid, &v).await,
+            "config/provision" if v["op"] == "batch-grant" => s.batch_grant(uid, &v).await,
             "config/provision" => {
+                if matches!(v["op"].as_str(), Some("freeze" | "unfreeze")) {
+                    ensure!(
+                        v["project_id"].is_string() && v["expected_epoch"].is_string(),
+                        "invalid"
+                    );
+                }
                 if v["op"] == "grant" {
                     ensure!(v["hours"].is_i64(), "invalid");
                 }
                 ensure!(
-                    matches!(v["op"].as_str(), Some("create" | "grant")),
+                    matches!(
+                        v["op"].as_str(),
+                        Some("create" | "grant" | "freeze" | "unfreeze")
+                    ),
                     "forbidden"
                 );
                 s.provision(uid, &v).await
@@ -118,8 +182,8 @@ async fn admin(
                 set = Some((String::new(), 0));
                 Ok(json!({}))
             }
-            "config/schema" | "config/current" | "config/history" | "config/audit"
-            | "config/instances" | "config/clients" => s.read(uid, &v, &op).await,
+            "config/schema" | "config/current" | "config/history" | "config/compare"
+            | "config/audit" | "config/instances" | "config/clients" => s.read(uid, &v, &op).await,
             "config/preview" | "config/publish" | "config/activate" | "config/cancel" => {
                 s.change(uid, &v, &op, false).await
             }
@@ -153,6 +217,7 @@ async fn machine(
             secret,
             &op,
             value(&h, "x-meridian-fields") == "dynamic",
+            value(&h, "x-meridian-rotation"),
         )
         .await,
     )

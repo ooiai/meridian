@@ -14,29 +14,51 @@ export function useConfirmation(zh: boolean) {
   const [request, setRequest] = useState<{
     message: string;
     proceed: () => void;
+    title?: string;
   }>();
   const dismiss = useCallback(() => setRequest(undefined), []);
-  const confirmAction = (message: string, proceed: () => void) =>
-    setRequest({ message, proceed });
+  const confirmAction = (
+    message: string,
+    proceed: () => void,
+    title?: string,
+  ) => setRequest({ message, proceed, title });
   const confirmation = request && (
+    <Confirmation zh={zh} {...request} dismiss={dismiss} />
+  );
+  return { confirmAction, confirmation, dismiss };
+}
+
+export function Confirmation({
+  zh,
+  title,
+  message,
+  proceed,
+  dismiss,
+}: {
+  zh: boolean;
+  title?: string;
+  message: string;
+  proceed: () => void;
+  dismiss: () => void;
+}) {
+  return (
     <AlertDialog open onOpenChange={dismiss}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
-            {zh ? "确认操作" : "Confirm action"}
+            {title ?? (zh ? "确认操作" : "Confirm action")}
           </AlertDialogTitle>
-          <AlertDialogDescription className="whitespace-pre-line wrap-anywhere">
-            {request.message}
+          <AlertDialogDescription className="max-h-[55dvh] overflow-y-auto whitespace-pre-line wrap-anywhere">
+            {message}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>{zh ? "取消" : "Cancel"}</AlertDialogCancel>
-          <AlertDialogAction onClick={request.proceed}>
+          <AlertDialogAction onClick={proceed}>
             {zh ? "确认" : "Confirm"}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
   );
-  return { confirmAction, confirmation, dismiss };
 }

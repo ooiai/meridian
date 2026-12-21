@@ -23,11 +23,23 @@ test("login, select cluster, edit, preview, publish, verify two replicas, logout
       `[role="option"][data-cluster="${process.env.MERIDIAN_E2E_CLUSTER}"]`,
     )
     .click();
+  await page.getByRole("button", { name: "配置管理", exact: true }).click();
   const previous = await page.getByLabel("subject_prefix").inputValue();
   await page.getByLabel("subject_prefix").fill(title);
   await page.getByPlaceholder("变更原因").fill("Isolated console acceptance");
   await page.getByRole("button", { name: "预览变更" }).click();
   const modal = page.getByRole("dialog");
+  await expect(modal).toContainText(title);
+  await page.route(
+    "**/apiv1/config/publish",
+    (route) => route.fulfill({ status: 428, json: {} }),
+    { times: 1 },
+  );
+  await modal.getByRole("button", { name: "确认发布" }).click();
+  await page
+    .getByRole("dialog", { name: "验证身份" })
+    .getByRole("button", { name: "取消" })
+    .click();
   await expect(modal).toContainText(title);
   await modal.getByRole("button", { name: "确认发布" }).click();
   await expect(modal).toHaveCount(0);
@@ -42,18 +54,19 @@ test("login, select cluster, edit, preview, publish, verify two replicas, logout
   await expect(
     page.locator("tbody tr td:nth-child(" + (index + 1) + ")"),
   ).toHaveText([v, v], { timeout: 20000 });
-  await page.getByRole("button", { name: "字段管理" }).click();
+  await page.getByRole("button", { name: "配置管理", exact: true }).click();
+  await page.getByRole("tab", { name: "字段管理" }).click();
   await expect(page.locator("table")).toContainText("messaging.from_name");
-  await page.getByRole("button", { name: "发布记录" }).click();
+  await page.getByRole("button", { name: "发布历史" }).click();
   await page.getByRole("button", { name: "恢复此版本" }).first().click();
   await expect(modal).toContainText(previous);
   await modal.getByRole("button", { name: "确认发布" }).click();
   await expect(modal).toHaveCount(0);
-  await page.getByRole("button", { name: "运行配置" }).click();
+  await page.getByRole("button", { name: "配置管理" }).click();
   await expect(page.getByLabel("subject_prefix")).toHaveValue(previous);
   await page.getByRole("button", { name: "项目管理" }).click();
   const project = "browser-" + Date.now();
-  await modal.getByLabel("初始负责人").fill("developer");
+  await page.getByRole("button", { name: "新建项目" }).click();
   await modal.getByRole("tab", { name: "字段规则 JSON" }).click();
   for (const [name, value] of Object.entries({
     project,
@@ -81,11 +94,28 @@ test("login, select cluster, edit, preview, publish, verify two replicas, logout
     .click();
   await expect(page.getByLabel("subject_prefix")).toHaveCount(0);
   await page.goBack();
+  await expect(page.getByRole("heading", { name: "项目管理" })).toBeVisible();
+  await page.goBack();
   await expect(page.getByLabel("subject_prefix")).toHaveValue(previous);
   const other = await page.context().newPage();
   await other.goto(page.url());
   await expect(other.getByLabel("subject_prefix")).toHaveValue(previous);
+  await page.getByLabel("subject_prefix").fill("Draft");
+
   await page.getByRole("button", { name: /退出/ }).click();
+  await expect(page.getByRole("alertdialog")).toContainText(
+    "未发布的修改将丢失",
+  );
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "取消" })
+    .click();
+  await expect(page.getByLabel("subject_prefix")).toHaveValue("Draft");
+  await page.getByRole("button", { name: /退出/ }).click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "确认" })
+    .click();
   await expect(other.getByLabel("账号")).toBeVisible();
   await expect(page.getByLabel("账号")).toBeVisible();
 });

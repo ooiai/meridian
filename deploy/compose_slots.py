@@ -26,9 +26,23 @@ for i in range(args.count):
     profile = json.loads(path.read_text())
     client = profile["client"]
     secret = path.with_suffix(".secret")
+    directory = path.parent / name
+    writable = client["credential_file"] == "/run/meridian/keys/" + secret.name
+    if writable:
+        if (
+            directory.is_symlink()
+            or not directory.is_dir()
+            or directory.stat().st_uid != path.stat().st_uid
+            or directory.stat().st_mode & 0o077
+        ):
+            parser.error("expected a private credential directory for this slot")
+        secret = directory / secret.name
     if (
-        not secret.is_file()
-        or client["credential_file"] != "/run/meridian/" + secret.name
+        secret.is_symlink()
+        or not secret.is_file()
+        or (
+            not writable and client["credential_file"] != "/run/meridian/" + secret.name
+        )
         or client["instance"] != name
         or not client["endpoint"].startswith("https://")
     ):
@@ -63,7 +77,9 @@ for i in range(args.count):
         ),
         volumes=[
             f"{path}:/run/meridian/profile.json:ro",
-            f"{secret}:/run/meridian/{secret.name}:ro",
+            f"{directory}:/run/meridian/keys:rw"
+            if writable
+            else f"{secret}:/run/meridian/{secret.name}:ro",
         ],
         ports=[f"127.0.0.1:{args.port + i}:{port}"],
         healthcheck=dict(

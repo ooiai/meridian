@@ -45,25 +45,47 @@ impl Service {
     async fn authenticate(&self, tx: &mut Tx<'_>, req: &Request, secret: &str) -> Result<PgRow> {
         ensure!(req.deployment == self.deployment, "forbidden");
         let c = req.scope.cluster.parse::<i64>()?;
-        let r = sqlx::query(&format!("{ACTIVE} AND EXISTS(SELECT
-            FROM clients l
+        let r = sqlx::query(&format!(
+            "SELECT c.*, k.public_id FROM ({ACTIVE}) c
+            JOIN clients l ON l.cluster_id=c.id
             JOIN client_credentials k ON k.client_id=l.id
-            WHERE l.enabled AND l.cluster_id=c.id AND l.instance_id=$2 AND k.digest=$3 AND k.revoked_at
-            IS NULL AND k.valid_from<=clock_timestamp() AND k.expires_at>clock_timestamp())"))
-            .bind(c)
-            .bind(&req.instance)
-            .bind(digest(secret))
-            .fetch_optional(&mut **tx).await?.context("unauthorized")?;
+            WHERE l.enabled AND l.instance_id=$2 AND k.digest=$3 AND k.revoked_at
+            IS NULL AND k.valid_from<=clock_timestamp() AND k.expires_at>clock_timestamp()"
+        ))
+        .bind(c)
+        .bind(&req.instance)
+        .bind(digest(secret))
+        .fetch_optional(&mut **tx)
+        .await?
+        .context("unauthorized")?;
         ensure!(req.scope == scope(&r), "forbidden");
         Ok(r)
     }
-    pub async fn machine(&self, req: Request, secret: &str, op: &str, dynamic: bool) -> Result<V> {
+    pub async fn machine(
+        &self,
+        req: Request,
+        secret: &str,
+        op: &str,
+        dynamic: bool,
+        rotation_header: &str,
+    ) -> Result<V> {
         let c = req.scope.cluster.parse::<i64>()?;
         let mut rx = self.wake.subscribe();
         let mut waited = false;
         loop {
             let mut tx = self.db.begin().await?;
             let r = self.authenticate(&mut tx, &req, secret).await?;
+            let key: &str = r.get("public_id");
+            if op == "rotate" {
+                // Serialize against CLI/manual issuance and cancellation on this cluster.
+                sqlx::query("SELECT id FROM clusters WHERE id=$1 FOR UPDATE")
+                    .bind(c)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                let result = rotation::stage(&mut tx, key, &req.run_id, rotation_header).await?;
+                tx.commit().await?;
+                return Ok(result);
+            }
             let current = r
                 .get::<Option<i64>, _>("current_release_id")
                 .context("unpublished")?;
@@ -97,9 +119,15 @@ impl Service {
                     .fetch_one(&mut *tx)
                     .await?;
                 }
+                let automatic = rotation_header == "v1";
+                let next = if automatic {
+                    rotation::heartbeat(&mut tx, &req, key).await?
+                } else {
+                    None
+                };
                 tx.commit().await?;
-                timeout(Duration::from_secs(2), self.report(c, &req)).await??;
-                return Ok(json!({"version":version}));
+                timeout(Duration::from_secs(2), self.report(c, &req, key, automatic)).await??;
+                return Ok(json!({"version":version,"rotation":next,"key":key}));
             }
             let sid = meta.get("schema_id");
             let (root, contract) = protocol(&mut tx, sid).await?;
@@ -138,12 +166,12 @@ impl Service {
             }
         }
     }
-    async fn report(&self, c: i64, req: &Request) -> Result<()> {
+    async fn report(&self, c: i64, req: &Request, public_id: &str, automatic: bool) -> Result<()> {
         let mut conn = self.commands().await?;
         let key = format!("meridian:{}:{c}:instances", self.deployment);
         let t: (i64, i64) = redis::cmd("TIME").query_async(&mut conn).await?;
         let member = format!("{key}:{}:{}", req.instance, req.run_id);
-        let data = json!({"instance":req.instance,"run_id":req.run_id,"build":req.build,"supported":req.supported,"observed":req.observed,"applied":req.applied,"status":req.status,"time":t.0});
+        let data = json!({"instance":req.instance,"key":public_id,"automatic":automatic,"run_id":req.run_id,"build":req.build,"supported":req.supported,"observed":req.observed,"applied":req.applied,"status":req.status,"time":t.0});
         redis::pipe()
             .atomic()
             .set_ex(&member, data.to_string(), 90)
@@ -188,6 +216,9 @@ impl Service {
                 }
                 items.push(v)
             }
+            // A restarted process has a different run ID. The stale heartbeat
+            // of its predecessor is not a second offline instance.
+            items.retain(|v| v["status"] != "offline" || !counts.contains_key(&v["instance"]));
             for v in &mut items {
                 if v["status"] != "offline" && counts.get(&v["instance"]).is_some_and(|x| *x > 1) {
                     v["status"] = json!("identity_conflict")

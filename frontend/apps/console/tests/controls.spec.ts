@@ -64,7 +64,24 @@ test.beforeEach(async ({ page }) => {
   await page.route("**/apiv1/config/current", (route) =>
     route.fulfill({ json: config }),
   );
-  await page.goto(origin);
+  await page.route("**/apiv1/config/directory", (route) =>
+    route.fulfill({
+      json: {
+        projects: [],
+        members: [
+          { id: "3", login: "viewer", enabled: true },
+          { id: "1", login: "operator", enabled: true, admin: true },
+        ],
+        clusters: session.items.map((c) => ({
+          ...c,
+          enabled: true,
+          scope: { ...c.scope, project: "1" },
+        })),
+        grants: [],
+      },
+    }),
+  );
+  await page.goto(origin + "?tab=current");
 });
 
 test("group filter, typed edits, draft cancellation and read-only project", async ({
@@ -117,10 +134,10 @@ test("member grants require confirmation and submit only selected permissions", 
     requests.push(route.request().postDataJSON());
     return route.fulfill({ json: {} });
   });
-  await page.getByRole("button", { name: "项目管理" }).click();
-  await page.getByRole("tab", { name: "成员授权" }).click();
+  await page.getByRole("button", { name: "成员与权限" }).click();
+  await page.getByRole("button", { name: "添加授权" }).click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByLabel("成员账号").fill("viewer");
+  await choose(page, "成员账号", "viewer");
   await dialog.getByRole("checkbox", { name: "read" }).check();
   await dialog.getByRole("checkbox", { name: "audit" }).check();
   await dialog.getByRole("button", { name: "确认" }).click();
@@ -140,6 +157,8 @@ test("member grants require confirmation and submit only selected permissions", 
       login: "viewer",
       project: "alpha",
       cluster_id: "11",
+      project_id: "1",
+      expected_epoch: "1",
       hours: 24,
       capabilities: ["read", "audit"],
     },
@@ -154,19 +173,17 @@ test("collapsed sidebar keeps active, disabled and translated menu labels", asyn
   const sidebar = page.locator('[data-slot="sidebar"]');
   await expect(sidebar).toHaveAttribute("data-state", "collapsed");
   await expect(
-    sidebar.getByRole("button", { name: "运行配置" }),
+    sidebar.getByRole("button", { name: "配置管理" }),
   ).toHaveAttribute("aria-current", "page");
   await expect(
     sidebar.getByRole("button", { name: "审计日志" }),
   ).toBeDisabled();
-  await sidebar.getByRole("button", { name: "发布记录" }).hover();
-  await expect(page.getByRole("tooltip")).toHaveText("发布记录");
+  await sidebar.getByRole("button", { name: "发布历史" }).hover();
+  await expect(page.getByRole("tooltip")).toHaveText("发布历史");
   await sidebar.getByRole("button", { name: "EN" }).click();
   await page.getByRole("button", { name: "Toggle sidebar" }).click();
   await expect(sidebar).toHaveAttribute("data-state", "expanded");
-  await expect(
-    sidebar.getByRole("button", { name: "Projects" }),
-  ).toBeVisible();
+  await expect(sidebar.getByRole("button", { name: "Projects" })).toBeVisible();
 });
 
 test("mobile drawer closes for authorization and draft confirmation", async ({
@@ -188,20 +205,21 @@ test("mobile drawer closes for authorization and draft confirmation", async ({
   await expect(drawer).toBeHidden();
   await checked.check();
   await toggle.click();
-  await drawer.getByRole("button", { name: "字段管理" }).click();
+  await drawer.getByRole("button", { name: "工作台" }).click();
   await expect(drawer).toBeHidden();
   const confirm = page.getByRole("alertdialog");
   await confirm.getByRole("button", { name: "取消" }).click();
   await expect(checked).toBeChecked();
   await toggle.click();
-  await drawer.getByRole("button", { name: "字段管理" }).click();
+  await drawer.getByRole("button", { name: "工作台" }).click();
   await confirm.getByRole("button", { name: "确认" }).click();
-  await expect(page.getByRole("heading", { name: "字段管理" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "工作台" })).toBeVisible();
   await toggle.click();
   await drawer.getByRole("button", { name: "项目管理" }).click();
   await expect(drawer).toBeHidden();
+  await page.getByRole("button", { name: "新建项目" }).click();
   await page
-    .getByRole("dialog", { name: "项目与授权" })
+    .getByRole("dialog", { name: "新建项目" })
     .getByRole("button", { name: "取消" })
     .click();
   await expect(toggle).toBeEnabled();
@@ -250,7 +268,8 @@ test("scope search, keyboard selection and recent access follow cluster IDs", as
   await expect(picker).toBeFocused();
   items = session.items;
   await page.evaluate(() => window.dispatchEvent(new Event("meridian-auth")));
-  await expect(picker).toContainText("dev");
+  await expect(picker).toContainText("请选择集群");
+  await expect(page.getByText("该集群不存在或访问权限已失效")).toBeVisible();
   await picker.click();
   await expect(page.getByRole("option")).toHaveCount(2);
   await expect(page.getByText("生产 · live")).toHaveCount(0);
@@ -273,8 +292,7 @@ test("single-group search and contract filters work on a narrow screen", async (
   await page.getByPlaceholder("搜索配置集或字段").fill("enabled");
   await expect(page.getByRole("checkbox", { name: "enabled" })).toBeVisible();
   await expect(page.getByRole("combobox", { name: "region" })).toHaveCount(0);
-  await page.getByRole("button", { name: "切换侧边栏" }).click();
-  await page.getByRole("button", { name: "字段管理" }).click();
+  await page.getByRole("tab", { name: "字段管理" }).click();
   const filter = page.getByPlaceholder("搜索字段、类型或生效方式");
   await filter.fill("协调切换");
   await expect(page.locator("tbody tr")).toHaveCount(1);
@@ -336,11 +354,13 @@ test("release state, contract restrictions and audit detail stay distinct", asyn
     }),
   );
   await page.reload();
-  await page.getByRole("button", { name: "发布记录" }).click();
+  await page.getByRole("button", { name: "发布历史" }).click();
   const current = page.getByRole("row").filter({ hasText: "v9" });
   await expect(current).toContainText("#52");
   await expect(current).toContainText("当前版本");
-  await expect(current.getByRole("button")).toHaveCount(0);
+  await expect(current.getByRole("button", { name: "恢复此版本" })).toHaveCount(
+    0,
+  );
   const restore = page.getByRole("button", { name: "恢复此版本" });
   await expect(restore).toHaveCount(2);
   await expect(restore.first()).toBeEnabled();

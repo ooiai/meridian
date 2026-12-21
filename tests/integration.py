@@ -176,7 +176,8 @@ def run():
     new = get().json()
     assert new["sets"]["db"] == old["sets"]["db"]
     assert get("report", dict(req, status="active", applied="2", observed="2")).ok
-    assert admin(s, "instances", dict(cluster_id=c))["items"][0]["applied"] == "2"
+    heartbeat = admin(s, "instances", dict(cluster_id=c))["items"][0]
+    assert heartbeat["applied"] == "2" and heartbeat["key"] == cred["public_id"]
     cli("provision", dict(op="rotate-key", login="developer", project=name))
     v = dict(
         cluster_id=c,
