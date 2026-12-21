@@ -5,7 +5,7 @@ export type Format = "json" | "yaml" | "yml";
 export type DocumentEdit = {
   document: Fields;
   strategy: "merge" | "replace";
-  structure?: { version: string; rules: Rules };
+  structure?: { rules: Rules };
 };
 export function encode(values: Fields, format: Format) {
   return format === "json"
@@ -49,9 +49,9 @@ export function inferredRule(value: unknown): Rule {
   if (!["string", "boolean", "integer"].includes(kind)) throw Error("type");
   return {
     kind,
-    mode: "restart",
+    mode: "hot",
     editable: true,
-    optional: false,
+    optional: true,
     nullable: false,
   };
 }
@@ -61,7 +61,7 @@ export function importEdit(
   format: Format,
   strategy: DocumentEdit["strategy"],
   schema: Rules,
-  version?: string,
+  detect: boolean,
 ): DocumentEdit {
   const document = decode(text, format);
   const rules = structuredClone(schema);
@@ -72,7 +72,7 @@ export function importEdit(
     const fields = rules[group].fields;
     for (const [key, value] of Object.entries(values)) {
       if (!Object.hasOwn(fields, key)) {
-        if (!version) throw Error("unknown");
+        if (!detect) throw Error("unknown");
         fields[key] = inferredRule(value);
         added = true;
       } else if (!fields[key].editable && fields[key].access !== "managed")
@@ -82,7 +82,7 @@ export function importEdit(
   return {
     document,
     strategy,
-    ...(added && version ? { structure: { version, rules } } : {}),
+    ...(added ? { structure: { rules } } : {}),
   };
 }
 

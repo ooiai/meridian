@@ -24,7 +24,6 @@ export function fieldEdit(
   const action = data.get("action");
   const rules = structuredClone(page.rules!);
   const document: Fields = {};
-  const version = String(data.get("version"));
   if (!/^[a-z][a-z0-9-]{0,62}$/.test(group)) throw Error("name");
   if (!Object.hasOwn(rules, group))
     rules[group] = { required: true, fields: {} };
@@ -54,6 +53,10 @@ export function fieldEdit(
       nullable: data.has("nullable"),
       mode: String(data.get("mode")),
     };
+    if (old && old.kind !== kind) {
+      delete rule.format;
+      delete rule.choices;
+    }
     for (const key of ["min", "max"] as const) {
       if (data.get(key)) {
         const n = Number(data.get(key));
@@ -92,7 +95,7 @@ export function fieldEdit(
       (old.max ?? undefined) === rule.max;
     if (unchanged) return { document, strategy: "merge" };
   }
-  return { document, strategy: "merge", structure: { version, rules } };
+  return { document, strategy: "merge", structure: { rules } };
 }
 
 function Choice({
@@ -245,7 +248,7 @@ export function FieldEditor({
             <Choice
               name="mode"
               title={zh ? "生效方式" : "Apply mode"}
-              value={previous?.mode ?? "restart"}
+              value={previous?.mode ?? "hot"}
               options={[
                 ["hot", zh ? "热更新" : "Hot"],
                 ["restart", zh ? "重启生效" : "Restart"],
@@ -293,7 +296,10 @@ export function FieldEditor({
                     id={"edit-" + key}
                     type="number"
                     name={key}
-                    defaultValue={previous?.[key] ?? ""}
+                    key={kind}
+                    defaultValue={
+                      kind === previous?.kind ? (previous[key] ?? "") : ""
+                    }
                   />
                 </Field>
               ))}

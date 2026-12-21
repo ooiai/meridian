@@ -188,15 +188,15 @@ test("mobile drawer closes for authorization and draft confirmation", async ({
   await expect(drawer).toBeHidden();
   await checked.check();
   await toggle.click();
-  await drawer.getByRole("button", { name: "配置结构" }).click();
+  await drawer.getByRole("button", { name: "字段管理" }).click();
   await expect(drawer).toBeHidden();
   const confirm = page.getByRole("alertdialog");
   await confirm.getByRole("button", { name: "取消" }).click();
   await expect(checked).toBeChecked();
   await toggle.click();
-  await drawer.getByRole("button", { name: "配置结构" }).click();
+  await drawer.getByRole("button", { name: "字段管理" }).click();
   await confirm.getByRole("button", { name: "确认" }).click();
-  await expect(page.getByRole("heading", { name: "配置结构" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "字段管理" })).toBeVisible();
   await toggle.click();
   await drawer.getByRole("button", { name: "项目管理" }).click();
   await expect(drawer).toBeHidden();
@@ -274,7 +274,7 @@ test("single-group search and contract filters work on a narrow screen", async (
   await expect(page.getByRole("checkbox", { name: "enabled" })).toBeVisible();
   await expect(page.getByRole("combobox", { name: "region" })).toHaveCount(0);
   await page.getByRole("button", { name: "切换侧边栏" }).click();
-  await page.getByRole("button", { name: "配置结构" }).click();
+  await page.getByRole("button", { name: "字段管理" }).click();
   const filter = page.getByPlaceholder("搜索字段、类型或生效方式");
   await filter.fill("协调切换");
   await expect(page.locator("tbody tr")).toHaveCount(1);

@@ -147,7 +147,15 @@ async fn machine(
     let Some(secret) = value(&h, "authorization").strip_prefix("Bearer ") else {
         return response(Err(anyhow::anyhow!("unauthorized")));
     };
-    response(s.machine(req, secret, &op).await)
+    response(
+        s.machine(
+            req,
+            secret,
+            &op,
+            value(&h, "x-meridian-fields") == "dynamic",
+        )
+        .await,
+    )
 }
 async fn health(State(s): State<Service>) -> StatusCode {
     if s.ready().await {

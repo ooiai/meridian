@@ -57,7 +57,7 @@ impl Service {
         ensure!(req.scope == scope(&r), "forbidden");
         Ok(r)
     }
-    pub async fn machine(&self, req: Request, secret: &str, op: &str) -> Result<V> {
+    pub async fn machine(&self, req: Request, secret: &str, op: &str, dynamic: bool) -> Result<V> {
         let c = req.scope.cluster.parse::<i64>()?;
         let mut rx = self.wake.subscribe();
         let mut waited = false;
@@ -101,12 +101,18 @@ impl Service {
                 timeout(Duration::from_secs(2), self.report(c, &req)).await??;
                 return Ok(json!({"version":version}));
             }
-            let contract = schema(&mut tx, meta.get("schema_id")).await?.1;
+            let sid = meta.get("schema_id");
+            let (root, contract) = protocol(&mut tx, sid).await?;
             let changed = req.observed.as_ref() != Some(&version);
             match op {
                 "get" => {
                     ensure!(req.supported.contains(&contract), "incompatible");
-                    let snap = self.snapshot(&mut tx, &r, current).await?;
+                    let mut snap = self.snapshot(&mut tx, &r, current).await?;
+                    if !dynamic && root != sid {
+                        let (original, _) = schema(&mut tx, root).await?;
+                        legacy_projection(&original, &mut snap.sets)?;
+                    }
+                    snap.contract = contract;
                     self.authenticate(&mut tx, &req, secret).await?;
                     return Ok(serde_json::to_value(snap)?);
                 }

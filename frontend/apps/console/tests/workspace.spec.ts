@@ -42,7 +42,7 @@ test("login, select cluster, edit, preview, publish, verify two replicas, logout
   await expect(
     page.locator("tbody tr td:nth-child(" + (index + 1) + ")"),
   ).toHaveText([v, v], { timeout: 20000 });
-  await page.getByRole("button", { name: "配置结构" }).click();
+  await page.getByRole("button", { name: "字段管理" }).click();
   await expect(page.locator("table")).toContainText("messaging.from_name");
   await page.getByRole("button", { name: "发布记录" }).click();
   await page.getByRole("button", { name: "恢复此版本" }).first().click();
@@ -54,7 +54,7 @@ test("login, select cluster, edit, preview, publish, verify two replicas, logout
   await page.getByRole("button", { name: "项目管理" }).click();
   const project = "browser-" + Date.now();
   await modal.getByLabel("初始负责人").fill("developer");
-  await modal.getByRole("tab", { name: "契约 JSON" }).click();
+  await modal.getByRole("tab", { name: "字段规则 JSON" }).click();
   for (const [name, value] of Object.entries({
     project,
     environment: "dev",

@@ -12,6 +12,15 @@ fn include_definitions(paths: &mut Vec<String>, changes: &[V]) {
     }
 }
 
+async fn require_admin(tx: &mut Tx<'_>, uid: i64) -> Result<()> {
+    sqlx::query("SELECT 1 FROM operators WHERE id=$1 AND enabled AND admin FOR SHARE")
+        .bind(uid)
+        .fetch_optional(&mut **tx)
+        .await?
+        .context("forbidden")?;
+    Ok(())
+}
+
 impl Service {
     pub(super) async fn snapshot(
         &self,
@@ -210,7 +219,8 @@ impl Service {
         }
         let before = id(v, "before").unwrap_or(i64::MAX);
         let sid: i64 = row.get("target_schema_id");
-        let (s, contract) = schema(&mut tx, sid).await?;
+        let (s, _) = schema(&mut tx, sid).await?;
+        let (_, contract) = protocol(&mut tx, sid).await?;
         let current: Option<i64> = row.get("current_release_id");
         let pending: Option<i64> = row.get("pending_release_id");
         let mut out = json!({"cluster_id":c.to_string(),"current":current.map(|n|n.to_string()),"pending":pending.map(|n|n.to_string()),"contract":contract});
@@ -308,7 +318,7 @@ impl Service {
                     let (_, mut paths) = difference(&rules, &active, &proposed.sets);
                     include_definitions(&mut paths, &definitions);
                     out["proposed"] = json!({"paths":paths,"values":project(&rules,&proposed.sets,true),
-                        "structure":definitions,"contract":proposed.contract,
+                        "structure":definitions,"contract":protocol(&mut tx,candidate_id).await?.1,
                         "secrets":secrets(&rules,&proposed.sets)});
                 }
             }
@@ -343,11 +353,7 @@ impl Service {
                 "forbidden"
             );
             if structure.is_some() {
-                sqlx::query("SELECT 1 FROM operators WHERE id=$1 AND enabled AND admin FOR SHARE")
-                    .bind(uid)
-                    .fetch_optional(&mut *tx)
-                    .await?
-                    .context("forbidden")?;
+                require_admin(&mut tx, uid).await?;
             }
         }
         let p: i64 = row.get("project_id");
@@ -384,8 +390,16 @@ impl Service {
             ensure!(Some(rid) == pending, "conflict");
             if op == "activate" {
                 ensure!(v["drained"] == true, "drain required");
-                let candidate = self.snapshot(&mut tx, &row, rid).await?;
-                self.compatible(&mut tx, &row, &candidate.contract).await?;
+                self.snapshot(&mut tx, &row, rid).await?;
+                let candidate_id = sqlx::query_scalar(
+                    "SELECT schema_id FROM config_releases WHERE cluster_id=$1 AND id=$2",
+                )
+                .bind(c)
+                .bind(rid)
+                .fetch_one(&mut *tx)
+                .await?;
+                let (_, target) = protocol(&mut tx, candidate_id).await?;
+                self.compatible(&mut tx, &row, &target).await?;
             }
             (
                 rid,
@@ -398,7 +412,8 @@ impl Service {
             )
         } else {
             ensure!(pending.is_none(), "conflict");
-            let (s, contract) = schema(&mut tx, sid).await?;
+            let (previous, revision) = schema(&mut tx, sid).await?;
+            let (root, contract) = protocol(&mut tx, sid).await?;
             if file.is_some() {
                 ensure!(v["base_contract"] == json!(contract), "conflict");
                 ensure!(
@@ -410,84 +425,77 @@ impl Service {
             let mut migration = false;
             if let Some(id) = current {
                 let snap = self.snapshot(&mut tx, &row, id).await?;
-                migration = snap.contract != contract;
+                migration = snap.contract != revision;
                 old = snap.sets;
             }
             ensure!(!migration || cap == "import", "import required");
-            let mut definitions = vec![];
-            let previous = s;
-            let mut rules = None;
-            let mut contract = contract;
-            let mut retained = None;
-            if let Some(change) = structure {
-                let proposed: Schema = serde_json::from_value(change["rules"].clone())?;
-                let version = id(change, "version")?;
-                ensure!(version > contract.version.parse::<i64>()?, "conflict");
-                retained = Some(restructure(&previous, &proposed, &old)?);
-                definitions = structure_changes(&previous, &proposed);
-                contract = Contract {
-                    version: version.to_string(),
-                    digest: digest(serde_json::to_vec(&proposed)?),
-                };
-                rules = Some(proposed);
-            }
-            let s = rules.as_ref().unwrap_or(&previous);
-            let new = if let Some(values) = file {
-                document(
-                    s,
-                    retained.as_ref().unwrap_or(&old),
-                    values,
-                    string(v, "strategy")?,
-                )?
-            } else if cap == "import" {
-                v["sets"].clone()
+            let mut restore_id = None;
+            let mut rollback = None;
+            let rules = if let Some(change) = structure {
+                Some(serde_json::from_value::<Schema>(change["rules"].clone())?)
             } else if cap == "rollback" {
                 let target = id(v, "rollback_of")?;
                 let target_schema: i64 = sqlx::query_scalar(
-                    "SELECT schema_id
-            FROM config_releases r
-            JOIN release_events e ON e.release_id=r.id
-            WHERE r.cluster_id=$1 AND r.id=$2 AND e.action='activated'",
-                )
-                .bind(c)
-                .bind(target)
-                .fetch_one(&mut *tx)
-                .await?;
-                let past = self.snapshot(&mut tx, &row, target).await?;
-                if managed {
-                    ensure!(sid == target_schema, "incompatible");
-                    restore(s, &old, &past.sets)?
+                    "SELECT schema_id FROM config_releases r JOIN release_events e ON e.release_id=r.id
+                     WHERE r.cluster_id=$1 AND r.id=$2 AND e.action='activated'",
+                ).bind(c).bind(target).fetch_one(&mut *tx).await?;
+                let past = self.snapshot(&mut tx, &row, target).await?.sets;
+                rollback = Some(if managed {
+                    past
                 } else {
-                    candidate(
-                        s,
-                        &old,
-                        &visible(
-                            s,
-                            &visible(&schema(&mut tx, target_schema).await?.0, &past.sets),
-                        ),
-                    )?
+                    visible(&schema(&mut tx, target_schema).await?.0, &past)
+                });
+                if managed && sid != target_schema {
+                    require_admin(&mut tx, uid).await?;
+                    ensure!(
+                        root == protocol(&mut tx, target_schema).await?.0,
+                        "incompatible"
+                    );
+                    restore_id = Some(target_schema);
+                    Some(schema(&mut tx, target_schema).await?.0)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let s = rules.as_ref().unwrap_or(&previous);
+            let mut definitions = vec![];
+            let retained;
+            let baseline = if let Some(new) = &rules {
+                retained = restructure(&previous, new, &old)?;
+                definitions = structure_changes(&previous, new);
+                &retained
+            } else {
+                &old
+            };
+            let new = if let Some(values) = file {
+                document(s, baseline, values, string(v, "strategy")?)?
+            } else if cap == "import" {
+                v["sets"].clone()
+            } else if let Some(past) = rollback {
+                if managed {
+                    restore(s, baseline, &past)?
+                } else {
+                    candidate(s, &old, &visible(s, &past))?
                 }
             } else {
                 ensure!(!managed || current.is_some(), "import required");
                 patch(s, &old, &v["changes"], managed)?
             };
             validate(s, &new)?;
-            let compatible = match self.compatible(&mut tx, &row, &contract).await {
-                Ok(()) => true,
-                Err(e)
-                    if op == "preview"
-                        && structure.is_some()
-                        && e.to_string() == "incompatible" =>
-                {
-                    false
-                }
-                Err(e) => return Err(e),
-            };
-            ensure!(new != old || migration || structure.is_some(), "unchanged");
+            ensure!(new != old || migration || rules.is_some(), "unchanged");
             let (mut mode, mut paths) = difference(s, &old, &new);
-            include_definitions(&mut paths, &definitions);
-            if migration || structure.is_some() {
+            if rules.is_some() {
+                // Removed fields still carry their original activation policy.
+                mode = mode.max(difference(&previous, &old, &new).0);
+                include_definitions(&mut paths, &definitions);
+            }
+            if migration || (current.is_none() && ops) {
                 mode = Mode::Coordinated;
+            }
+            if current.is_none() || mode == Mode::Coordinated {
+                self.compatible(&mut tx, &row, &contract).await?;
             }
             let material =
                 serde_json::to_vec(&(uid, c, epoch, sid, current, &contract, &new, &semantic))?;
@@ -495,7 +503,7 @@ impl Service {
                 let exp = now() + 300;
                 let tag = mac(&self.root, &format!("preview:{cap}:{exp}"), &material);
                 return Ok(json!({
-                    "structure":definitions,"contract":contract,"compatible":compatible,
+                    "structure":definitions,"contract":contract,
                     "preview_token":format!("{exp}.{tag}"),
                     "mode":mode,"paths":paths,
                     "before":if migration {json!({})} else {project(&previous,&old,managed)},
@@ -511,10 +519,17 @@ impl Service {
                     && mac(&self.root, &format!("preview:{cap}:{exp}"), &material) == tag,
                 "conflict"
             );
-            let sid = if structure.is_some() {
+            let sid = if let Some(target) = restore_id {
+                target
+            } else if structure.is_some() {
                 let app = row.get("application_id");
-                let (new_id, _) =
-                    admin::register_schema(&mut tx, app, contract.version.parse()?, s).await?;
+                let new_id = if digest(serde_json::to_vec(s)?) == contract.digest {
+                    root
+                } else {
+                    admin::register_schema(&mut tx, app, contract.version.parse()?, Some(root), s)
+                        .await?
+                        .0
+                };
                 admin::attach_sets(&mut tx, c, new_id).await?;
                 new_id
             } else {

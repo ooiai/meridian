@@ -133,8 +133,12 @@ impl Service {
             .bind(string(v,"application")?)
             .fetch_one(&mut *tx).await?;
                 let rules: Schema = serde_json::from_value(v["schema"].clone())?;
-                let version = id(v, "version")?;
-                let (sid, hash) = register_schema(&mut tx, a, version, &rules).await?;
+                let version = if op == "create" && v.get("version").is_none() {
+                    1
+                } else {
+                    id(v, "version")?
+                };
+                let (sid, hash) = register_schema(&mut tx, a, version, None, &rules).await?;
                 let c: i64 = if op == "create" {
                     sqlx::query_scalar("INSERT INTO clusters(project_id,environment_id,application_id,code,target_schema_id)
             VALUES($1,$2,$3,$4,$5)
@@ -249,7 +253,7 @@ impl Service {
                 .bind(v["hours"].as_f64().unwrap_or(24.).clamp(0.1, 720.))
                 .execute(&mut *tx)
                 .await?;
-                out = json!({"production":row.get::<bool,_>("production"),"credential":secret,"public_id":public,"scope":scope(&row),"deployment":self.deployment,"instance":instance,"contract":schema(&mut tx,row.get("target_schema_id")).await?.1})
+                out = json!({"production":row.get::<bool,_>("production"),"credential":secret,"public_id":public,"scope":scope(&row),"deployment":self.deployment,"instance":instance,"contract":protocol(&mut tx,row.get("target_schema_id")).await?.1})
             }
             "revoke" => {
                 let res = sqlx::query(
@@ -286,43 +290,40 @@ pub(super) async fn register_schema(
     tx: &mut Tx<'_>,
     a: i64,
     version: i64,
+    protocol_id: Option<i64>,
     rules: &Schema,
 ) -> Result<(i64, String)> {
     validate_schema(rules)?;
     let hash = digest(serde_json::to_vec(rules)?);
 
     let sid = sqlx::query_scalar::<_, i64>(
-        "INSERT INTO config_schemas(application_id,version,digest) VALUES($1,$2,$3) ON CONFLICT DO
+        "INSERT INTO config_schemas(application_id,version,digest,protocol_schema_id) VALUES($1,$2,$3,$4) ON CONFLICT DO
             NOTHING
             RETURNING id",
     )
     .bind(a)
     .bind(version)
     .bind(&hash)
+    .bind(protocol_id)
     .fetch_optional(&mut **tx)
     .await?;
     let sid = if let Some(sid) = sid {
         for (k, d) in rules {
+            sqlx::query(
+                "INSERT INTO config_set_definitions(application_id,code) VALUES($1,$2)
+                      ON CONFLICT DO NOTHING",
+            )
+            .bind(a)
+            .bind(k)
+            .execute(&mut **tx)
+            .await?;
             let did: i64 = sqlx::query_scalar(
                 "SELECT id FROM config_set_definitions WHERE application_id=$1 AND code=$2",
             )
             .bind(a)
             .bind(k)
-            .fetch_optional(&mut **tx)
-            .await?
-            .unwrap_or_default();
-            let did = if did == 0 {
-                sqlx::query_scalar(
-                    "INSERT INTO config_set_definitions(application_id,code) VALUES($1,$2)
-            RETURNING id",
-                )
-                .bind(a)
-                .bind(k)
-                .fetch_one(&mut **tx)
-                .await?
-            } else {
-                did
-            };
+            .fetch_one(&mut **tx)
+            .await?;
             for (name, field) in &d.fields {
                 if field.editable || field.access == Some(Access::Managed) {
                     let restricted: bool = sqlx::query_scalar(
@@ -355,11 +356,12 @@ pub(super) async fn register_schema(
         sqlx::query_scalar(
             "SELECT id
             FROM config_schemas
-            WHERE application_id=$1 AND version=$2 AND digest=$3",
+            WHERE application_id=$1 AND version=$2 AND digest=$3 AND protocol_schema_id IS NOT DISTINCT FROM $4",
         )
         .bind(a)
         .bind(version)
         .bind(&hash)
+        .bind(protocol_id)
         .fetch_optional(&mut **tx)
         .await?
         .context("conflict")?

@@ -53,7 +53,8 @@ impl Service {
         let changing = if let Some(id) = current {
             sqlx::query_scalar::<_, bool>(
                 "SELECT s.version<>$3 OR s.digest<>$4 FROM config_releases r
-                 JOIN config_schemas s ON s.id=r.schema_id WHERE r.cluster_id=$1 AND r.id=$2",
+                 JOIN config_schemas d ON d.id=r.schema_id
+                 JOIN config_schemas s ON s.id=coalesce(d.protocol_schema_id,d.id) WHERE r.cluster_id=$1 AND r.id=$2",
             )
             .bind(cluster)
             .bind(id)

@@ -55,7 +55,6 @@ export type Page = {
   version?: string;
   proposed?: {
     structure?: StructureChange[];
-    contract?: Contract;
     paths: string[];
     values: Fields;
     secrets: Secrets;
@@ -67,8 +66,6 @@ export type Page = {
   items?: Record<string, unknown>[] | null;
 };
 export type Preview = {
-  compatible?: boolean;
-  contract?: Contract;
   structure?: StructureChange[];
   mode: string;
   paths: string[];

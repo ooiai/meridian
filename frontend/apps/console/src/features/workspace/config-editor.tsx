@@ -18,7 +18,7 @@ import {
 import { Input } from "@/shared/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/shared/ui/tabs";
 import { Textarea } from "@/shared/ui/textarea";
-import type { Page, Target, StructureChange, Contract } from "@/shared/api";
+import type { Page, Target, StructureChange } from "@/shared/api";
 import {
   type Format,
   type DocumentEdit,
@@ -87,7 +87,7 @@ export function ConfigEditor({
   const [strategy, setStrategy] = useState<"merge" | "replace">(
     tool.kind === "source" ? "replace" : "merge",
   );
-  const [detect, setDetect] = useState(false);
+  const [detect, setDetect] = useState(admin);
   const [error, setError] = useState("");
   const [reading, setReading] = useState(false);
   function fail(e: unknown) {
@@ -142,13 +142,7 @@ export function ConfigEditor({
       const reason = String(data.get("reason")).trim();
       const edit = editing
         ? fieldEdit(page, tool, data)
-        : importEdit(
-            text,
-            format,
-            strategy,
-            page.rules!,
-            detect ? String(data.get("version")) : undefined,
-          );
+        : importEdit(text, format, strategy, page.rules!, detect);
       setError("");
       submit(edit, reason, page);
     } catch (e) {
@@ -283,33 +277,13 @@ export function ConfigEditor({
                         onCheckedChange={(v) => setDetect(v === true)}
                       />
                       {zh
-                        ? "识别新增字段（必填、重启生效），生成新结构"
-                        : "Detect new required fields (restart) in a new contract"}
+                        ? "识别新增字段（默认可选、热更新）"
+                        : "Detect new optional fields (hot update)"}
                     </FieldLabel>
                   )}
                 </>
               )}
             </>
-          )}
-          {(editing || detect) && (
-            <Field>
-              <FieldLabel htmlFor="next-version">
-                {zh ? "新契约版本" : "New contract version"}
-              </FieldLabel>
-              <Input
-                id="next-version"
-                name="version"
-                required
-                inputMode="numeric"
-                pattern="[1-9][0-9]*"
-                defaultValue={String(BigInt(page.contract.version) + 1n)}
-              />
-              <FieldDescription>
-                {zh
-                  ? "仅结构变更使用新版本，需兼容的应用构建和协调激活。"
-                  : "Structural changes require compatible builds and coordinated activation."}
-              </FieldDescription>
-            </Field>
           )}
           {!exporting && (
             <Field>
@@ -364,14 +338,20 @@ export function ConfigEditor({
 
 export function StructureSummary({
   changes,
-  contract,
   zh,
 }: {
   changes?: StructureChange[];
-  contract?: Contract;
   zh: boolean;
 }) {
-  if (!changes?.length || !contract) return null;
+  if (!changes?.length) return null;
+  const risky = changes.some(
+    ({ before, after }) =>
+      after === null ||
+      (before &&
+        typeof before === "object" &&
+        typeof after === "object" &&
+        before.kind !== after.kind),
+  );
   function describe(rule: StructureChange["before"]) {
     if (rule === null) return "—";
     if (typeof rule === "boolean")
@@ -397,9 +377,15 @@ export function StructureSummary({
     <Alert>
       <AlertDescription className="grid min-w-0 gap-2 wrap-anywhere">
         <strong>
-          {zh ? "配置结构" : "Structure"} v{contract.version}
+          {zh ? "字段变更" : "Field changes"} · {changes.length}
         </strong>
-        <code className="text-xs">{contract.digest}</code>
+        {risky && (
+          <p className="text-destructive">
+            {zh
+              ? "删除字段或修改类型可能导致应用拒绝更新。请核对依赖该字段的应用，发布后检查运行实例。"
+              : "Removing a field or changing its type may cause an application to reject the update. Verify instance status after publishing."}
+          </p>
+        )}
         {changes.map((c) => (
           <div key={c.path}>
             <strong>

@@ -100,7 +100,7 @@ const names: Record<string, [string, string]> = {
   rotate: ["轮换凭据", "Rotate credential"],
   revoke: ["撤销凭据", "Revoke credential"],
   create: ["创建集群", "Create cluster"],
-  schema: ["更新契约", "Update contract"],
+  schema: ["升级应用协议", "Upgrade protocol"],
   grant: ["成员授权", "Grant access"],
   inventory: ["更新清单", "Update inventory"],
 };
@@ -200,7 +200,7 @@ export function Records({
           <div className="grid gap-1">
             <strong>v{text}</strong>
             <span className="text-xs text-muted-foreground">
-              #{String(row.id)} · {t.schema} v{String(row.contract)}
+              #{String(row.id)}
             </span>
           </div>
         );
@@ -350,8 +350,9 @@ export function Records({
         </Badge>
         {tab === "schema" ? (
           <CardDescription className="w-full wrap-anywhere text-xs">
-            {zh ? "契约摘要" : "Contract digest"} ·{" "}
-            <code>{page.contract.digest}</code>
+            {zh
+              ? "字段随配置发布。应用按需读取，未使用的字段不会自动改变业务行为。"
+              : "Fields ship with the configuration. Only applications that read them change behavior."}
           </CardDescription>
         ) : (
           <span className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground">

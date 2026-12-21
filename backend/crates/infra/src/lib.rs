@@ -73,6 +73,26 @@ async fn audit(
     .await?;
     Ok(())
 }
+// Machine clients pin the application protocol. Internal manifests still
+// authenticate the exact immutable field revision used by each release.
+async fn protocol(tx: &mut Tx<'_>, sid: i64) -> Result<(i64, Contract)> {
+    let r = sqlx::query(
+        "SELECT p.id,p.version,p.digest FROM config_schemas s
+        JOIN config_schemas p ON p.id=coalesce(s.protocol_schema_id,s.id)
+        AND p.application_id=s.application_id AND p.version=s.version
+        WHERE s.id=$1 AND p.protocol_schema_id IS NULL",
+    )
+    .bind(sid)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok((
+        r.get("id"),
+        Contract {
+            version: r.get::<i64, _>("version").to_string(),
+            digest: r.get("digest"),
+        },
+    ))
+}
 async fn schema(tx: &mut Tx<'_>, sid: i64) -> Result<(Schema, Contract)> {
     let mut s = Schema::new();
     let row = sqlx::query("SELECT version,digest FROM config_schemas WHERE id=$1")

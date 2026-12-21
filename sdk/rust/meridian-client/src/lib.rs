@@ -85,6 +85,9 @@ impl MeridianClient {
             .http
             .post(url)
             .timeout(Duration::from_secs(if op == "wait" { 36 } else { 6 }))
+            // Older servers ignore this header. The pinned protocol still gates
+            // every fetch, but a release may add fields within that protocol.
+            .header("X-Meridian-Fields", "dynamic")
             .bearer_auth(key.trim())
             .json(&self.request)
             .send()

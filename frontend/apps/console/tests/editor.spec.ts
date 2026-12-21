@@ -1,21 +1,18 @@
 import { test, expect } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
 import { parse } from "yaml";
 
-test("isolated visual structure, contract gate, imports, downloads and deletes", async ({
+test("isolated visual structure, dynamic releases, imports, downloads and deletes", async ({
   page,
 }) => {
   const {
     MERIDIAN_DEPLOYMENT,
-    MERIDIAN_BIN: binary,
     MERIDIAN_E2E_ORIGIN: origin,
     MERIDIAN_E2E_PASSWORD_FILE: password,
   } = process.env;
   test.skip(
     MERIDIAN_DEPLOYMENT !== "local-test" ||
       process.env.MERIDIAN_ADMIN_BIND !== "127.0.0.1:36621" ||
-      !binary ||
       origin !== "http://meridian.localhost:18608" ||
       !password,
   );
@@ -26,16 +23,13 @@ test("isolated visual structure, contract gate, imports, downloads and deletes",
   const dialog = page.getByRole("dialog");
   const preview = dialog.getByRole("button", { name: "预览变更" });
   const publish = button("确认发布");
-  const activate = async () => {
+  const release = async () => {
     await publish.click();
     await expect(dialog).toHaveCount(0);
-    await page
-      .getByRole("checkbox", { name: "确认旧服务和任务已排空" })
-      .check();
-    await button("激活").click();
     await expect(button("激活")).toHaveCount(0);
   };
-  async function review(updateInventory = false) {
+  async function review() {
+    await expect(dialog.getByLabel("新契约版本")).toHaveCount(0);
     await dialog.getByLabel("变更原因").fill("Isolated editor check");
     const response = page.waitForResponse(
       (r) => r.url().endsWith("/config/preview"),
@@ -44,25 +38,9 @@ test("isolated visual structure, contract gate, imports, downloads and deletes",
     await preview.click();
     const result = await response;
     expect(result.status()).toBe(200);
-    if (updateInventory) {
-      const { contract, compatible } = await result.json();
-      expect(compatible).toBe(false);
-      await expect(publish).toBeDisabled();
-      // The synthetic build belongs only to this disposable project.
-      execFileSync(binary!, ["provision", "developer"], {
-        input: JSON.stringify({
-          op: "inventory",
-          login: "developer",
-          project,
-          cluster_id: cluster,
-          hours: 1,
-          builds: { fixture: [contract] },
-        }),
-        stdio: ["pipe", "ignore", "ignore"],
-      });
-      await button("取消").click();
-      await preview.click();
-    }
+    const resultBody = await result.json();
+    expect(resultBody.mode).toBe("hot");
+    expect(result.request().postDataJSON().structure?.version).toBeUndefined();
     await expect(publish).toBeEnabled();
   }
   async function upload(ext: string, body: string) {
@@ -100,18 +78,19 @@ test("isolated visual structure, contract gate, imports, downloads and deletes",
   const option = page.getByRole("option", {
     name: project + " / dev / app / default",
   });
-  const cluster = await option.getAttribute("data-cluster");
   await option.click();
   await page.getByLabel("label", { exact: true }).fill("first");
   await page.getByPlaceholder("变更原因").fill("Initial form release");
   await button("预览变更").click();
-  await activate();
+  await release();
   await expect(page.getByLabel("label", { exact: true })).toHaveValue("first");
   await upload("yaml", "runtime:\n  label: hello\n  timeout: 30");
-  await dialog.getByRole("checkbox", { name: /识别新增字段/ }).check();
-  await review(true);
+  await expect(
+    dialog.getByRole("checkbox", { name: /识别新增字段/ }),
+  ).toBeChecked();
+  await review();
   await expect(dialog).toContainText("新增 · runtime.timeout");
-  await activate();
+  await release();
   await expect(page.getByLabel("timeout")).toHaveValue("30");
   for (const ext of ["json", "yaml", "yml"]) {
     await button("导出配置").click();
@@ -151,16 +130,16 @@ test("isolated visual structure, contract gate, imports, downloads and deletes",
   await page.getByRole("option", { name: "布尔值" }).click();
   await dialog.getByRole("combobox", { name: "字段值" }).click();
   await page.getByRole("option", { name: "true" }).click();
-  await review(true);
-  await activate();
+  await review();
+  await release();
   await expect(page.getByRole("checkbox", { name: "enabled" })).toBeChecked();
-  await button("配置结构").click();
+  await button("字段管理").click();
   await button("新增配置集").click();
   await dialog.getByLabel("新配置集名称").fill("worker");
   await dialog.getByLabel("字段名称").fill("name");
   await dialog.getByLabel("字段值").fill("sample");
-  await review(true);
-  await activate();
+  await review();
+  await release();
   const field = page
     .getByRole("row")
     .filter({ hasText: "worker.name" })
@@ -168,9 +147,9 @@ test("isolated visual structure, contract gate, imports, downloads and deletes",
   await field.click();
   await dialog.getByLabel("最多字节").fill("20");
   await dialog.getByRole("checkbox", { name: "可选字段" }).check();
-  await review(true);
+  await review();
   await expect(dialog).toContainText("max 20");
-  await activate();
+  await release();
   await field.click();
   await dialog.getByRole("combobox", { name: "操作" }).click();
   await page.getByRole("option", { name: /移除值/ }).click();
@@ -180,10 +159,16 @@ test("isolated visual structure, contract gate, imports, downloads and deletes",
   await field.click();
   await dialog.getByRole("combobox", { name: "操作" }).click();
   await page.getByRole("option", { name: /删除字段定义/ }).click();
-  await review(true);
+  await review();
   await expect(dialog).toContainText("删除 · worker.name");
-  await activate();
+  await release();
   await page.reload();
   await expect(page.getByRole("table")).toContainText("runtime.timeout");
   await expect(field).toHaveCount(0);
+  await button("发布记录").click();
+  await button("恢复此版本").first().click();
+  await expect(dialog).toContainText("新增 · worker.name");
+  await release();
+  await button("字段管理").click();
+  await expect(field).toBeVisible();
 });

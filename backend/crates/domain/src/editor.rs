@@ -6,6 +6,20 @@ fn portable(field: &Field) -> bool {
     field.editable || field.access == Some(Access::Managed)
 }
 
+/// Clients predating dynamic fields receive exactly the original shape.
+/// Never send a missing required value or a changed type to a strict decoder.
+pub fn legacy_projection(original: &Schema, sets: &mut Value) -> Result<()> {
+    let groups = sets.as_object_mut().context("sets")?;
+    groups.retain(|group, _| original.contains_key(group));
+    for (group, values) in groups {
+        values
+            .as_object_mut()
+            .context("set")?
+            .retain(|key, _| original[group].fields.contains_key(key));
+    }
+    validate(original, sets).map_err(|_| anyhow::anyhow!("incompatible"))
+}
+
 /// Replace affects only the portable projection. Never interpret absence as null.
 pub fn document(s: &Schema, current: &Value, data: &Value, mode: &str) -> Result<Value> {
     ensure!(matches!(mode, "merge" | "replace"), "invalid");
@@ -119,6 +133,19 @@ mod tests {
         }}}))
         .unwrap()
     }
+    #[test]
+    fn strict_clients_keep_their_shape_and_required_types() {
+        let original = rules();
+        let mut data =
+            json!({"runtime":{"label":"A","hidden":"opaque","new":true},"custom":{"count":1}});
+        legacy_projection(&original, &mut data).unwrap();
+        assert_eq!(data, json!({"runtime":{"label":"A","hidden":"opaque"}}));
+        data["runtime"]["label"] = json!(42);
+        assert!(legacy_projection(&original, &mut data).is_err());
+        data["runtime"].as_object_mut().unwrap().remove("label");
+        assert!(legacy_projection(&original, &mut data).is_err());
+    }
+
     #[test]
     fn file_replacement_preserves_protected_and_rejects_missing_required() {
         let schema = rules();

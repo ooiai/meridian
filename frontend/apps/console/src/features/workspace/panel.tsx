@@ -216,8 +216,8 @@ export function Panel({
           ? t.conflict
           : status === "422"
             ? lang === "zh"
-              ? "配置无变化、契约不兼容或字段校验失败，请检查类型、必填项和关联字段"
-              : "No change, incompatible contract or invalid field. Check types and required values."
+              ? "配置无变化或字段校验失败，请检查类型、必填项和关联字段"
+              : "No change or invalid field. Check types and required values."
             : t.failure,
       );
     } finally {
@@ -334,8 +334,8 @@ export function Panel({
               </TooltipTrigger>
               <TooltipContent>
                 {lang === "zh"
-                  ? "跨契约恢复需迁移"
-                  : "Contract migration required"}
+                  ? "应用协议已变更，请先迁移配置"
+                  : "Application protocol migration required"}
               </TooltipContent>
             </Tooltip>
           </TooltipProvider>
@@ -367,7 +367,7 @@ export function Panel({
           ? "#" + page.current
           : "—",
     },
-    { label: t.schema, icon: FileCode2, value: "v" + page.contract.version },
+    { label: t.environment, icon: FileCode2, value: target.environment },
     { label: t.pending, icon: Clock3, value: page.pending ?? "—" },
   ];
   return (
@@ -489,11 +489,7 @@ export function Panel({
             </CardTitle>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
-            <StructureSummary
-              changes={page.proposed.structure}
-              contract={page.proposed.contract}
-              zh={zh}
-            />
+            <StructureSummary changes={page.proposed.structure} zh={zh} />
             {page.proposed.paths
               .filter((path) => path.includes("."))
               .map((path) => {
@@ -663,8 +659,8 @@ export function Panel({
                     <DialogTitle>{t.conflict}</DialogTitle>
                     <DialogDescription>
                       {zh
-                        ? "请刷新页面并确认当前发布与契约一致。"
-                        : "Refresh and verify the active contract."}
+                        ? "配置已变更，请刷新后重新编辑。"
+                        : "Refresh before editing the latest release."}
                     </DialogDescription>
                     <Button onClick={back}>{t.cancel}</Button>
                   </>
@@ -745,18 +741,8 @@ export function Panel({
                   </Alert>
                 )}
                 <Separator />
-                {candidate.result.compatible === false && (
-                  <Alert variant="destructive">
-                    <AlertDescription>
-                      {zh
-                        ? "构建清单或在线实例尚未声明支持此契约。请确认应用兼容下方版本和摘要，更新构建清单后重新预览。"
-                        : "Verify support for this version and digest in the build inventory and live instances, then preview again."}
-                    </AlertDescription>
-                  </Alert>
-                )}
                 <StructureSummary
                   changes={candidate.result.structure}
-                  contract={candidate.result.contract}
                   zh={zh}
                 />
                 {candidate.result.paths
@@ -764,6 +750,12 @@ export function Panel({
                   .map((path) => {
                     const [set, k] = path.split(".");
                     const secret = candidate.result.secrets?.[set]?.[k];
+                    if (
+                      !secret &&
+                      candidate.result.before[set]?.[k] ===
+                        candidate.result.after[set]?.[k]
+                    )
+                      return null;
                     return (
                       <ChangeDiff
                         key={path}
@@ -796,7 +788,7 @@ export function Panel({
                     {t.cancel}
                   </Button>
                   <Button
-                    disabled={busy || candidate.result.compatible === false}
+                    disabled={busy}
                     onClick={() =>
                       act("publish", {
                         ...candidate.data,

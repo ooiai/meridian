@@ -86,7 +86,6 @@ export function Administration({
             cluster: data.get("cluster"),
             environment: data.get("environment"),
             production: data.has("production"),
-            version: data.get("version"),
             schema: advanced
               ? JSON.parse(String(data.get("schema")))
               : fieldEdit(blank, firstField, data).structure!.rules,
@@ -204,19 +203,6 @@ export function Administration({
                     {zh ? "生产环境" : "Production"}
                   </FieldLabel>
                 </Field>
-                <Field>
-                  <FieldLabel htmlFor="version">
-                    {zh ? "契约版本" : "Contract version"}
-                  </FieldLabel>
-                  <Input
-                    id="version"
-                    name="version"
-                    type="number"
-                    min="1"
-                    defaultValue="1"
-                    required
-                  />
-                </Field>
                 <Tabs
                   value={advanced ? "json" : "visual"}
                   onValueChange={(value) => setAdvanced(value === "json")}
@@ -226,7 +212,7 @@ export function Administration({
                       {zh ? "首个字段" : "First field"}
                     </TabsTrigger>
                     <TabsTrigger value="json">
-                      {zh ? "契约 JSON" : "Contract JSON"}
+                      {zh ? "字段规则 JSON" : "Field rules JSON"}
                     </TabsTrigger>
                   </TabsList>
                 </Tabs>
@@ -247,7 +233,7 @@ export function Administration({
                 ) : (
                   <Field>
                     <FieldLabel htmlFor="schema">
-                      {zh ? "契约 JSON" : "Contract JSON"}
+                      {zh ? "字段规则 JSON" : "Field rules JSON"}
                     </FieldLabel>
                     <FieldDescription>
                       {zh
@@ -314,8 +300,8 @@ export function Administration({
             <Alert variant="destructive">
               <AlertDescription>
                 {zh
-                  ? "操作失败，请检查账号、契约与权限"
-                  : "Check account, contract and privileges."}
+                  ? "操作失败，请检查账号、字段规则与权限"
+                  : "Check account, field rules and privileges."}
               </AlertDescription>
             </Alert>
           )}

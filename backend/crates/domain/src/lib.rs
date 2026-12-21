@@ -1,6 +1,6 @@
 mod editor;
 use anyhow::{Result, ensure};
-pub use editor::{document, restructure, structure_changes};
+pub use editor::{document, legacy_projection, restructure, structure_changes};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -376,7 +376,9 @@ pub fn difference(s: &Schema, a: &Value, b: &Value) -> (Mode, Vec<String>) {
     let mut paths = vec![];
     for (k, d) in s {
         if a.get(k).is_some() != b.get(k).is_some() {
-            mode = Mode::Coordinated;
+            if d.fields.values().any(|f| !f.editable) {
+                mode = Mode::Coordinated;
+            }
             paths.push(k.clone());
         }
         for (p, f) in &d.fields {
