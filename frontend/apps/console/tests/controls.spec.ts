@@ -117,7 +117,7 @@ test("member grants require confirmation and submit only selected permissions", 
     requests.push(route.request().postDataJSON());
     return route.fulfill({ json: {} });
   });
-  await page.getByRole("button", { name: "项目与授权" }).click();
+  await page.getByRole("button", { name: "项目管理" }).click();
   await page.getByRole("tab", { name: "成员授权" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("成员账号").fill("viewer");
@@ -125,6 +125,10 @@ test("member grants require confirmation and submit only selected permissions", 
   await dialog.getByRole("checkbox", { name: "audit" }).check();
   await dialog.getByRole("button", { name: "确认" }).click();
   const confirm = page.getByRole("alertdialog");
+  await expect(confirm).toContainText("alpha / dev / app / default");
+  await expect(confirm).toContainText("viewer");
+  await expect(confirm).toContainText("读取配置、查看审计");
+  await expect(confirm).toContainText("24 小时");
   await confirm.getByRole("button", { name: "取消" }).click();
   expect(requests).toHaveLength(0);
   await dialog.getByRole("button", { name: "确认" }).click();
@@ -161,7 +165,7 @@ test("collapsed sidebar keeps active, disabled and translated menu labels", asyn
   await page.getByRole("button", { name: "Toggle sidebar" }).click();
   await expect(sidebar).toHaveAttribute("data-state", "expanded");
   await expect(
-    sidebar.getByRole("button", { name: "Projects & grants" }),
+    sidebar.getByRole("button", { name: "Projects" }),
   ).toBeVisible();
 });
 
@@ -184,21 +188,170 @@ test("mobile drawer closes for authorization and draft confirmation", async ({
   await expect(drawer).toBeHidden();
   await checked.check();
   await toggle.click();
-  await drawer.getByRole("button", { name: "配置契约" }).click();
+  await drawer.getByRole("button", { name: "配置结构" }).click();
   await expect(drawer).toBeHidden();
   const confirm = page.getByRole("alertdialog");
   await confirm.getByRole("button", { name: "取消" }).click();
   await expect(checked).toBeChecked();
   await toggle.click();
-  await drawer.getByRole("button", { name: "配置契约" }).click();
+  await drawer.getByRole("button", { name: "配置结构" }).click();
   await confirm.getByRole("button", { name: "确认" }).click();
-  await expect(page.getByRole("heading", { name: "配置契约" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "配置结构" })).toBeVisible();
   await toggle.click();
-  await drawer.getByRole("button", { name: "项目与授权" }).click();
+  await drawer.getByRole("button", { name: "项目管理" }).click();
   await expect(drawer).toBeHidden();
   await page
     .getByRole("dialog", { name: "项目与授权" })
     .getByRole("button", { name: "取消" })
     .click();
   await expect(toggle).toBeEnabled();
+});
+
+test("scope search, keyboard selection and recent access follow cluster IDs", async ({
+  page,
+}) => {
+  const live = {
+    ...session.items[0],
+    environment: "live",
+    production: true,
+    application: "worker",
+    scope: { cluster: "33" },
+  };
+  let items = [...session.items, live];
+  await page.route("**/apiv1/auth/session", (route) =>
+    route.fulfill({ json: { ...session, items } }),
+  );
+  await page.reload();
+  const picker = page.getByRole("combobox", { name: "项目与集群" });
+  const search = page.getByPlaceholder("搜索项目、环境、应用或集群");
+  await picker.click();
+  await expect(search).toBeFocused();
+  await search.fill("missing");
+  await expect(page.getByText("没有匹配的项目或集群")).toBeVisible();
+  await search.fill("ALPHA default");
+  await expect(page.getByRole("option")).toHaveCount(2);
+  await search.press("ArrowDown");
+  const current = page.waitForRequest("**/apiv1/config/current");
+  await search.press("Enter");
+  expect((await current).postDataJSON().cluster_id).toBe("33");
+  await expect(picker).toContainText("生产 · live");
+  await picker.click();
+  await expect(search).toHaveValue("");
+  const recent = page.getByRole("group", { name: "最近使用" });
+  await expect(recent.getByRole("option")).toHaveCount(2);
+  await expect(recent.getByRole("option").first()).toHaveAttribute(
+    "data-cluster",
+    "33",
+  );
+  await expect(page.getByRole("option")).toHaveCount(3);
+  await search.fill("live worker");
+  await expect(page.getByRole("option")).toHaveCount(1);
+  await search.press("Escape");
+  await expect(picker).toBeFocused();
+  items = session.items;
+  await page.evaluate(() => window.dispatchEvent(new Event("meridian-auth")));
+  await expect(picker).toContainText("dev");
+  await picker.click();
+  await expect(page.getByRole("option")).toHaveCount(2);
+  await expect(page.getByText("生产 · live")).toHaveCount(0);
+});
+
+test("single-group search and contract filters work on a narrow screen", async ({
+  page,
+}) => {
+  await page.route("**/apiv1/config/current", (route) =>
+    route.fulfill({
+      json: { ...config, values: { runtime: config.values.runtime } },
+    }),
+  );
+  await page.route("**/apiv1/config/schema", (route) =>
+    route.fulfill({ json: config }),
+  );
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.reload();
+  await expect(page.getByRole("combobox", { name: "配置集" })).toHaveCount(0);
+  await page.getByPlaceholder("搜索配置集或字段").fill("enabled");
+  await expect(page.getByRole("checkbox", { name: "enabled" })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "region" })).toHaveCount(0);
+  await page.getByRole("button", { name: "切换侧边栏" }).click();
+  await page.getByRole("button", { name: "配置结构" }).click();
+  const filter = page.getByPlaceholder("搜索字段、类型或生效方式");
+  await filter.fill("协调切换");
+  await expect(page.locator("tbody tr")).toHaveCount(1);
+  await expect(page.locator("tbody")).toContainText("runtime.region");
+  await filter.fill("missing");
+  await expect(page.getByText("没有匹配的记录")).toBeVisible();
+  await page.getByRole("button", { name: "清除筛选" }).click();
+  await expect(page.locator("tbody tr")).toHaveCount(3);
+  expect(
+    await page
+      .locator('[data-slot="table-container"]')
+      .evaluate((el) => el.scrollWidth <= el.clientWidth),
+  ).toBe(true);
+});
+
+test("release state, contract restrictions and audit detail stay distinct", async ({
+  page,
+}) => {
+  const item = {
+    ...session.items[0],
+    capabilities: ["read", "publish", "rollback", "import", "audit"],
+  };
+  await page.route("**/apiv1/auth/session", (route) =>
+    route.fulfill({ json: { ...session, items: [item] } }),
+  );
+  const time = "2026-12-21T10:12:03Z";
+  await page.route("**/apiv1/config/history", (route) =>
+    route.fulfill({
+      json: {
+        current: "52",
+        contract: { version: "2" },
+        items: ["52", "51", "50"].map((id, i) => ({
+          id,
+          time,
+          version: String(9 - i),
+          mode: "hot",
+          contract: i === 2 ? "1" : "2",
+          reason: "update",
+          event: "activated",
+        })),
+      },
+    }),
+  );
+  await page.route("**/apiv1/config/audit", (route) =>
+    route.fulfill({
+      json: {
+        current: "52",
+        contract: { version: "2" },
+        items: [
+          {
+            id: "200",
+            time,
+            actor: "7",
+            action: "publish",
+            metadata: { release_id: "52", paths: ["runtime.enabled"] },
+          },
+        ],
+      },
+    }),
+  );
+  await page.reload();
+  await page.getByRole("button", { name: "发布记录" }).click();
+  const current = page.getByRole("row").filter({ hasText: "v9" });
+  await expect(current).toContainText("#52");
+  await expect(current).toContainText("当前版本");
+  await expect(current.getByRole("button")).toHaveCount(0);
+  const restore = page.getByRole("button", { name: "恢复此版本" });
+  await expect(restore).toHaveCount(2);
+  await expect(restore.first()).toBeEnabled();
+  await expect(restore.last()).toBeDisabled();
+  await page.getByRole("button", { name: "审计日志" }).click();
+  await expect(page.locator("tbody")).not.toContainText("release_id");
+  await page.getByPlaceholder("筛选当前页").fill("runtime.enabled");
+  await page.getByRole("button", { name: "查看详情" }).click();
+  const dialog = page.getByRole("dialog", { name: "发布配置 · #200" });
+  await expect(dialog).toContainText("runtime.enabled");
+  await expect(dialog).toContainText("发布 ID");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
 });

@@ -36,11 +36,13 @@ test("login, select cluster, edit, preview, publish, verify two replicas, logout
   const v = (await page.locator(".facts b").first().innerText()).slice(1);
   await page.getByRole("button", { name: "运行实例" }).click();
   await expect(page.locator("tbody tr")).toHaveCount(2);
-  const index = (await page.locator("th").allTextContents()).indexOf("applied");
+  const index = (await page.locator("th").allTextContents()).indexOf(
+    "已应用版本",
+  );
   await expect(
     page.locator("tbody tr td:nth-child(" + (index + 1) + ")"),
   ).toHaveText([v, v], { timeout: 20000 });
-  await page.getByRole("button", { name: "配置契约" }).click();
+  await page.getByRole("button", { name: "配置结构" }).click();
   await expect(page.locator("table")).toContainText("messaging.from_name");
   await page.getByRole("button", { name: "发布记录" }).click();
   await page.getByRole("button", { name: "恢复此版本" }).first().click();
@@ -49,9 +51,10 @@ test("login, select cluster, edit, preview, publish, verify two replicas, logout
   await expect(modal).toHaveCount(0);
   await page.getByRole("button", { name: "运行配置" }).click();
   await expect(page.getByLabel("subject_prefix")).toHaveValue(previous);
-  await page.getByRole("button", { name: "项目与授权" }).click();
+  await page.getByRole("button", { name: "项目管理" }).click();
   const project = "browser-" + Date.now();
   await modal.getByLabel("初始负责人").fill("developer");
+  await modal.getByRole("tab", { name: "契约 JSON" }).click();
   for (const [name, value] of Object.entries({
     project,
     environment: "dev",

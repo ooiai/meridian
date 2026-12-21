@@ -1,5 +1,17 @@
 use super::*;
 
+fn include_definitions(paths: &mut Vec<String>, changes: &[V]) {
+    if !changes.is_empty() {
+        paths.extend(
+            changes
+                .iter()
+                .filter_map(|item| item["path"].as_str().map(str::to_owned)),
+        );
+        paths.sort();
+        paths.dedup();
+    }
+}
+
 impl Service {
     pub(super) async fn snapshot(
         &self,
@@ -70,13 +82,13 @@ impl Service {
         tx: &mut Tx<'_>,
         row: &PgRow,
         uid: i64,
-        sets: &V,
+        (sid, sets): (i64, &V),
         mode: Mode,
         v: &V,
     ) -> Result<i64> {
         let c: i64 = row.get("id");
         let p: i64 = row.get("project_id");
-        let sid: i64 = row.get("target_schema_id");
+
         let base: Option<i64> = row.get("current_release_id");
         let ver: i64 = row.get("next_version");
         let k = sqlx::query("SELECT * FROM project_keys WHERE project_id=$1 AND active")
@@ -251,6 +263,10 @@ impl Service {
             }
             "current" => {
                 out["values"] = json!({});
+                let mut active = json!({});
+                if managed && current.is_none() {
+                    out["rules"] = serde_json::to_value(&s)?;
+                }
                 if let Some(rid) = v
                     .get("release_id")
                     .map(|_| id(v, "release_id"))
@@ -271,19 +287,29 @@ impl Service {
                     if managed && sid == old_sid {
                         out["rules"] = serde_json::to_value(&s)?;
                         out["secrets"] = secrets(&s, &snap.sets);
-                        if let Some(next) = pending
-                            && Some(rid) == current
-                        {
-                            let proposed = self.snapshot(&mut tx, &row, next).await?;
-                            if proposed.contract == snap.contract {
-                                let (_, paths) = difference(&s, &snap.sets, &proposed.sets);
-                                out["proposed"] = json!({
-                                    "paths":paths,"values":project(&s,&proposed.sets,true),
-                                    "secrets":secrets(&s,&proposed.sets)
-                                });
-                            }
-                        }
+                        active = snap.sets;
                     }
+                }
+                if let Some(next) = pending
+                    && managed
+                    && out.get("rules").is_some()
+                    && v.get("release_id").is_none()
+                {
+                    let proposed = self.snapshot(&mut tx, &row, next).await?;
+                    let candidate_id: i64 = sqlx::query_scalar(
+                        "SELECT schema_id FROM config_releases WHERE cluster_id=$1 AND id=$2",
+                    )
+                    .bind(c)
+                    .bind(next)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                    let (rules, _) = schema(&mut tx, candidate_id).await?;
+                    let definitions = structure_changes(&s, &rules);
+                    let (_, mut paths) = difference(&rules, &active, &proposed.sets);
+                    include_definitions(&mut paths, &definitions);
+                    out["proposed"] = json!({"paths":paths,"values":project(&rules,&proposed.sets,true),
+                        "structure":definitions,"contract":proposed.contract,
+                        "secrets":secrets(&rules,&proposed.sets)});
                 }
             }
             _ => anyhow::bail!("invalid"),
@@ -308,6 +334,21 @@ impl Service {
         }
         if cap == "rollback" {
             authorize(&mut tx, uid, c, "publish").await?;
+        }
+        let file = v.get("document");
+        let structure = v.get("structure");
+        if file.is_some() || structure.is_some() {
+            ensure!(
+                managed && cap == "publish" && file.is_some() && v.get("changes").is_none(),
+                "forbidden"
+            );
+            if structure.is_some() {
+                sqlx::query("SELECT 1 FROM operators WHERE id=$1 AND enabled AND admin FOR SHARE")
+                    .bind(uid)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .context("forbidden")?;
+            }
         }
         let p: i64 = row.get("project_id");
         let sid: i64 = row.get("target_schema_id");
@@ -358,6 +399,13 @@ impl Service {
         } else {
             ensure!(pending.is_none(), "conflict");
             let (s, contract) = schema(&mut tx, sid).await?;
+            if file.is_some() {
+                ensure!(v["base_contract"] == json!(contract), "conflict");
+                ensure!(
+                    (1..=240).contains(&string(v, "reason")?.trim().chars().count()),
+                    "invalid"
+                );
+            }
             let mut old = json!({});
             let mut migration = false;
             if let Some(id) = current {
@@ -366,7 +414,32 @@ impl Service {
                 old = snap.sets;
             }
             ensure!(!migration || cap == "import", "import required");
-            let new = if cap == "import" {
+            let mut definitions = vec![];
+            let previous = s;
+            let mut rules = None;
+            let mut contract = contract;
+            let mut retained = None;
+            if let Some(change) = structure {
+                let proposed: Schema = serde_json::from_value(change["rules"].clone())?;
+                let version = id(change, "version")?;
+                ensure!(version > contract.version.parse::<i64>()?, "conflict");
+                retained = Some(restructure(&previous, &proposed, &old)?);
+                definitions = structure_changes(&previous, &proposed);
+                contract = Contract {
+                    version: version.to_string(),
+                    digest: digest(serde_json::to_vec(&proposed)?),
+                };
+                rules = Some(proposed);
+            }
+            let s = rules.as_ref().unwrap_or(&previous);
+            let new = if let Some(values) = file {
+                document(
+                    s,
+                    retained.as_ref().unwrap_or(&old),
+                    values,
+                    string(v, "strategy")?,
+                )?
+            } else if cap == "import" {
                 v["sets"].clone()
             } else if cap == "rollback" {
                 let target = id(v, "rollback_of")?;
@@ -383,26 +456,37 @@ impl Service {
                 let past = self.snapshot(&mut tx, &row, target).await?;
                 if managed {
                     ensure!(sid == target_schema, "incompatible");
-                    restore(&s, &old, &past.sets)?
+                    restore(s, &old, &past.sets)?
                 } else {
                     candidate(
-                        &s,
+                        s,
                         &old,
                         &visible(
-                            &s,
+                            s,
                             &visible(&schema(&mut tx, target_schema).await?.0, &past.sets),
                         ),
                     )?
                 }
             } else {
                 ensure!(!managed || current.is_some(), "import required");
-                patch(&s, &old, &v["changes"], managed)?
+                patch(s, &old, &v["changes"], managed)?
             };
-            validate(&s, &new)?;
-            self.compatible(&mut tx, &row, &contract).await?;
-            ensure!(new != old || migration, "unchanged");
-            let (mut mode, paths) = difference(&s, &old, &new);
-            if migration {
+            validate(s, &new)?;
+            let compatible = match self.compatible(&mut tx, &row, &contract).await {
+                Ok(()) => true,
+                Err(e)
+                    if op == "preview"
+                        && structure.is_some()
+                        && e.to_string() == "incompatible" =>
+                {
+                    false
+                }
+                Err(e) => return Err(e),
+            };
+            ensure!(new != old || migration || structure.is_some(), "unchanged");
+            let (mut mode, mut paths) = difference(s, &old, &new);
+            include_definitions(&mut paths, &definitions);
+            if migration || structure.is_some() {
                 mode = Mode::Coordinated;
             }
             let material =
@@ -411,11 +495,12 @@ impl Service {
                 let exp = now() + 300;
                 let tag = mac(&self.root, &format!("preview:{cap}:{exp}"), &material);
                 return Ok(json!({
+                    "structure":definitions,"contract":contract,"compatible":compatible,
                     "preview_token":format!("{exp}.{tag}"),
                     "mode":mode,"paths":paths,
-                    "before":if migration {json!({})} else {project(&s,&old,managed)},
-                    "after":project(&s,&new,managed),
-                    "secrets":if managed {secrets(&s,&new)} else {json!({})}
+                    "before":if migration {json!({})} else {project(&previous,&old,managed)},
+                    "after":project(s,&new,managed),
+                    "secrets":if managed {secrets(s,&new)} else {json!({})}
                 }));
             }
             let (exp, tag) = string(v, "preview_token")?
@@ -426,7 +511,16 @@ impl Service {
                     && mac(&self.root, &format!("preview:{cap}:{exp}"), &material) == tag,
                 "conflict"
             );
-            let rid = self.store(&mut tx, &row, uid, &new, mode, v).await?;
+            let sid = if structure.is_some() {
+                let app = row.get("application_id");
+                let (new_id, _) =
+                    admin::register_schema(&mut tx, app, contract.version.parse()?, s).await?;
+                admin::attach_sets(&mut tx, c, new_id).await?;
+                new_id
+            } else {
+                sid
+            };
+            let rid = self.store(&mut tx, &row, uid, (sid, &new), mode, v).await?;
             (
                 rid,
                 if mode == Mode::Coordinated {
@@ -445,7 +539,9 @@ impl Service {
             .execute(&mut *tx)
             .await?;
         sqlx::query("UPDATE clusters
-            SET next_version=next_version+$2,current_release_id=CASE WHEN $3='activated' THEN $4 ELSE
+            SET target_schema_id=CASE WHEN $3='activated' THEN
+                (SELECT schema_id FROM config_releases WHERE cluster_id=$1 AND id=$4) ELSE target_schema_id END,
+            next_version=next_version+$2,current_release_id=CASE WHEN $3='activated' THEN $4 ELSE
             current_release_id END,pending_release_id=CASE WHEN $3='prepared' THEN $4 ELSE NULL END
             WHERE id=$1")
             .bind(c)

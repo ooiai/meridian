@@ -51,14 +51,16 @@ impl Service {
         let cluster: i64 = row.get("id");
         let current: Option<i64> = row.get("current_release_id");
         let changing = if let Some(id) = current {
-            sqlx::query_scalar::<_, i64>(
-                "SELECT schema_id FROM config_releases WHERE cluster_id=$1 AND id=$2",
+            sqlx::query_scalar::<_, bool>(
+                "SELECT s.version<>$3 OR s.digest<>$4 FROM config_releases r
+                 JOIN config_schemas s ON s.id=r.schema_id WHERE r.cluster_id=$1 AND r.id=$2",
             )
             .bind(cluster)
             .bind(id)
+            .bind(target.version.parse::<i64>()?)
+            .bind(&target.digest)
             .fetch_one(&mut **tx)
             .await?
-                != row.get::<i64, _>("target_schema_id")
         } else {
             false
         };

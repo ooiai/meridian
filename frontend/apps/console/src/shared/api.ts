@@ -39,18 +39,37 @@ export type Rule = {
   private?: string[];
   lists?: string[];
 };
+export type Rules = Record<
+  string,
+  { required: boolean; fields: Record<string, Rule> }
+>;
+export type Contract = { version: string; digest: string };
+export type StructureChange = {
+  path: string;
+  before: Rule | boolean | null;
+  after: Rule | boolean | null;
+};
 export type Page = {
   current: string | null;
   pending: string | null;
   version?: string;
-  proposed?: { paths: string[]; values: Fields; secrets: Secrets };
+  proposed?: {
+    structure?: StructureChange[];
+    contract?: Contract;
+    paths: string[];
+    values: Fields;
+    secrets: Secrets;
+  };
   values: Fields;
-  rules?: Record<string, { required: boolean; fields: Record<string, Rule> }>;
+  rules?: Rules;
   secrets?: Secrets;
-  contract: { version: string; digest: string };
+  contract: Contract;
   items?: Record<string, unknown>[] | null;
 };
 export type Preview = {
+  compatible?: boolean;
+  contract?: Contract;
+  structure?: StructureChange[];
   mode: string;
   paths: string[];
   before: Fields;

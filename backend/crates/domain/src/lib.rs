@@ -1,4 +1,6 @@
+mod editor;
 use anyhow::{Result, ensure};
+pub use editor::{document, restructure, structure_changes};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -11,7 +13,7 @@ pub enum Mode {
     Coordinated,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Field {
     pub kind: String,
@@ -44,7 +46,7 @@ pub struct Field {
     pub min: Option<i64>,
     pub max: Option<i64>,
 }
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Definition {
     pub required: bool,

@@ -1,5 +1,4 @@
 import { Alert, AlertDescription } from "@/shared/ui/alert";
-import { Badge } from "@/shared/ui/badge";
 import { Button } from "@/shared/ui/button";
 import { Empty, EmptyTitle } from "@/shared/ui/empty";
 import { Field, FieldGroup, FieldLabel } from "@/shared/ui/field";
@@ -17,15 +16,7 @@ import {
   InputGroupInput,
 } from "@/shared/ui/input-group";
 import { Separator } from "@/shared/ui/separator";
-import { Label } from "@/shared/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/shared/ui/select";
+import { ScopePicker } from "./scope-picker";
 import {
   Sidebar,
   SidebarContent,
@@ -48,13 +39,14 @@ import { Spinner } from "@/shared/ui/spinner";
 import { useConfirmation } from "./confirmation";
 import { Panel } from "./panel";
 import { labels } from "./messages";
-import { tabs } from "./navigation";
+import { tabs, sections } from "./navigation";
 import { Administration } from "./administration";
 import { useState, useEffect, useRef, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Orbit,
   UsersRound,
+  FolderKanban,
   type LucideIcon,
   LogOut,
   ArrowRight,
@@ -138,7 +130,7 @@ export function Workspace(props: Props) {
       location.replace(url);
     }
   }, [forbidden]);
-  const [setup, show] = useState(false);
+  const [setup, show] = useState<"create" | "grant">();
   const { confirmAction, confirmation, dismiss } = useConfirmation(
     lang === "zh",
   );
@@ -166,7 +158,7 @@ export function Workspace(props: Props) {
     };
   }, [cache]);
   useEffect(() => {
-    show(false);
+    show(undefined);
     dismiss();
     dirty.current = false;
     cache.removeQueries({
@@ -353,44 +345,55 @@ export function Workspace(props: Props) {
             />
           </SidebarHeader>
           <SidebarContent>
-            <SidebarGroup className="px-3 group-data-[collapsible=icon]:px-2">
-              <SidebarGroupLabel>{t.workspace}</SidebarGroupLabel>
-              <SidebarGroupContent>
-                <SidebarMenu className="gap-1" aria-label={t.workspace}>
-                  {tabs.map(([id, cn, en, Icon]) => (
-                    <WorkspaceMenuItem
-                      key={id}
-                      icon={Icon}
-                      label={lang === "zh" ? cn : en}
-                      active={id === props.tab}
-                      disabled={
-                        !target ||
-                        !target.capabilities.includes(
-                          id === "audit" ? "audit" : "read",
-                        )
-                      }
-                      onClick={() => switchTo(target!.scope.cluster, id)}
-                    />
-                  ))}
-                </SidebarMenu>
-              </SidebarGroupContent>
-            </SidebarGroup>
-            {s.admin && (
-              <SidebarGroup className="px-3 group-data-[collapsible=icon]:px-2">
-                <SidebarGroupLabel>
-                  {lang === "zh" ? "管理" : "Administration"}
-                </SidebarGroupLabel>
-                <SidebarGroupContent>
-                  <SidebarMenu>
-                    <WorkspaceMenuItem
-                      icon={UsersRound}
-                      label={lang === "zh" ? "项目与授权" : "Projects & grants"}
-                      onClick={() => show(true)}
-                    />
-                  </SidebarMenu>
-                </SidebarGroupContent>
-              </SidebarGroup>
-            )}
+            {sections.map(([cn, en, ids]) => {
+              const heading = lang === "zh" ? cn : en;
+              return (
+                <SidebarGroup
+                  key={en}
+                  className="px-3 py-1 group-data-[collapsible=icon]:px-2"
+                >
+                  <SidebarGroupLabel className="pointer-events-none">
+                    {heading}
+                  </SidebarGroupLabel>
+                  <SidebarGroupContent>
+                    <SidebarMenu className="gap-1" aria-label={heading}>
+                      {tabs
+                        .filter(([id]) => ids.some((key) => key === id))
+                        .map(([id, zh, label, Icon]) => (
+                          <WorkspaceMenuItem
+                            key={id}
+                            icon={Icon}
+                            label={lang === "zh" ? zh : label}
+                            active={id === props.tab}
+                            disabled={
+                              !target ||
+                              !target.capabilities.includes(
+                                id === "audit" ? "audit" : "read",
+                              )
+                            }
+                            onClick={() => switchTo(target!.scope.cluster, id)}
+                          />
+                        ))}
+                      {s.admin && ids[0] === "audit" && (
+                        <>
+                          <WorkspaceMenuItem
+                            icon={FolderKanban}
+                            label={lang === "zh" ? "项目管理" : "Projects"}
+                            onClick={() => show("create")}
+                          />
+                          <WorkspaceMenuItem
+                            icon={UsersRound}
+                            label={lang === "zh" ? "成员授权" : "Member grants"}
+                            disabled={!target}
+                            onClick={() => show("grant")}
+                          />
+                        </>
+                      )}
+                    </SidebarMenu>
+                  </SidebarGroupContent>
+                </SidebarGroup>
+              );
+            })}
           </SidebarContent>
           <SidebarFooter className="px-3 pb-4 group-data-[collapsible=icon]:px-2">
             <SidebarMenu className="gap-1">
@@ -432,12 +435,13 @@ export function Workspace(props: Props) {
         {confirmation}
         {setup && s.admin && (
           <Administration
+            initial={setup}
             session={s}
             target={target}
             zh={lang === "zh"}
-            close={() => show(false)}
+            close={() => show(undefined)}
             done={async () => {
-              show(false);
+              show(undefined);
               await auth.refetch();
               notify();
             }}
@@ -460,47 +464,20 @@ export function Workspace(props: Props) {
               </BreadcrumbItem>
             </BreadcrumbList>
           </Breadcrumb>
-          <div className="scope-picker">
-            <Label htmlFor="scope" className="max-lg:sr-only">
-              {t.scope}
-            </Label>
-            <Select
-              value={target?.scope.cluster ?? ""}
-              disabled={!target}
-              onValueChange={(id) => switchTo(id, "current")}
-            >
-              <SelectTrigger id="scope" className="max-w-full min-w-0">
-                <SelectValue placeholder={t.unassigned} />
-              </SelectTrigger>
-              <SelectContent position="popper" align="start">
-                <SelectGroup>
-                  {s.items.map((r) => (
-                    <SelectItem
-                      key={r.scope.cluster}
-                      value={r.scope.cluster}
-                      data-cluster={r.scope.cluster}
-                    >
-                      {[
-                        r.project,
-                        r.environment,
-                        r.application,
-                        r.cluster,
-                      ].join(" / ")}
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-            {target?.production && (
-              <Badge variant="destructive">{t.production}</Badge>
-            )}
-          </div>
+          <ScopePicker
+            key={[s.deployment, s.login, s.csrf.slice(0, 8)].join("/")}
+            items={s.items}
+            target={target}
+            lang={lang}
+            onSelect={(id) => switchTo(id, "current")}
+          />
         </header>
         {target ? (
           <Panel
             key={key + props.tab}
             {...props}
             target={target}
+            admin={s.admin}
             csrf={s.csrf}
             lang={lang}
             scopeKey={key}

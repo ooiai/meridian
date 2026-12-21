@@ -35,6 +35,7 @@ import {
   SelectValue,
 } from "@/shared/ui/select";
 import { Textarea } from "@/shared/ui/textarea";
+import { labels } from "./messages";
 import { useState } from "react";
 import type { FieldValue, Fields, Page, Row, Rule } from "../../shared/api";
 
@@ -44,6 +45,10 @@ const policies: Record<string, { icon: LucideIcon; zh: string }> = {
   coordinated: { icon: Network, zh: "协调切换" },
 };
 
+export function policyName(mode: string) {
+  return policies[mode]?.zh ?? mode;
+}
+
 export function PolicyBadge({ mode, zh }: { mode?: string; zh: boolean }) {
   if (!mode) return null;
   const policy = policies[mode];
@@ -52,7 +57,7 @@ export function PolicyBadge({ mode, zh }: { mode?: string; zh: boolean }) {
   return (
     <Badge variant="secondary" data-mode={mode}>
       <Icon data-icon="inline-start" />
-      {zh ? policy.zh : mode}
+      {zh ? policyName(mode) : mode}
     </Badge>
   );
 }
@@ -150,31 +155,48 @@ export function ConfigurationFields({
 }) {
   const [search, filter] = useState("");
   const [selected, select] = useState("");
-  const groups = Array.from(
-    new Set([...Object.keys(page.values), ...Object.keys(page.secrets ?? {})]),
-  ).sort();
+  const groups = Object.keys({
+    ...page.values,
+    ...page.secrets,
+    ...page.rules,
+  }).sort();
   const needle = search.trim().toLowerCase();
-  const sets = groups
-    .filter((group) => !selected || group === selected)
+  const definitions = groups
     .map((group) => {
       const names = Array.from(
         new Set([
           ...Object.keys(page.values[group] ?? {}),
           ...Object.keys(page.secrets?.[group] ?? {}),
+          ...Object.entries(page.rules?.[group]?.fields ?? {})
+            .filter(([, f]) => f.editable || f.access === "managed")
+            .map(([key]) => key),
         ]),
       );
       return {
         group,
-        names: names.filter((k) =>
-          (group + "." + k).toLowerCase().includes(needle),
-        ),
+        names,
       };
     })
     .filter((entry) => entry.names.length);
+  const sets = definitions
+    .filter(({ group }) => !selected || group === selected)
+    .map(({ group, names }) => ({
+      group,
+      names: names.filter((key) =>
+        (group + "." + key).toLowerCase().includes(needle),
+      ),
+    }))
+    .filter((entry) => entry.names.length);
+  if (!definitions.length)
+    return (
+      <Empty>
+        <EmptyTitle>{labels[zh ? "zh" : "en"].noFields}</EmptyTitle>
+      </Empty>
+    );
   return (
     <>
-      {groups.length > 1 && (
-        <FieldGroup className="config-tools">
+      <FieldGroup className="config-tools">
+        {definitions.length > 1 && (
           <Select
             value={selected || "*"}
             onValueChange={(value) => {
@@ -193,7 +215,7 @@ export function ConfigurationFields({
                 <SelectItem value="*">
                   {zh ? "全部配置集" : "All groups"}
                 </SelectItem>
-                {groups.map((group) => (
+                {definitions.map(({ group }) => (
                   <SelectItem key={group} value={group}>
                     {group}
                   </SelectItem>
@@ -201,30 +223,32 @@ export function ConfigurationFields({
               </SelectGroup>
             </SelectContent>
           </Select>
-          <InputGroup>
-            <InputGroupInput
-              type="search"
-              aria-label={zh ? "搜索配置集或字段" : "Find group or field"}
-              placeholder={zh ? "搜索配置集或字段" : "Find group or field"}
-              value={search}
-              onChange={(e) => filter(e.target.value)}
-            />
-            <InputGroupAddon>
-              <Search />
-            </InputGroupAddon>
-          </InputGroup>
+        )}
+        <InputGroup>
+          <InputGroupInput
+            type="search"
+            aria-label={zh ? "搜索配置集或字段" : "Find group or field"}
+            placeholder={zh ? "搜索配置集或字段" : "Find group or field"}
+            value={search}
+            onChange={(e) => filter(e.target.value)}
+          />
+          <InputGroupAddon>
+            <Search />
+          </InputGroupAddon>
+        </InputGroup>
+        {definitions.length > 1 && (
           <Badge variant="outline">
-            {sets.length} / {groups.length} {zh ? "配置集" : "groups"}
+            {sets.length} / {definitions.length} {zh ? "配置集" : "groups"}
           </Badge>
-          <FieldDescription className="flex items-center gap-1.5">
-            <LockKeyhole aria-hidden size={14} />
-            {zh
-              ? "密钥只写，留空保留原值"
-              : "Secrets are write-only. Leave blank to keep."}
-          </FieldDescription>
-        </FieldGroup>
-      )}
-      {!sets.length && groups.length > 0 && (
+        )}
+        <FieldDescription className="flex items-center gap-1.5">
+          <LockKeyhole aria-hidden size={14} />
+          {zh
+            ? "密钥只写，留空保留原值"
+            : "Secrets are write-only. Leave blank to keep."}
+        </FieldDescription>
+      </FieldGroup>
+      {!sets.length && (
         <Empty>
           <EmptyTitle>
             {zh ? "没有匹配的配置" : "No matching fields"}
@@ -256,10 +280,23 @@ export function ConfigurationFields({
                     <>
                       <code className="wrap-anywhere">{name}</code>
                       <PolicyBadge mode={rule?.mode} zh={zh} />
+                      {value === undefined && !secret && (
+                        <Badge variant="outline">
+                          {rule?.optional
+                            ? zh
+                              ? "未赋值"
+                              : "Unset"
+                            : zh
+                              ? "必填"
+                              : "Required"}
+                        </Badge>
+                      )}
                     </>
                   );
                   const input =
-                    kind === "boolean" && !rule?.nullable ? (
+                    kind === "boolean" &&
+                    !rule?.nullable &&
+                    initial !== undefined ? (
                       <Checkbox
                         className="mr-3"
                         id={id}
@@ -271,11 +308,23 @@ export function ConfigurationFields({
                     ) : kind === "boolean" || !!rule?.choices?.length ? (
                       <Select
                         disabled={disabled}
-                        value={value == null ? "null" : "value:" + value}
+                        value={
+                          value === undefined
+                            ? ""
+                            : value === null
+                              ? "null"
+                              : "value:" + value
+                        }
                         onValueChange={(option) => {
                           if (option === "null") return set(null);
                           const next = option.slice("value:".length);
-                          set(kind === "boolean" ? next === "true" : next);
+                          set(
+                            kind === "boolean"
+                              ? next === "true"
+                              : kind === "integer"
+                                ? Number(next)
+                                : next,
+                          );
                         }}
                       >
                         <SelectTrigger id={id} aria-label={name}>
@@ -365,7 +414,9 @@ export function ConfigurationFields({
                       ) : (
                         <Field
                           orientation={
-                            kind === "boolean" && !rule?.nullable
+                            kind === "boolean" &&
+                            !rule?.nullable &&
+                            initial !== undefined
                               ? "horizontal"
                               : "responsive"
                           }

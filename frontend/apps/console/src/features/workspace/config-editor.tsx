@@ -1,0 +1,427 @@
+import { useState, type FormEvent } from "react";
+import { Download, ArrowRight } from "lucide-react";
+import { Alert, AlertDescription } from "@/shared/ui/alert";
+import { Button } from "@/shared/ui/button";
+import { Checkbox } from "@/shared/ui/checkbox";
+import {
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from "@/shared/ui/dialog";
+import {
+  Field,
+  FieldLabel,
+  FieldDescription,
+  FieldGroup,
+} from "@/shared/ui/field";
+import { Input } from "@/shared/ui/input";
+import { Tabs, TabsList, TabsTrigger } from "@/shared/ui/tabs";
+import { Textarea } from "@/shared/ui/textarea";
+import type { Page, Target, StructureChange, Contract } from "@/shared/api";
+import {
+  type Format,
+  type DocumentEdit,
+  encode,
+  decode,
+  importEdit,
+  download,
+} from "./document";
+import { FieldEditor, type FieldTool, fieldEdit } from "./field-editor";
+
+export type Tool = FieldTool | { kind: "import" | "export" | "source" };
+const errors: Record<string, [string, string]> = {
+  size: ["文件上限 1 MiB。", "Maximum file size is 1 MiB."],
+  protected: [
+    "文件包含只读或私密字段，请移除这些字段。",
+    "Remove private and read-only fields.",
+  ],
+  unknown: [
+    "存在未定义字段，请先添加字段或启用自动识别。",
+    "Unknown field. Define it first or enable detection.",
+  ],
+  type: [
+    "请检查字段值。自动识别仅支持字符串、整数和布尔值。",
+    "Check values. Detection supports strings, integers and booleans only.",
+  ],
+  name: [
+    "请检查名称。配置集以小写字母开头，只允许小写字母、数字和短横线。",
+    "Use lowercase group names starting with a letter, digits and hyphens.",
+  ],
+  duplicate: ["该字段已存在。", "Field already exists."],
+  invalid: [
+    "格式无效，请使用配置集和字段两层映射，检查重复键及值类型。",
+    "Use a mapping of groups to fields. Check duplicate keys and types.",
+  ],
+};
+export function ConfigEditor({
+  page: initial,
+  target,
+  tool,
+  admin,
+  zh,
+  busy,
+  reviewing,
+  submit,
+  close,
+  message,
+}: {
+  page: Page;
+  target: Target;
+  tool: Tool;
+  admin: boolean;
+  zh: boolean;
+  busy: boolean;
+  message: string;
+  reviewing: boolean;
+  submit: (edit: DocumentEdit, reason: string, original: Page) => void;
+  close: () => void;
+}) {
+  const [page] = useState(initial);
+  const exporting = tool.kind === "export";
+  const editing = tool.kind === "field";
+  const [format, setFormat] = useState<Format>("json");
+  const [text, setText] = useState(() =>
+    tool.kind === "import" ? "" : encode(page.values, "json"),
+  );
+  const [strategy, setStrategy] = useState<"merge" | "replace">(
+    tool.kind === "source" ? "replace" : "merge",
+  );
+  const [detect, setDetect] = useState(false);
+  const [error, setError] = useState("");
+  const [reading, setReading] = useState(false);
+  function fail(e: unknown) {
+    const key = e instanceof Error ? e.message : "invalid";
+    setError(
+      (Object.hasOwn(errors, key) ? errors[key] : errors.invalid)[zh ? 0 : 1],
+    );
+  }
+  function changeFormat(next: Format) {
+    try {
+      if (text.trim()) setText(encode(decode(text, format), next));
+      setFormat(next);
+      setError("");
+    } catch (e) {
+      fail(e);
+    }
+  }
+  async function load(file: File) {
+    setReading(true);
+    setError("");
+    try {
+      const ext = file.name.split(".").pop()?.toLowerCase() as Format;
+      if (!["json", "yaml", "yml"].includes(ext)) throw Error("invalid");
+      if (file.size > 1048576) throw Error("size");
+      setText(await file.text());
+      setFormat(ext);
+    } catch (e) {
+      setText("");
+      fail(e);
+    } finally {
+      setReading(false);
+    }
+  }
+  function prepare(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (exporting) {
+      download(
+        [
+          target.project,
+          target.environment,
+          target.application,
+          target.cluster,
+        ].join("-"),
+        text,
+        format,
+      );
+      close();
+      return;
+    }
+    try {
+      const data = new FormData(event.currentTarget);
+      const reason = String(data.get("reason")).trim();
+      const edit = editing
+        ? fieldEdit(page, tool, data)
+        : importEdit(
+            text,
+            format,
+            strategy,
+            page.rules!,
+            detect ? String(data.get("version")) : undefined,
+          );
+      setError("");
+      submit(edit, reason, page);
+    } catch (e) {
+      fail(e);
+    }
+  }
+  const title = editing
+    ? tool.name
+      ? `${tool.group}.${tool.name}`
+      : tool.group === "+"
+        ? zh
+          ? "新增配置集"
+          : "Add group"
+        : zh
+          ? "新增字段"
+          : "Add field"
+    : exporting
+      ? zh
+        ? "导出配置"
+        : "Export configuration"
+      : tool.kind === "import"
+        ? zh
+          ? "导入配置"
+          : "Import configuration"
+        : zh
+          ? "编辑配置文本"
+          : "Edit document";
+  return (
+    <>
+      {!reviewing && (
+        <DialogHeader>
+          <DialogTitle className="wrap-anywhere">{title}</DialogTitle>
+          <DialogDescription className="wrap-anywhere">
+            {[
+              target.project,
+              target.environment,
+              target.application,
+              target.cluster,
+            ].join(" / ")}
+          </DialogDescription>
+        </DialogHeader>
+      )}
+      <form className="flex flex-col gap-5" onSubmit={prepare}>
+        <FieldGroup className="gap-4">
+          {editing ? (
+            <FieldEditor page={page} tool={tool} zh={zh} />
+          ) : (
+            <>
+              <FieldDescription>
+                {zh
+                  ? "仅处理当前可见的普通配置值。密钥和私密列不会导出，请勿在文件中填写凭据。"
+                  : "Only visible non-secret values are included. Keep credentials out of files."}
+              </FieldDescription>
+              {tool.kind === "import" && (
+                <Field
+                  className="gap-2"
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (!reading && e.dataTransfer.files[0])
+                      void load(e.dataTransfer.files[0]);
+                  }}
+                >
+                  <FieldLabel htmlFor="document-file">
+                    {zh ? "选择或拖入配置文件" : "Choose or drop a file"}
+                  </FieldLabel>
+                  <Input
+                    type="file"
+                    id="document-file"
+                    accept=".json,.yaml,.yml"
+                    disabled={reading}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void load(f);
+                    }}
+                  />
+                </Field>
+              )}
+              <Tabs
+                value={format}
+                onValueChange={(v) => changeFormat(v as Format)}
+              >
+                <TabsList className="w-full">
+                  {["json", "yaml", "yml"].map((v) => (
+                    <TabsTrigger key={v} value={v} disabled={reading}>
+                      {v.toUpperCase()}
+                    </TabsTrigger>
+                  ))}
+                </TabsList>
+              </Tabs>
+              <Textarea
+                className="field-sizing-fixed h-48 font-mono text-sm"
+                aria-label={zh ? "配置文本" : "Document"}
+                readOnly={exporting || reading}
+                spellCheck={false}
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                placeholder={
+                  format === "json"
+                    ? '{"runtime":{"timeout":30}}'
+                    : "runtime:\n  timeout: 30"
+                }
+              />
+              {!exporting && (
+                <>
+                  <Tabs
+                    value={strategy}
+                    onValueChange={(v) => setStrategy(v as "merge" | "replace")}
+                  >
+                    <TabsList className="w-full">
+                      <TabsTrigger value="merge">
+                        {zh ? "合并配置" : "Merge"}
+                      </TabsTrigger>
+                      <TabsTrigger value="replace">
+                        {zh ? "完整替换" : "Replace"}
+                      </TabsTrigger>
+                    </TabsList>
+                  </Tabs>
+                  <FieldDescription>
+                    {strategy === "merge"
+                      ? zh
+                        ? "仅更新已提供的字段，保留其他值。"
+                        : "Keep unspecified values."
+                      : zh
+                        ? "移除未提供的可选值，缺少必填值将阻止发布。受保护字段保留。"
+                        : "Omitted optional values are removed. Required values must be supplied. Private fields are preserved."}
+                  </FieldDescription>
+                  {admin && (
+                    <FieldLabel>
+                      <Checkbox
+                        checked={detect}
+                        onCheckedChange={(v) => setDetect(v === true)}
+                      />
+                      {zh
+                        ? "识别新增字段（必填、重启生效），生成新结构"
+                        : "Detect new required fields (restart) in a new contract"}
+                    </FieldLabel>
+                  )}
+                </>
+              )}
+            </>
+          )}
+          {(editing || detect) && (
+            <Field>
+              <FieldLabel htmlFor="next-version">
+                {zh ? "新契约版本" : "New contract version"}
+              </FieldLabel>
+              <Input
+                id="next-version"
+                name="version"
+                required
+                inputMode="numeric"
+                pattern="[1-9][0-9]*"
+                defaultValue={String(BigInt(page.contract.version) + 1n)}
+              />
+              <FieldDescription>
+                {zh
+                  ? "仅结构变更使用新版本，需兼容的应用构建和协调激活。"
+                  : "Structural changes require compatible builds and coordinated activation."}
+              </FieldDescription>
+            </Field>
+          )}
+          {!exporting && (
+            <Field>
+              <FieldLabel htmlFor="document-reason">
+                {zh ? "变更原因" : "Change reason"}
+              </FieldLabel>
+              <Input
+                id="document-reason"
+                name="reason"
+                maxLength={240}
+                required
+                pattern=".*\S.*"
+              />
+            </Field>
+          )}
+        </FieldGroup>
+        {(error || message) && (
+          <Alert variant="destructive">
+            <AlertDescription>{error || message}</AlertDescription>
+          </Alert>
+        )}
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy}
+            onClick={close}
+          >
+            {zh ? "取消" : "Cancel"}
+          </Button>
+          <Button
+            type="submit"
+            disabled={busy || reading || (!editing && !text.trim())}
+          >
+            {exporting ? (
+              <>
+                <Download data-icon="inline-start" />
+                {zh ? "下载文件" : "Download"}
+              </>
+            ) : (
+              <>
+                {zh ? "预览变更" : "Preview changes"}
+                <ArrowRight data-icon="inline-end" />
+              </>
+            )}
+          </Button>
+        </DialogFooter>
+      </form>
+    </>
+  );
+}
+
+export function StructureSummary({
+  changes,
+  contract,
+  zh,
+}: {
+  changes?: StructureChange[];
+  contract?: Contract;
+  zh: boolean;
+}) {
+  if (!changes?.length || !contract) return null;
+  function describe(rule: StructureChange["before"]) {
+    if (rule === null) return "—";
+    if (typeof rule === "boolean")
+      return rule
+        ? zh
+          ? "必选配置集"
+          : "Required group"
+        : zh
+          ? "可选配置集"
+          : "Optional group";
+    return [
+      rule.kind,
+      rule.mode,
+      rule.optional ? (zh ? "可选" : "optional") : zh ? "必填" : "required",
+      rule.nullable ? (zh ? "允许空值" : "nullable") : "",
+      rule.min != null ? "min " + rule.min : "",
+      rule.max != null ? "max " + rule.max : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
+  return (
+    <Alert>
+      <AlertDescription className="grid min-w-0 gap-2 wrap-anywhere">
+        <strong>
+          {zh ? "配置结构" : "Structure"} v{contract.version}
+        </strong>
+        <code className="text-xs">{contract.digest}</code>
+        {changes.map((c) => (
+          <div key={c.path}>
+            <strong>
+              {c.before === null
+                ? zh
+                  ? "新增"
+                  : "Add"
+                : c.after === null
+                  ? zh
+                    ? "删除"
+                    : "Delete"
+                  : zh
+                    ? "修改"
+                    : "Edit"}{" "}
+              · {c.path}
+            </strong>
+            <p>
+              {describe(c.before)} → {describe(c.after)}
+            </p>
+          </div>
+        ))}
+      </AlertDescription>
+    </Alert>
+  );
+}

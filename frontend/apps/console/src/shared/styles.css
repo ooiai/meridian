@@ -1,10 +1,14 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
+@import "@fontsource-variable/inter";
 
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
+  --font-sans:
+    "Inter Variable", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC",
+    system-ui, sans-serif;
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -57,7 +61,7 @@
   --coordinated: #5354a1;
   --coordinated-background: #eeefff;
   --surface-shadow: 0 2px 4px #10233406, 0 1px 2px #10233404;
-  font-family: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-family: var(--font-sans);
   color: var(--foreground);
   background: var(--background);
 }
@@ -128,7 +132,7 @@
   filter: drop-shadow(0 0 5px #3cfad044);
 }
 .art p {
-  font: 0.7rem/1.6 var(--font-mono);
+  font-size: 0.75rem;
   letter-spacing: 0.16em;
 }
 .login form {
@@ -188,6 +192,30 @@
 .scope-picker [data-slot="label"] {
   white-space: nowrap;
   color: var(--muted-foreground);
+}
+.scope-summary {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 0.5rem;
+}
+.scope-summary [data-slot="badge"] {
+  max-width: 45%;
+}
+.scope-summary [data-slot="badge"] span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.scope-option [data-slot="badge"] {
+  max-width: 40%;
+  height: auto;
+  line-height: 1.125rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.scope-test {
+  color: var(--coordinated);
+  background: var(--coordinated-background);
 }
 [data-slot="select-value"] {
   overflow: hidden;
@@ -250,7 +278,10 @@
   overflow-wrap: anywhere;
 }
 .facts b {
-  font: 600 1.25rem/1.15 var(--font-mono);
+  font-size: 1.25rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
   letter-spacing: -0.04em;
 }
 [data-slot="card"] {
@@ -378,7 +409,51 @@ html:has(.config-tools ~ .publish-bar) {
   max-width: 360px;
   white-space: normal;
   overflow-wrap: anywhere;
-  font: 0.8125rem/1.6 var(--font-mono);
+  font-size: 0.875rem;
+  line-height: 1.5;
+  padding-block: 1rem;
+}
+.records [data-state="pending_restart"],
+.records [data-state="prepared"] {
+  background: var(--restart-background);
+  color: var(--restart);
+  border-color: transparent;
+}
+@container records (max-width: 48rem) {
+  .records thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    overflow: hidden;
+  }
+  .records tbody tr {
+    display: grid;
+    gap: 0.6rem;
+    padding: 1rem;
+    border-top: 1px solid var(--border);
+    border-bottom: none;
+  }
+  .records [data-slot="table-cell"] {
+    display: flex;
+    align-items: start;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0;
+    max-width: none;
+    text-align: right;
+  }
+  .records td::before {
+    content: attr(data-label);
+    color: var(--muted-foreground);
+    flex-shrink: 0;
+  }
+  .records [data-slot="table-cell"]:empty {
+    display: none;
+  }
+  .records td > div {
+    justify-items: end;
+    min-width: 0;
+  }
 }
 [data-slot="dialog-content"] {
   padding: 1.5rem;
@@ -464,6 +539,28 @@ html:has(.config-tools ~ .publish-bar) {
     margin-block: 2rem;
   }
 }
+@media (max-width: 1100px) {
+  .scope-picker #scope {
+    height: auto;
+    padding-block: 0.4rem;
+  }
+  .scope-summary {
+    display: grid;
+    flex: 1;
+    grid-template-columns: minmax(0, 1fr) fit-content(46%);
+    row-gap: 0;
+    text-align: left;
+  }
+  .scope-summary [data-slot="badge"] {
+    grid-area: 1 / 2 / 3;
+    max-width: 100%;
+    min-width: 0;
+  }
+  .scope-summary > :last-child {
+    font-size: 0.75rem;
+    line-height: 1rem;
+  }
+}
 @media (max-width: 900px) {
   .workspace-bar {
     flex-wrap: wrap;
@@ -473,7 +570,7 @@ html:has(.config-tools ~ .publish-bar) {
     width: 100%;
     max-width: none;
   }
-  .scope-picker [data-slot="select-trigger"] {
+  .scope-picker #scope {
     flex: 1;
   }
   .workspace-panel {
@@ -491,6 +588,9 @@ html:has(.config-tools ~ .publish-bar) {
   .config-tools {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
+  }
+  .config-tools [data-slot="input-group"]:first-child {
+    grid-column: 1 / -1;
   }
   .config-tools [data-slot="select-trigger"] {
     max-width: 38vw;

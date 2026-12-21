@@ -25,7 +25,7 @@ export function useConfirmation(zh: boolean) {
           <AlertDialogTitle>
             {zh ? "确认操作" : "Confirm action"}
           </AlertDialogTitle>
-          <AlertDialogDescription className="wrap-anywhere">
+          <AlertDialogDescription className="whitespace-pre-line wrap-anywhere">
             {request.message}
           </AlertDialogDescription>
         </AlertDialogHeader>

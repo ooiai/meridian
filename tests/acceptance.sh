@@ -42,6 +42,7 @@ pids=$!
 sleep 1
 curl -fsS http://127.0.0.1:36621/ready
 /usr/bin/python3 tests/integration.py
+/usr/bin/python3 tests/editor.py
 /usr/bin/python3 tests/compatibility.py
 /usr/bin/python3 tests/governance.py
 docker exec -i "${MERIDIAN_TEST_POSTGRES:?test container required}" psql -X -U postgres -d meridian -v ON_ERROR_STOP=1 < tests/invariants.sql
