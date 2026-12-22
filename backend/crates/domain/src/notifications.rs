@@ -23,6 +23,7 @@ pub fn event_title(event: &str) -> Option<&'static str> {
         "soon" => "凭据将在 7 天内到期",
         "urgent" => "凭据将在 24 小时内到期",
         "expired" => "凭据已过期",
+        "renewal_failed" => "凭据自动续期受阻",
         "missing" => "暂无心跳",
         "offline" => "实例离线",
         "identity_conflict" => "实例标识冲突",
@@ -38,6 +39,17 @@ pub fn event_title(event: &str) -> Option<&'static str> {
 }
 
 impl Rule {
+    // Expiry selections are thresholds. Escalation is still an active incident.
+    pub fn matches(&self, event: &str) -> bool {
+        self.events.iter().any(|selected| {
+            selected == event
+                || matches!(
+                    (selected.as_str(), event),
+                    ("soon", "urgent" | "expired") | ("urgent", "expired") | ("offline", "missing")
+                )
+        })
+    }
+
     pub fn validate(&self, channels: &[&str]) -> Result<()> {
         let unique = |items: &[String]| {
             !items.is_empty() && items.iter().collect::<BTreeSet<_>>().len() == items.len()
@@ -75,6 +87,10 @@ impl DeliveryState {
         if incident.is_empty() {
             return Some("recovery");
         }
+        // Acknowledging an escalation must not send the original alert again.
+        if self.active.strip_prefix("escalated:") == Some(incident) {
+            self.active = incident.to_owned();
+        }
         if self.active != incident {
             return Some("alert");
         }
@@ -105,6 +121,12 @@ fn delivery_retries_suppresses_duplicates_and_recovers_once() {
     };
     assert!(rule.validate(&["c"]).is_ok());
     assert!(rule.validate(&["other"]).is_err());
+    assert!(!rule.matches("urgent"));
+    rule.events = vec!["soon".into()];
+    assert!(rule.matches("soon") && rule.matches("urgent") && rule.matches("expired"));
+    assert!(!rule.matches("offline"));
+    rule.events = vec!["urgent".into()];
+    assert!(rule.matches("expired") && !rule.matches("soon"));
     let mut s = DeliveryState::default();
     assert_eq!(s.due(&rule, "a", 10), Some("alert"));
     s.record("a".into(), 10, false);
@@ -116,6 +138,9 @@ fn delivery_retries_suppresses_duplicates_and_recovers_once() {
     assert_eq!(s.due(&rule, "b", 370), Some("alert"));
     rule.minutes = 0;
     assert_eq!(s.due(&rule, "a", 10000), None);
+    assert_eq!(s.due(&rule, "escalated:a", 10000), Some("alert"));
+    s.record("escalated:a".into(), 10000, true);
+    assert_eq!(s.due(&rule, "a", 10001), None);
     assert_eq!(s.due(&rule, "", 10001), Some("recovery"));
     s.record(String::new(), 10001, true);
     assert_eq!(s.due(&rule, "", 10002), None);

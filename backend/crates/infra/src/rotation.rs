@@ -25,6 +25,12 @@ impl Service {
              AND r.old_key=$3 AND r.new_key=$4 AND NOT r.staged")
             .bind(c).bind(instance).bind(old).bind(new).execute(&mut *tx).await?;
         ensure!(deleted.rows_affected() == 1, "conflict");
+        if row.get::<Option<i64>, _>("renewal_actor").is_some() {
+            sqlx::query("UPDATE client_credentials SET renewal_paused=true WHERE public_id=$1")
+                .bind(old)
+                .execute(&mut *tx)
+                .await?;
+        }
         audit(
             &mut tx,
             Some(row.get("project_id")),
@@ -39,6 +45,14 @@ impl Service {
     }
 
     pub async fn request_rotation(&self, uid: i64, v: &V) -> Result<V> {
+        self.schedule_rotation(uid, v, None).await
+    }
+    pub(super) async fn schedule_rotation(
+        &self,
+        uid: i64,
+        v: &V,
+        revision: Option<i64>,
+    ) -> Result<V> {
         let c = id(&v["scope"], "cluster")?;
         let old = string(v, "public_id")?;
         let instance = string(v, "instance")?;
@@ -56,6 +70,15 @@ impl Service {
         let row = authorize(&mut tx, uid, c, "issue").await?;
         authorize(&mut tx, uid, c, "read").await?;
         ensure!(v["scope"] == json!(scope(&row)), "forbidden");
+        if let Some(rev) = revision {
+            ensure!(
+                row.get::<Option<i64>, _>("renewal_actor") == Some(uid)
+                    && row.get::<i64, _>("renewal_revision") == rev,
+                "conflict"
+            );
+            sqlx::query("SELECT 1 FROM client_credentials WHERE public_id=$1 AND NOT renewal_paused AND expires_at<=now()+$2::int*interval '1 hour'")
+                .bind(old).bind(row.get::<i32,_>("renewal_lead")).fetch_optional(&mut *tx).await?.context("conflict")?;
+        }
         let run = live
             .as_array()
             .context("conflict")?
@@ -91,7 +114,11 @@ impl Service {
             Some(row.get("project_id")),
             Some(c),
             uid,
-            "request-rotation",
+            if revision.is_some() {
+                "auto-renew"
+            } else {
+                "request-rotation"
+            },
             json!({"instance":instance,"key":old,"next":new}),
         )
         .await?;

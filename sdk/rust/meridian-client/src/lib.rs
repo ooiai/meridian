@@ -121,6 +121,7 @@ impl MeridianClient {
             200 => (),
             401 | 403 => bail!("unauthorized"),
             422 => bail!("incompatible"),
+            423 => bail!("project_frozen"),
             409 => bail!("unpublished"),
             _ => bail!("unavailable"),
         }
@@ -184,7 +185,9 @@ impl MeridianClient {
         let heartbeat = async move {
             loop {
                 let state = rx.borrow_and_update().clone();
-                if state.heartbeat().await.is_err() {
+                if let Err(err) = state.heartbeat().await
+                    && err.to_string() != "project_frozen"
+                {
                     eprintln!("Meridian heartbeat unavailable")
                 }
                 match timeout(Duration::from_secs(10), rx.changed()).await {
@@ -239,6 +242,13 @@ impl MeridianClient {
                         backoff = 1;
                     }
                     Err(e) => {
+                        // A frozen project denies all reads. Keep the loaded snapshot and
+                        // fetch again after thaw, even when the version has not changed.
+                        if e.to_string() == "project_frozen" {
+                            retry = true;
+                            sleep(Duration::from_millis(5000 + rand::random::<u64>() % 1000)).await;
+                            continue;
+                        }
                         let status = match e.to_string().as_str() {
                             "unauthorized" => "unauthorized",
                             "incompatible" => "incompatible",

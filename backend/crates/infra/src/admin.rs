@@ -17,6 +17,7 @@ async fn grant(
     caps: &[String],
     hours: Option<i64>,
 ) -> Result<()> {
+    validate_grant(caps)?;
     ensure!(hours.is_none_or(|h| (1..=720).contains(&h)), "invalid");
     let mid: i64 = sqlx::query_scalar(
         "INSERT INTO project_members(project_id,operator_id) VALUES($1,$2) ON
@@ -111,7 +112,14 @@ impl Service {
     pub async fn provision(&self, actor: i64, v: &V) -> Result<V> {
         let op = string(v, "op")?;
         let mut tx = self.db.begin().await?;
-        require_admin(&mut tx, actor).await?;
+        let delegated = matches!(op, "grant" | "create")
+            && v.get("project_id").is_some()
+            && v["new_project"] != true;
+        if delegated {
+            resources::manager(&mut tx, actor, id(v, "project_id")?).await?;
+        } else {
+            require_admin(&mut tx, actor).await?;
+        }
         let revoking = op == "grant" && v["capabilities"].as_array().is_some_and(Vec::is_empty);
         let uid: i64 = sqlx::query_scalar(
             "SELECT id FROM operators WHERE login=$1 AND (enabled OR $2) FOR SHARE",
@@ -149,6 +157,11 @@ impl Service {
                 .await?;
             ensure!(id(v, "expected_epoch")? == epoch, "conflict");
         }
+        let archived: bool = sqlx::query_scalar("SELECT archived FROM projects WHERE id=$1")
+            .bind(p)
+            .fetch_one(&mut *tx)
+            .await?;
+        ensure!(!archived || revoking, "resource_in_use");
         let mut out = json!({});
         let mut cid = None;
         match op {
@@ -245,7 +258,7 @@ impl Service {
                     grant(&mut tx, p, c, uid, &caps, None).await?;
                 }
                 cid = Some(c);
-                out = json!({"scope":scope(&sqlx::query(ACTIVE)
+                out = json!({"scope":scope(&sqlx::query(&format!("{CLUSTER} AND p.enabled AND c.enabled AND e.enabled AND a.enabled"))
             .bind(c)
             .fetch_one(&mut *tx).await?),"contract":{"version":version.to_string(),"digest":hash}});
             }

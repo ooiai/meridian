@@ -15,7 +15,7 @@ test("login, select cluster, edit, preview, publish, verify two replicas, logout
   await page
     .getByLabel("密码")
     .fill(readFileSync(process.env.MERIDIAN_E2E_PASSWORD_FILE!, "utf8").trim());
-  await page.getByRole("button", { name: "登录" }).click();
+  await page.getByRole("button", { name: "登录", exact: true }).click();
   const scope = page.getByRole("combobox", { name: /项目与集群/ });
   await scope.click();
   await page

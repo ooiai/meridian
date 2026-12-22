@@ -33,6 +33,9 @@ else
     fi
 fi
 compose() {
+    if [ -n "${MERIDIAN_OPERATIONS_FILE:-}" ]; then
+        set -- -f deploy/compose.operations.yml "$@"
+    fi
     if [ -n "${MERIDIAN_DATA_NETWORK:-}" ]; then
         set -- -f deploy/compose.network.yml "$@"
     fi

@@ -23,7 +23,7 @@ test("login errors distinguish credentials, origin, rate limits and service fail
     );
     await page.getByLabel("账号").fill("fixture");
     await page.getByLabel("密码").fill("fixture");
-    await page.getByRole("button", { name: "登录" }).click();
+    await page.getByRole("button", { name: "登录", exact: true }).click();
     await expect(page.getByRole("alert")).toContainText(text);
   }
 });
@@ -58,5 +58,5 @@ test("loopback preview port redirects before credentials are entered", async ({
   await expect(page).toHaveURL(
     "http://meridian.localhost:8608/?cluster=%2217%22&tab=current",
   );
-  await expect(page.getByRole("button", { name: "登录" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "登录", exact: true })).toBeEnabled();
 });

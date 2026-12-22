@@ -3,11 +3,16 @@ mod admin;
 mod batch;
 pub mod crypto;
 mod delivery;
+mod incidents;
 mod inventory;
 mod machine;
 mod notifications;
+mod operations;
+mod plans;
 mod releases;
+mod resources;
 mod rotation;
+mod sync;
 use anyhow::{Context, Result, ensure};
 use crypto::*;
 use meridian_domain::*;
@@ -23,12 +28,15 @@ use tokio::sync::broadcast;
 type Tx<'a> = Transaction<'a, Postgres>;
 #[derive(Clone)]
 pub struct Service {
+    ops: Arc<operations::Operations>,
     db: PgPool,
     root: [u8; 32],
     pub deployment: String,
     cache: redis::Client,
     commands: Arc<tokio::sync::OnceCell<redis::aio::ConnectionManager>>,
     wake: broadcast::Sender<i64>,
+    scheduler: Arc<std::sync::atomic::AtomicU64>,
+    notifier: Arc<std::sync::atomic::AtomicU64>,
     pub waits: Arc<tokio::sync::Semaphore>,
 }
 pub fn now() -> u64 {
@@ -51,12 +59,12 @@ fn scope(row: &PgRow) -> Scope {
         application: row.get::<i64, _>("application_id").to_string(),
     }
 }
-const ACTIVE: &str = "SELECT c.*,e.production,p.auth_epoch
+const CLUSTER: &str = "SELECT c.*,e.production,p.auth_epoch,(p.enabled AND e.enabled AND a.enabled AND c.enabled) AS project_enabled
             FROM clusters c
             JOIN projects p ON p.id=c.project_id
             JOIN environments e ON e.id=c.environment_id
             JOIN applications a ON a.id=c.application_id
-            WHERE p.enabled AND e.enabled AND a.enabled AND c.enabled AND c.id=$1";
+            WHERE c.id=$1";
 async fn audit(
     tx: &mut Tx<'_>,
     p: Option<i64>,
@@ -137,6 +145,7 @@ impl Service {
     ) -> Result<Self> {
         ensure!(code(&deployment), "deployment");
         Ok(Self {
+            ops: Default::default(),
             db: sqlx::postgres::PgPoolOptions::new()
                 .min_connections(min_connections)
                 .max_connections(max_connections)
@@ -148,6 +157,8 @@ impl Service {
             cache: redis::Client::open(cache).context("invalid Redis URL")?,
             commands: Default::default(),
             wake: broadcast::channel(4096).0,
+            scheduler: Default::default(),
+            notifier: Default::default(),
             waits: Arc::new(tokio::sync::Semaphore::new(2048)),
         })
     }
@@ -239,6 +250,9 @@ impl Service {
             tokio::task::spawn_blocking(move || verify(&raw, &hash)).await?,
             "unauthorized"
         );
+        self.start_session(&r).await
+    }
+    async fn start_session(&self, r: &PgRow) -> Result<(String, String)> {
         let s = token();
         sqlx::query(
             "INSERT INTO operator_sessions(digest,operator_id,epoch,expires_at)
@@ -285,7 +299,7 @@ impl Service {
                 .fetch_one(&mut *tx)
                 .await?;
         let rows = sqlx::query("SELECT c.*,p.code::text project,e.code::text environment,a.code::text
-            application,c.code::text cluster,e.production,p.auth_epoch,array_agg(g.capability
+            application,c.code::text cluster,e.production,c.require_review,p.auth_epoch,array_agg(g.capability
             ORDER BY g.capability) caps
             FROM clusters c
             JOIN projects p ON p.id=c.project_id
@@ -301,21 +315,30 @@ impl Service {
             .fetch_all(&mut *tx).await?;
         let mut items = vec![];
         for r in rows {
-            items.push(json!({"scope":scope(&r),"project":r.get::<String,_>("project"),"environment":r.get::<String,_>("environment"),"application":r.get::<String,_>("application"),"cluster":r.get::<String,_>("cluster"),"production":r.get::<bool,_>("production"),"epoch":r.get::<i64,_>("auth_epoch").to_string(),"capabilities":r.get::<Vec<String>,_>("caps")}))
+            items.push(json!({"scope":scope(&r),"review":r.get::<bool,_>("require_review"),"project":r.get::<String,_>("project"),"environment":r.get::<String,_>("environment"),"application":r.get::<String,_>("application"),"cluster":r.get::<String,_>("cluster"),"production":r.get::<bool,_>("production"),"epoch":r.get::<i64,_>("auth_epoch").to_string(),"capabilities":r.get::<Vec<String>,_>("caps")}))
         }
         let admin: bool = sqlx::query_scalar("SELECT admin FROM operators WHERE id=$1 AND enabled")
             .bind(uid)
             .fetch_one(&mut *tx)
             .await?;
-        Ok(json!({"admin":admin,"login":name,"items":items,"deployment":self.deployment}))
+        let owner: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT FROM projects WHERE enabled AND owner_id=$1)")
+                .bind(uid)
+                .fetch_one(&mut *tx)
+                .await?;
+        Ok(
+            json!({"admin":admin,"owner":owner,"login":name,"items":items,"deployment":self.deployment}),
+        )
     }
 }
 async fn authorize(tx: &mut Tx<'_>, uid: i64, cid: i64, cap: &str) -> Result<PgRow> {
-    let r = sqlx::query(&format!("{ACTIVE} FOR SHARE OF p,e,a FOR UPDATE OF c"))
-        .bind(cid)
-        .fetch_optional(&mut **tx)
-        .await?
-        .context("forbidden")?;
+    let r = sqlx::query(&format!(
+        "{CLUSTER} AND p.enabled AND e.enabled AND a.enabled AND c.enabled FOR SHARE OF p,e,a FOR UPDATE OF c"
+    ))
+    .bind(cid)
+    .fetch_optional(&mut **tx)
+    .await?
+    .context("forbidden")?;
     sqlx::query("SELECT 1
             FROM project_grants g
             JOIN project_members m ON m.id=g.member_id

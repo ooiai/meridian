@@ -17,6 +17,11 @@ async fn main() -> Result<()> {
     if let Err(e) = run().await {
         if let Some(code) = meridian_infra::db_code(&e) {
             eprintln!("database failure {code}")
+        } else if matches!(
+            e.to_string().as_str(),
+            "inventory_missing" | "inventory_expired"
+        ) {
+            eprintln!("incompatible: {e}");
         } else if [
             "invalid configuration",
             "invalid master key file",
@@ -88,8 +93,15 @@ async fn run() -> Result<()> {
         return Ok(());
     }
     if op == "serve" {
+        let s = if let Some(file) = env::var_os("MERIDIAN_OPERATIONS_FILE") {
+            s.configure(&std::fs::read(file)?)
+                .context("invalid configuration")?
+        } else {
+            s
+        };
         tracing::info!("Starting Meridian {}", cfg.server.deployment);
         tokio::spawn(s.clone().run_notifications());
+        tokio::spawn(s.clone().run_plans());
         return meridian_http::serve(
             s,
             cfg.server.origin,

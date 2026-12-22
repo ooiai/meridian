@@ -1,3 +1,7 @@
+import { DeliveryFooter, PlanStatus, type Strategy } from "./delivery";
+import { EnvironmentSync } from "./environment-sync";
+import { RenewalPolicy } from "./alert-center";
+import { Textarea } from "@/shared/ui/textarea";
 import {
   Tooltip,
   TooltipContent,
@@ -19,12 +23,11 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/shared/ui/dialog";
 
-import { Field, FieldLabel } from "@/shared/ui/field";
+import { Field, FieldLabel, FieldDescription } from "@/shared/ui/field";
 import { ButtonGroup } from "@/shared/ui/button-group";
 import {
   InputGroup,
@@ -76,11 +79,12 @@ import {
   type Fields,
   type Target,
 } from "../../shared/api";
-import { labels } from "./messages";
+import { labels, failureText, problemText } from "./messages";
 import { Tabs, TabsList, TabsTrigger } from "@/shared/ui/tabs";
 import { tabs, descriptions } from "./navigation";
 import type { PanelTab } from "../../shared/api";
 type Edit = {
+  delivery?: { strategy: Strategy };
   changes?: Fields;
   managed?: boolean;
   reason: string;
@@ -119,6 +123,7 @@ function ChangeDiff({
 
 export function Panel({
   target,
+  sources,
   admin,
   deployment,
   csrf,
@@ -131,6 +136,7 @@ export function Panel({
   tab: PanelTab | "source";
   navigate: (view: PanelTab | "source") => void;
   target: Target;
+  sources: Target[];
   admin: boolean;
   deployment: string;
   csrf: string;
@@ -168,7 +174,8 @@ export function Panel({
   const [issued, setIssued] = useState<{ key: string; previous?: string }>();
   const [busy, setBusy] = useState(false);
   const [candidate, preview] = useState<{ data: Edit; result: Preview }>();
-  const [drain, setDrain] = useState(false);
+  const [opinion, comment] = useState({ id: "", text: "" });
+  const [drainedId, setDrainedId] = useState<string>();
   const [base, baseline] = useState<string | null | undefined>(undefined);
   const access = target.capabilities.includes(
     tab === "audit" ? "audit" : "read",
@@ -182,7 +189,7 @@ export function Panel({
       tab,
       before.at(-1),
       filters,
-      tab === "clients" && attention,
+      (tab === "clients" || tab === "instances") && attention,
     ],
     enabled: access,
     refetchOnWindowFocus: !tool && !sourceDirty && base === undefined,
@@ -194,14 +201,29 @@ export function Panel({
           before: before.at(-1),
           managed,
           filters: tab === "audit" ? filters : undefined,
-          attention: tab === "clients" ? attention : undefined,
+          attention:
+            tab === "clients" || tab === "instances" ? attention : undefined,
+          paged: tab === "instances" || undefined,
         },
         csrf,
         signal,
       ),
-    refetchInterval: tab === "instances" || tab === "clients" ? 5000 : false,
+    refetchInterval: (q) =>
+      tab === "instances" ||
+      tab === "clients" ||
+      (q.state.data?.pending && tab === "current")
+        ? 5000
+        : false,
   });
   const page = data.data;
+  const drain = !!page?.pending && drainedId === page.pending;
+  const affected = useQuery({
+    queryKey: ["config", scopeKey, "instances", "review", page?.pending],
+    enabled: tab === "current" && access && !!page?.proposed,
+    refetchInterval: 5000,
+    queryFn: ({ signal }) =>
+      api<Page>("config/instances", { cluster_id: cid }, csrf, signal),
+  });
   const zh = lang === "zh";
   const editor = useQuery({
     queryKey: [
@@ -244,7 +266,7 @@ export function Panel({
     explain("");
     dirty(false);
     baseline(undefined);
-    setDrain(false);
+    setDrainedId(undefined);
   }
   async function act(op: string, payload: unknown) {
     setBusy(true);
@@ -275,13 +297,17 @@ export function Panel({
         return;
       }
       error(
-        status === "409"
-          ? t.conflict
-          : status === "422"
-            ? lang === "zh"
-              ? "配置无变化或字段校验失败，请检查类型、必填项和关联字段"
-              : "No change or invalid field. Check types and required values."
-            : t.failure,
+        failureText(
+          e,
+          zh,
+          status === "409"
+            ? t.conflict
+            : status === "422"
+              ? lang === "zh"
+                ? "配置无变化或字段校验失败，请检查类型、必填项和关联字段"
+                : "No change or invalid field. Check types and required values."
+              : t.failure,
+        ),
       );
     } finally {
       setBusy(false);
@@ -301,6 +327,40 @@ export function Panel({
     rotation && page.items?.find((row) => row.key === rotation.old);
   const section = tab === "schema" ? "current" : tab;
   const title = tabs.find((x) => x[0] === section)!;
+  const note = opinion.id === page.pending ? opinion.text : "";
+  const voting = page.review && (!page.plan || page.plan.state === "review");
+  const decision = (approve: boolean) =>
+    page.plan && voting && approve
+      ? zh
+        ? "审核通过并启动计划"
+        : "Approve plan"
+      : page.plan && !voting
+        ? page.plan.state === "canary"
+          ? approve
+            ? zh
+              ? "全量发布"
+              : "Promote"
+            : zh
+              ? "撤回灰度"
+              : "Revert canary"
+          : zh
+            ? "取消计划"
+            : "Cancel plan"
+        : voting
+          ? approve
+            ? zh
+              ? "审核通过并激活"
+              : "Approve and activate"
+            : page.proposed?.mine
+              ? zh
+                ? "撤回申请"
+                : "Withdraw"
+              : zh
+                ? "驳回申请"
+                : "Reject"
+          : approve
+            ? t.activate
+            : t.discard;
   const canWrite = target.capabilities.includes("publish") && !page.pending;
   const req = {
     cluster_id: cid,
@@ -579,7 +639,18 @@ export function Panel({
             {descriptions[section][zh ? 0 : 1]}
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          {tab === "clients" &&
+            page.renewal &&
+            target.capabilities.includes("issue") && (
+              <RenewalPolicy
+                policy={page.renewal}
+                target={target}
+                zh={zh}
+                deployment={deployment}
+                refresh={() => data.refetch()}
+              />
+            )}
           {tab === "audit" && (
             <AuditFilters zh={zh} value={filters} apply={applyFilters} />
           )}
@@ -736,6 +807,20 @@ export function Panel({
       )}
       {(view === "current" || (tab === "schema" && admin && tooling)) && (
         <div className="flex flex-wrap items-center gap-2">
+          {view === "current" && canWrite && (
+            <EnvironmentSync
+              sources={sources}
+              target={target}
+              zh={zh}
+              admin={admin}
+              csrf={csrf}
+              deployment={deployment}
+              scopeKey={scopeKey}
+              current={page.current}
+              disabled={editing}
+              preview={(payload) => void act("preview", payload)}
+            />
+          )}
           {tooling && admin && (
             <>
               <Button
@@ -807,81 +892,204 @@ export function Panel({
       {page.proposed && (
         <Card>
           <CardHeader>
-            <CardTitle>
-              {t.pending} · #{page.pending}
+            <CardTitle className="flex flex-wrap items-center gap-2">
+              {voting
+                ? zh
+                  ? "待审核"
+                  : "Review pending"
+                : page.plan
+                  ? zh
+                    ? "发布计划"
+                    : "Delivery plan"
+                  : t.pending}{" "}
+              · v{page.version ?? "—"} → v{page.proposed.version}
+              <PolicyBadge mode={page.proposed.mode} zh={zh} />
+              {page.proposed.compatibility === "compatible" && (
+                <Badge variant="secondary">
+                  {zh ? "兼容性检查通过" : "Compatible"}
+                </Badge>
+              )}
             </CardTitle>
           </CardHeader>
-          <CardContent className="flex flex-col gap-3">
+          <CardContent className="flex flex-col gap-3 wrap-anywhere">
+            <FieldDescription>
+              {[
+                target.project,
+                target.environment,
+                target.application,
+                target.cluster,
+              ].join(" / ")}{" "}
+              · {page.proposed.author} · {localTime(page.proposed.time)}
+            </FieldDescription>
+            <p>{page.proposed.reason}</p>
+            {page.plan && (
+              <PlanStatus
+                plan={page.plan}
+                version={page.proposed.version}
+                items={affected.data?.items}
+                zh={zh}
+              />
+            )}
+            {page.proposed.compatibility !== "compatible" && (
+              <Alert variant="destructive">
+                <AlertDescription>
+                  {problemText(page.proposed.compatibility, zh) ?? t.failure}
+                </AlertDescription>
+              </Alert>
+            )}
+            <FieldDescription>
+              {zh ? "关联实例" : "Affected instances"} ·{" "}
+              {affected.isError ? (
+                t.unavailable
+              ) : !affected.data ? (
+                t.loading
+              ) : (
+                <>
+                  {affected.data.items?.length ?? 0}
+                  {affected.data.items
+                    ?.slice(0, 5)
+                    .map(
+                      (row) =>
+                        " · " +
+                        String(row.instance) +
+                        " (" +
+                        recordLabel(String(row.status), zh) +
+                        ")",
+                    )}
+                  {(affected.data.items?.length ?? 0) > 5 &&
+                    (zh ? " · 更多请查看运行实例" : " · See Instances for all")}
+                </>
+              )}
+            </FieldDescription>
             <StructureSummary changes={page.proposed.structure} zh={zh} />
-            {page.proposed.paths
-              .filter((path) => path.includes("."))
-              .map((path) => {
-                const [group, key] = path.split(".");
-                const proposed = page.proposed!;
-                const secret = proposed.secrets[group]?.[key];
-                return (
+            <ItemGroup className="gap-2">
+              {page.proposed.changes.map((change) =>
+                change.redacted ? (
+                  <Item key={change.path} variant="outline">
+                    <ItemContent>
+                      <ItemTitle>{change.path}</ItemTitle>
+                      <ItemDescription>
+                        {zh
+                          ? "受保护字段已变更，内容已脱敏"
+                          : "Protected field changed. Values hidden."}
+                      </ItemDescription>
+                    </ItemContent>
+                  </Item>
+                ) : (
                   <ChangeDiff
-                    key={path}
-                    path={path}
-                    before={
-                      secret
-                        ? (page.secrets?.[group]?.[key]?.destination ?? "••••")
-                        : JSON.stringify(current[group]?.[key])
-                    }
-                    after={
-                      secret
-                        ? (secret.destination ??
-                          (secret.configured ? "••••" : "null"))
-                        : JSON.stringify(proposed.values[group]?.[key])
-                    }
+                    key={change.path}
+                    path={change.path}
+                    before={JSON.stringify(change.before)}
+                    after={JSON.stringify(change.after)}
                   />
-                );
-              })}
+                ),
+              )}
+            </ItemGroup>
           </CardContent>
+          {view === "current" &&
+            page.pending &&
+            (target.capabilities.includes("activate") ||
+              ((page.review || page.plan) &&
+                page.proposed.mine &&
+                target.capabilities.includes("publish"))) && (
+              <CardFooter className="flex-wrap justify-end gap-2">
+                {voting && (
+                  <Field>
+                    <FieldLabel htmlFor="review-note">
+                      {zh ? "审核意见" : "Review comment"}
+                    </FieldLabel>
+                    <Textarea
+                      id="review-note"
+                      value={note}
+                      maxLength={240}
+                      onChange={(e) =>
+                        comment({ id: page.pending!, text: e.target.value })
+                      }
+                    />
+                    {page.proposed.mine && (
+                      <FieldDescription>
+                        {zh
+                          ? "不能审核自己的发布申请，请交由其他审核人员处理。"
+                          : "Another reviewer must approve this request."}
+                      </FieldDescription>
+                    )}
+                  </Field>
+                )}
+                {page.proposed.mode === "coordinated" && (
+                  <Field orientation="horizontal">
+                    <Checkbox
+                      id="drain"
+                      checked={drain}
+                      onCheckedChange={(checked) =>
+                        setDrainedId(
+                          checked === true
+                            ? (page.pending ?? undefined)
+                            : undefined,
+                        )
+                      }
+                    />
+                    <FieldLabel htmlFor="drain">{t.drain}</FieldLabel>
+                  </Field>
+                )}
+                {(page.plan && ["scheduled", "failed"].includes(page.plan.state)
+                  ? ["cancel"]
+                  : ["cancel", "activate"]
+                ).map((op, i) => (
+                  <Button
+                    key={op}
+                    variant={i ? "default" : "outline"}
+                    disabled={
+                      busy ||
+                      (voting && !note.trim()) ||
+                      (i === 1 &&
+                        ((page.proposed?.mode === "coordinated" && !drain) ||
+                          (voting && page.proposed?.mine) ||
+                          (page.review &&
+                            page.plan?.state === "canary" &&
+                            !target.capabilities.includes("activate")) ||
+                          page.proposed?.compatibility !== "compatible"))
+                    }
+                    onClick={() =>
+                      confirmAction(
+                        decision(i === 1) +
+                          " · v" +
+                          page.proposed?.version +
+                          " · " +
+                          page.proposed?.reason +
+                          "？",
+                        () =>
+                          act(op, {
+                            ...req,
+                            request_id: crypto.randomUUID(),
+                            pending_id: page.pending,
+                            drained: drain,
+                            withdraw:
+                              op === "cancel" &&
+                              !target.capabilities.includes("activate")
+                                ? true
+                                : undefined,
+                            comment: voting ? note.trim() : undefined,
+                            ...(page.plan
+                              ? {
+                                  scope: target.scope,
+                                  deployment,
+                                  plan_state: page.plan.state,
+                                  promote:
+                                    op === "activate" &&
+                                    !target.capabilities.includes("activate"),
+                                }
+                              : {}),
+                          }),
+                      )
+                    }
+                  >
+                    {decision(i === 1)}
+                  </Button>
+                ))}
+              </CardFooter>
+            )}
         </Card>
       )}
-      {view === "current" &&
-        page.pending &&
-        target.capabilities.includes("activate") && (
-          <Card>
-            <CardContent>
-              <Field orientation="horizontal">
-                <Checkbox
-                  id="drain"
-                  checked={drain}
-                  onCheckedChange={(checked) => setDrain(checked === true)}
-                />
-                <FieldLabel htmlFor="drain">{t.drain}</FieldLabel>
-              </Field>
-            </CardContent>
-            <CardFooter className="justify-end gap-2">
-              {["cancel", "activate"].map((op, i) => (
-                <Button
-                  key={op}
-                  variant={i ? "default" : "outline"}
-                  disabled={busy || (!drain && i === 1)}
-                  onClick={() =>
-                    confirmAction(
-                      (i ? t.activate : t.discard) +
-                        " · #" +
-                        page.pending +
-                        "？",
-                      () =>
-                        act(op, {
-                          ...req,
-                          request_id: crypto.randomUUID(),
-                          pending_id: page.pending,
-                          drained: drain,
-                        }),
-                    )
-                  }
-                >
-                  {i ? t.activate : t.discard}
-                </Button>
-              ))}
-            </CardFooter>
-          </Card>
-        )}
       {view === "source" ? (
         <Card>
           <CardContent>
@@ -976,7 +1184,10 @@ export function Panel({
             onFilter={filterBy}
             action={recordAction}
           />
-          {(tab === "history" || tab === "audit" || tab === "clients") && (
+          {(tab === "history" ||
+            tab === "audit" ||
+            tab === "clients" ||
+            (tab === "instances" && (page.has_more || before.length > 0))) && (
             <CardFooter className="justify-end">
               <ButtonGroup>
                 <Button
@@ -994,7 +1205,11 @@ export function Panel({
                     cursor([
                       ...before,
                       String(
-                        page.items?.at(-1)?.[tab === "clients" ? "key" : "id"],
+                        tab === "instances"
+                          ? page.next
+                          : page.items?.at(-1)?.[
+                              tab === "clients" ? "key" : "id"
+                            ],
                       ),
                     ])
                   }
@@ -1139,22 +1354,35 @@ export function Panel({
                     <AlertDescription>{message}</AlertDescription>
                   </Alert>
                 )}
-                <DialogFooter>
-                  <Button variant="outline" disabled={busy} onClick={back}>
-                    {t.cancel}
-                  </Button>
-                  <Button
-                    disabled={busy}
-                    onClick={() =>
-                      act("publish", {
-                        ...candidate.data,
-                        preview_token: candidate.result.preview_token,
-                      })
-                    }
-                  >
-                    {t.publish}
-                  </Button>
-                </DialogFooter>
+                <DeliveryFooter
+                  zh={zh}
+                  scopeKey={scopeKey}
+                  cid={cid}
+                  csrf={csrf}
+                  busy={busy}
+                  review={!!candidate.result.review}
+                  enabled={
+                    !!candidate.data.changes &&
+                    !!page.current &&
+                    candidate.result.mode === "hot"
+                  }
+                  confirmed={candidate.data.delivery?.strategy}
+                  back={back}
+                  preview={(strategy) =>
+                    void act("preview", {
+                      ...candidate.data,
+                      delivery: strategy
+                        ? { strategy, deployment, scope: target.scope }
+                        : undefined,
+                    })
+                  }
+                  submit={() =>
+                    void act("publish", {
+                      ...candidate.data,
+                      preview_token: candidate.result.preview_token,
+                    })
+                  }
+                />
               </>
             )}
           </DialogContent>

@@ -20,12 +20,15 @@ export function Monitoring({
   const keys = tab === "clients";
   const t = (zhText: string, enText: string) => (zh ? zhText : enText);
   const alarms = page?.items?.filter((item) => item.alert) ?? [];
-  const count = keys ? (page?.notices?.total ?? 0) : alarms.length;
+  const count = keys
+    ? (page?.notices?.total ?? 0)
+    : (page?.stats?.alerts ?? alarms.length);
   const urgent = keys
     ? (page?.notices?.urgent ?? 0)
-    : alarms.filter(
+    : (page?.stats?.urgent ??
+      alarms.filter(
         (a) => a.alert !== "pending_restart" && a.alert !== "out_of_sync",
-      ).length;
+      ).length);
   if (!count && !only) return null;
   const Icon = keys ? KeyRound : TriangleAlert;
   return (

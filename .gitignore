@@ -16,6 +16,7 @@ __pycache__/
 
 **/.vite/
 .agents/
+/frontend/apps/console/scripts/browser-routes.json
 /backend/config.yml
 /backend/config.*.yml
 !/backend/config.example.yml

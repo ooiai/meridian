@@ -1,11 +1,14 @@
+mod browser;
+
 use anyhow::{Context, Result, ensure};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{DefaultBodyLimit, Path, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use browser::Operation;
 use meridian_infra::{Service, crypto::token, now};
 use meridian_protocol::Request;
 use serde_json::{Value, json};
@@ -24,6 +27,32 @@ fn response(result: Result<Value>) -> Response {
         Err(err) => {
             let key = err.to_string();
             let (status, code) = match key.as_str() {
+                "project_frozen" => (423, "project_frozen"),
+                "plan_invalid"
+                | "canary_targets"
+                | "canary_wait"
+                | "schedule_time"
+                | "review_comment"
+                | "renewal_interval"
+                | "resource_in_use"
+                | "self_review"
+                | "inventory_missing"
+                | "inventory_expired"
+                | "config_size"
+                | "grant_read_required"
+                | "grant_publish_required"
+                | "no_active_channel"
+                | "channel_in_use"
+                | "channel_limit"
+                | "rule_limit"
+                | "duplicate_name"
+                | "required_set"
+                | "required_field"
+                | "field_invalid"
+                | "field_dependency"
+                | "set_size" => (422, key.as_str()),
+                "import required" => (422, "import_required"),
+                "protected" => (422, "protected"),
                 "unauthorized" => (401, "unauthorized"),
                 "forbidden" => (403, "forbidden"),
                 "conflict" => (409, "conflict"),
@@ -37,12 +66,13 @@ fn response(result: Result<Value>) -> Response {
                 _ => (422, "invalid"),
             };
             let trace = token();
+            let mut body =
+                json!({"error_key":format!("errors.biz.meridian.{code}"),"trace_id":trace});
+            if let Some(problem) = err.downcast_ref::<meridian_domain::ConfigProblem>() {
+                body["field"] = json!(problem.1);
+            }
             eprintln!("request failed {trace} {code}");
-            (
-                StatusCode::from_u16(status).unwrap(),
-                Json(json!({"error_key":format!("errors.biz.meridian.{code}"),"trace_id":trace})),
-            )
-                .into_response()
+            (StatusCode::from_u16(status).unwrap(), Json(body)).into_response()
         }
     };
     res.headers_mut()
@@ -54,19 +84,16 @@ fn value<'a>(h: &'a HeaderMap, k: &str) -> &'a str {
 }
 async fn admin(
     State(a): State<Admin>,
-    Path((group, op)): Path<(String, String)>,
+    Extension(op): Extension<Operation>,
     h: HeaderMap,
     Json(v): Json<Value>,
 ) -> Response {
+    use Operation::*;
     let mut set = None;
     let s = &a.service;
     let ans = async {
         ensure!(value(&h, "origin") == a.origin, "forbidden");
-        let path = format!("{group}/{op}");
-        if matches!(
-            path.as_str(),
-            "auth/signin" | "auth/verify" | "auth/password"
-        ) {
+        if matches!(op, SignIn | Start | Verify | Password) {
             let mut meter = a.logins.lock().unwrap();
             if meter.0 != now() / 60 {
                 *meter = (now() / 60, 0)
@@ -74,7 +101,15 @@ async fn admin(
             meter.1 += 1;
             ensure!(meter.1 <= 60, "busy")
         }
-        if path == "auth/signin" {
+        if op == Providers {
+            return Ok(json!({"sso":s.sso_enabled()}));
+        }
+        if op == Start {
+            let (browser, url) = s.begin_sso(&a.origin).await?;
+            set = Some((browser, 300));
+            return Ok(json!({"url":url}));
+        }
+        if op == SignIn {
             let _permit = a.password_slots.try_acquire().context("busy")?;
             let (cookie, csrf) = s
                 .login(
@@ -91,32 +126,38 @@ async fn admin(
             .context("unauthorized")?;
         let uid = s.session(session).await?;
         let csrf = s.csrf(session);
-        if path == "auth/session" {
+        if op == Session {
             let mut data = s.catalog(uid).await?;
             data["csrf"] = json!(csrf);
             return Ok(data);
         }
         ensure!(csrf == value(&h, "x-csrf-token"), "forbidden");
         if matches!(
-            path.as_str(),
-            "config/publish"
-                | "config/activate"
-                | "config/cancel"
-                | "config/provision"
-                | "config/revoke"
-                | "auth/member"
-                | "auth/manage"
-                | "config/register"
-                | "config/rotate"
-                | "config/cancelrotation"
-                | "config/notify"
+            op,
+            Backup
+                | Publish
+                | Activate
+                | Cancel
+                | Provision
+                | Revoke
+                | Member
+                | Manage
+                | Register
+                | Rotate
+                | CancelRotation
+                | Resource
+                | Template
+                | Renewal
+                | Incident
+                | Notify
         ) {
             ensure!(s.recent_login(session).await?, "recent_login");
         }
-        match path.as_str() {
-            "auth/verify" | "auth/password" => {
+        let action = op.path().rsplit('/').next().unwrap();
+        match op {
+            Verify | Password => {
                 let _permit = a.password_slots.try_acquire().context("busy")?;
-                let next = if op == "password" {
+                let next = if op == Password {
                     Some(v["password"].as_str().context("invalid")?.to_owned())
                 } else {
                     None
@@ -129,14 +170,20 @@ async fn admin(
                 )
                 .await
             }
-            "auth/manage" => {
+            Manage => {
                 let _permit = a.password_slots.try_acquire().context("busy")?;
                 s.manage_member(uid, &v).await
             }
-            "config/notifications" => s.notifications(uid, &v, false).await,
-            "config/notify" => s.notifications(uid, &v, true).await,
-            "config/cancelrotation" => s.cancel_rotation(uid, &v).await,
-            "auth/member" => {
+            Operations | Backup => s.operations(uid, &v, op == Backup).await,
+            Notifications => s.notifications(uid, &v, false).await,
+            Resource => s.resource(uid, &v).await,
+            Template => s.access_template(uid, &v).await,
+            Renewal => s.renewal(uid, &v).await,
+            Incident | Alerts => s.alerts(uid, &v, op == Incident).await,
+            Sync => s.compare_environments(uid, &v).await,
+            Notify => s.notifications(uid, &v, true).await,
+            CancelRotation => s.cancel_rotation(uid, &v).await,
+            Member => {
                 ensure!(
                     v.as_object().is_some_and(|fields| fields.len() == 2),
                     "invalid"
@@ -149,12 +196,12 @@ async fn admin(
                 )
                 .await
             }
-            "config/rotate" => s.request_rotation(uid, &v).await,
-            "config/register" => s.register_client(uid, &v).await,
-            "config/directory" => s.directory(uid).await,
-            "config/accountactivity" => s.account_activity(uid, &v).await,
-            "config/provision" if v["op"] == "batch-grant" => s.batch_grant(uid, &v).await,
-            "config/provision" => {
+            Rotate => s.request_rotation(uid, &v).await,
+            Register => s.register_client(uid, &v).await,
+            Directory => s.directory(uid).await,
+            AccountActivity => s.account_activity(uid, &v).await,
+            Provision if v["op"] == "batch-grant" => s.batch_grant(uid, &v).await,
+            Provision => {
                 if matches!(v["op"].as_str(), Some("freeze" | "unfreeze")) {
                     ensure!(
                         v["project_id"].is_string() && v["expected_epoch"].is_string(),
@@ -173,21 +220,20 @@ async fn admin(
                 );
                 s.provision(uid, &v).await
             }
-            "config/revoke" => {
+            Revoke => {
                 ensure!(v["op"] == "revoke", "forbidden");
                 s.credential(uid, &v).await
             }
-            "auth/logout" => {
+            Logout => {
                 s.logout(session).await?;
                 set = Some((String::new(), 0));
                 Ok(json!({}))
             }
-            "config/schema" | "config/current" | "config/history" | "config/compare"
-            | "config/audit" | "config/instances" | "config/clients" => s.read(uid, &v, &op).await,
-            "config/preview" | "config/publish" | "config/activate" | "config/cancel" => {
-                s.change(uid, &v, &op, false).await
+            Schema | Current | History | Compare | Audit | Instances | Clients => {
+                s.read(uid, &v, action).await
             }
-            _ => anyhow::bail!("forbidden"),
+            Preview | Publish | Activate | Cancel => s.change(uid, &v, action, false).await,
+            Session | Providers | Start | SignIn => unreachable!("handled before CSRF check"),
         }
     }
     .await;
@@ -198,10 +244,84 @@ async fn admin(
         } else {
             ""
         };
-        res.headers_mut().insert(header::SET_COOKIE,format!("meridian_session={cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age={age}{secure}").parse().unwrap());
+        let jar = if op == Start {
+            "meridian_sso"
+        } else {
+            "meridian_session"
+        };
+        let same = if op == Start { "Lax" } else { "Strict" };
+        res.headers_mut().insert(
+            header::SET_COOKIE,
+            format!("{jar}={cookie}; HttpOnly; SameSite={same}; Path=/; Max-Age={age}{secure}")
+                .parse()
+                .unwrap(),
+        );
     }
     res
 }
+async fn callback(
+    State(a): State<Admin>,
+    h: HeaderMap,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let session = async {
+        let browser = value(&h, "cookie")
+            .split(';')
+            .find_map(|p| p.trim().strip_prefix("meridian_sso="))
+            .context("forbidden")?;
+        a.service
+            .finish_sso(
+                &a.origin,
+                q.get("state").context("state")?,
+                browser,
+                q.get("code").context("code")?,
+            )
+            .await
+    }
+    .await;
+    let mut res = StatusCode::SEE_OTHER.into_response();
+    let headers = res.headers_mut();
+    headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    headers.insert(
+        header::LOCATION,
+        if session.is_ok() { "/" } else { "/?sso=failed" }
+            .parse()
+            .unwrap(),
+    );
+    let secure = if a.origin.starts_with("https://") {
+        "; Secure"
+    } else {
+        ""
+    };
+    headers.append(
+        header::SET_COOKIE,
+        format!("meridian_sso=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0{secure}")
+            .parse()
+            .unwrap(),
+    );
+    if let Ok(cookie) = session {
+        headers.append(header::SET_COOKIE,format!("meridian_session={cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800{secure}").parse().unwrap());
+    }
+    res
+}
+
+async fn metrics(State(a): State<Admin>, h: HeaderMap) -> Response {
+    if !a.service.metrics_allowed(value(&h, "authorization")) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    (
+        [
+            (
+                header::CONTENT_TYPE,
+                "text/plain; version=0.0.4; charset=utf-8",
+            ),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        a.service.metrics().await,
+    )
+        .into_response()
+}
+
 async fn machine(
     State(s): State<Service>,
     Path(op): Path<String>,
@@ -244,8 +364,13 @@ pub async fn serve(
     let health = Router::new()
         .route("/ready", get(health))
         .with_state(s.clone());
-    let management = Router::new()
-        .route("/{group}/{op}", post(admin))
+    let mut management = Router::new();
+    for &op in Operation::ALL {
+        management = management.route(op.path(), post(admin).layer(Extension(op)));
+    }
+    let management = management
+        .route(browser::CALLBACK, get(callback))
+        .route("/metrics", get(metrics))
         .layer(DefaultBodyLimit::max(1200000))
         .with_state(Admin {
             service: s.clone(),

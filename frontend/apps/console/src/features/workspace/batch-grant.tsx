@@ -327,7 +327,9 @@ export function BatchGrant({
                 zh={zh}
               />
             </FieldGroup>
-            {!revoke && <GrantFields zh={zh} batch />}
+            {!revoke && (
+              <GrantFields zh={zh} batch templates={directory.templates} />
+            )}
           </FieldGroup>
           {(error || pairs > 100) && (
             <Alert variant="destructive">

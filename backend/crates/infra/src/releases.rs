@@ -236,6 +236,22 @@ impl Service {
 
         let mut live = self.instances(c).await.unwrap_or(V::Null);
         if let Some(items) = live.as_array_mut() {
+            let pilot=sqlx::query_as::<_,(Vec<String>,String)>("SELECT p.targets,r.version::text FROM release_plans p
+                JOIN config_releases r ON r.id=p.release_id WHERE p.cluster_id=$1 AND state='canary'")
+                .bind(c).fetch_optional(&self.db).await?;
+            if let Some((targets, ver)) = pilot {
+                let selected = targets
+                    .into_iter()
+                    .collect::<std::collections::HashSet<_>>();
+                for item in items.iter_mut() {
+                    if item["instance"]
+                        .as_str()
+                        .is_some_and(|n| selected.contains(n))
+                    {
+                        item["pilot"] = json!(ver);
+                    }
+                }
+            }
             annotate_instances(items, &expected, version);
         }
         Ok(live)
@@ -257,11 +273,13 @@ impl Service {
         }
         let before = id(v, "before").unwrap_or(i64::MAX);
         let sid: i64 = row.get("target_schema_id");
-        let (s, _) = schema(&mut tx, sid).await?;
         let (_, contract) = protocol(&mut tx, sid).await?;
         let current: Option<i64> = row.get("current_release_id");
         let pending: Option<i64> = row.get("pending_release_id");
         let mut out = json!({"cluster_id":c.to_string(),"current":current.map(|n|n.to_string()),"pending":pending.map(|n|n.to_string()),"contract":contract});
+        if row.get::<bool, _>("require_review") {
+            out["review"] = json!(true);
+        }
         if let Some(rid) = current
             && action != "current"
         {
@@ -274,6 +292,11 @@ impl Service {
             .await?
             .into();
         }
+        let s = if matches!(action, "current" | "schema" | "compare") {
+            schema(&mut tx, sid).await?.0
+        } else {
+            Schema::new()
+        };
         match action {
             "schema" => {
                 let mut rules = serde_json::to_value(&s)?;
@@ -337,11 +360,13 @@ impl Service {
                     sqlx::query_scalar(include_str!("../sql/history.sql"))
                         .bind(c)
                         .bind(before)
+                        .bind(if v["summary"] == true { 5i64 } else { 51 })
                         .fetch_all(&mut *tx)
                         .await?,
                 )
             }
             "clients" => {
+                out["renewal"] = json!({"enabled":row.get::<Option<i64>,_>("renewal_actor").is_some(),"revision":row.get::<i64,_>("renewal_revision").to_string(),"hours":row.get::<i32,_>("renewal_hours"),"lead":row.get::<i32,_>("renewal_lead")});
                 let (mut keys, total, urgent): (Vec<V>, i64, i64) =
                     sqlx::query_as(include_str!("../sql/clients.sql"))
                         .bind(c)
@@ -371,12 +396,54 @@ impl Service {
             }
             "instances" => {
                 tx.commit().await?;
-                out["items"] = self.monitored_instances(c, out["version"].as_str()).await?;
+                let mut live = self.monitored_instances(c, out["version"].as_str()).await?;
+                if let Some(items) = live.as_array_mut()
+                    && (v["paged"] == true || v["summary"] == true)
+                {
+                    let total = items.len();
+                    let active = items
+                        .iter()
+                        .filter(|r| r["status"] == "active" && r["applied"] == out["version"])
+                        .count();
+                    let alerts = items.iter().filter(|r| r.get("alert").is_some()).count();
+                    let urgent = items
+                        .iter()
+                        .filter(|r| {
+                            r.get("alert").is_some()
+                                && r["alert"] != "pending_restart"
+                                && r["alert"] != "out_of_sync"
+                        })
+                        .count();
+                    out["stats"] =
+                        json!({"total":total,"active":active,"alerts":alerts,"urgent":urgent});
+                    if v["summary"] == true {
+                        items.sort_by_key(|r| r.get("alert").is_none());
+                        items.truncate(5);
+                    } else {
+                        items.retain(|r| v["attention"] != true || r.get("alert").is_some());
+                        items.sort_unstable_by(|a, b| {
+                            (a["instance"].as_str(), a["run_id"].as_str())
+                                .cmp(&(b["instance"].as_str(), b["run_id"].as_str()))
+                        });
+                        let offset = usize::try_from(before).unwrap_or(0);
+                        let start = if v.get("before").is_none() {
+                            0
+                        } else {
+                            offset.min(items.len())
+                        };
+                        out["has_more"] = json!(items.len() > start + 50);
+                        out["next"] = json!((start + 50).to_string());
+                        items.drain(..start);
+                        items.truncate(50);
+                    }
+                }
+                out["items"] = live;
                 return Ok(out);
             }
             "current" => {
                 out["values"] = json!({});
                 let mut active = json!({});
+                let mut baseline_schema = None;
                 if managed && current.is_none() {
                     out["rules"] = serde_json::to_value(&s)?;
                 }
@@ -400,29 +467,65 @@ impl Service {
                     if managed && sid == old_sid {
                         out["rules"] = serde_json::to_value(&s)?;
                         out["secrets"] = secrets(&s, &snap.sets);
-                        active = snap.sets;
                     }
+                    baseline_schema = Some(original);
+                    active = snap.sets;
                 }
                 if let Some(next) = pending
-                    && managed
-                    && out.get("rules").is_some()
                     && v.get("release_id").is_none()
                 {
                     let proposed = self.snapshot(&mut tx, &row, next).await?;
-                    let candidate_id: i64 = sqlx::query_scalar(
-                        "SELECT schema_id FROM config_releases WHERE cluster_id=$1 AND id=$2",
+                    let meta = sqlx::query(
+                        "SELECT r.schema_id,r.reason,r.created_by,o.login,r.created_at::text AS created
+                         FROM config_releases r JOIN operators o ON o.id=r.created_by
+                         WHERE r.cluster_id=$1 AND r.id=$2",
                     )
                     .bind(c)
                     .bind(next)
                     .fetch_one(&mut *tx)
                     .await?;
+                    let candidate_id = meta.get("schema_id");
                     let (rules, _) = schema(&mut tx, candidate_id).await?;
-                    let definitions = structure_changes(&s, &rules);
-                    let (_, mut paths) = difference(&rules, &active, &proposed.sets);
-                    include_definitions(&mut paths, &definitions);
-                    out["proposed"] = json!({"paths":paths,"values":project(&rules,&proposed.sets,true),
-                        "structure":definitions,"contract":protocol(&mut tx,candidate_id).await?.1,
-                        "secrets":secrets(&rules,&proposed.sets)});
+                    let target = protocol(&mut tx, candidate_id).await?.1;
+                    let compatibility = match self.compatible(&mut tx, &row, &target).await {
+                        Ok(()) => "compatible",
+                        Err(err) => match err.to_string().as_str() {
+                            "inventory_missing" => "inventory_missing",
+                            "inventory_expired" => "inventory_expired",
+                            "incompatible" => "incompatible",
+                            _ => "unavailable",
+                        },
+                    };
+                    let mut review = compare_versions(
+                        &rules,
+                        (baseline_schema.as_ref().unwrap_or(&s), &active),
+                        (&rules, &proposed.sets),
+                        managed,
+                    );
+                    review["mine"] = json!(meta.get::<i64, _>("created_by") == uid);
+                    review["version"] = json!(proposed.version);
+                    review["author"] = json!(meta.get::<&str, _>("login"));
+                    review["time"] = json!(meta.get::<&str, _>("created"));
+                    review["reason"] = json!(meta.get::<&str, _>("reason"));
+                    review["mode"] = json!(proposed.mode);
+                    review["contract"] = json!(target);
+                    review["compatibility"] = json!(compatibility);
+                    // Keep the existing managed response for older consoles.
+                    if managed && out.get("rules").is_some() {
+                        let (_, mut paths) = difference(&rules, &active, &proposed.sets);
+                        include_definitions(
+                            &mut paths,
+                            review["structure"].as_array().context("structure")?,
+                        );
+                        review["paths"] = json!(paths);
+                        review["values"] = project(&rules, &proposed.sets, true);
+                        review["secrets"] = secrets(&rules, &proposed.sets);
+                    }
+                    let plan = plans::summary(&mut tx, next).await?;
+                    if !plan.is_null() {
+                        out["plan"] = plan;
+                    }
+                    out["proposed"] = review;
                 }
             }
             _ => anyhow::bail!("invalid"),
@@ -438,8 +541,22 @@ impl Service {
     pub async fn change(&self, uid: i64, v: &V, op: &str, ops: bool) -> Result<V> {
         let c = id(v, "cluster_id")?;
         let mut tx = self.db.begin().await?;
+        let endpoints = if v.get("sync").is_some() {
+            ensure!(
+                !ops && matches!(op, "preview" | "publish")
+                    && ["changes", "document", "structure", "rollback_of", "sets"]
+                        .iter()
+                        .all(|k| v.get(k).is_none()),
+                "invalid"
+            );
+            Some(self.sync_endpoints(&mut tx, uid, c, v).await?)
+        } else {
+            None
+        };
         let managed = !ops && v.get("managed") == Some(&V::Bool(true));
         let cap = match op {
+            "cancel" if v["withdraw"] == true => "publish",
+            "activate" if v["promote"] == true => "publish",
             "activate" | "cancel" => "activate",
             "preview" | "publish" if v.get("rollback_of").is_some() => "rollback",
             "preview" | "publish" if ops => "import",
@@ -453,17 +570,6 @@ impl Service {
         }
         if cap == "rollback" {
             authorize(&mut tx, uid, c, "publish").await?;
-        }
-        let file = v.get("document");
-        let structure = v.get("structure");
-        if file.is_some() || structure.is_some() {
-            ensure!(
-                managed && cap == "publish" && file.is_some() && v.get("changes").is_none(),
-                "forbidden"
-            );
-            if structure.is_some() {
-                require_admin(&mut tx, uid).await?;
-            }
         }
         let p: i64 = row.get("project_id");
         let sid: i64 = row.get("target_schema_id");
@@ -494,11 +600,125 @@ impl Service {
             v.get("expected_release_id") == Some(&json!(current.map(|n| n.to_string()))),
             "conflict"
         );
+        // Replay the original request before comparing against the now-updated destination.
+        let expanded;
+        let v = if let Some(pair) = endpoints {
+            expanded = self.sync_data(&mut tx, pair, v, true).await?;
+            &expanded
+        } else {
+            v
+        };
+        let file = v.get("document");
+        let structure = v.get("structure");
+        if file.is_some() || structure.is_some() {
+            ensure!(
+                managed && cap == "publish" && file.is_some() && v.get("changes").is_none(),
+                "forbidden"
+            );
+            if structure.is_some() {
+                require_admin(&mut tx, uid).await?;
+            }
+        }
+        let review = row.get::<bool, _>("require_review");
+        let mut staged = false;
+        let mut reverted = None;
         let (rid, event, paths) = if op == "activate" || op == "cancel" {
             let rid = id(v, "pending_id")?;
             ensure!(Some(rid) == pending, "conflict");
-            if op == "activate" {
-                ensure!(v["drained"] == true, "drain required");
+            let candidate = sqlx::query(
+                "SELECT created_by,mode FROM config_releases WHERE id=$1 AND cluster_id=$2",
+            )
+            .bind(rid)
+            .bind(c)
+            .fetch_one(&mut *tx)
+            .await?;
+            let mine = candidate.get::<i64, _>("created_by") == uid;
+            let plan = plans::summary(&mut tx, rid).await?;
+            let state = plan["state"].as_str();
+            if state.is_some() {
+                ensure!(v["plan_state"] == plan["state"], "conflict");
+                ensure!(
+                    v["scope"] == json!(scope(&row)) && v["deployment"] == self.deployment,
+                    "forbidden"
+                );
+                ensure!(
+                    op == "cancel" || matches!(state, Some("review" | "canary")),
+                    "conflict"
+                );
+            }
+            if cap == "publish" {
+                ensure!(
+                    mine && ((op == "cancel" && (review || state.is_some()))
+                        || (op == "activate" && !review && state == Some("canary"))),
+                    "forbidden"
+                );
+            }
+            if review && (state.is_none() || state == Some("review")) {
+                ensure!(op != "activate" || !mine, "self_review");
+                let comment = string(v, "comment").unwrap_or("").trim();
+                ensure!(
+                    (1..=240).contains(&comment.chars().count()),
+                    "review_comment"
+                );
+                let decision = if op == "activate" {
+                    "approved"
+                } else if mine {
+                    "withdrawn"
+                } else {
+                    "rejected"
+                };
+                sqlx::query("INSERT INTO release_reviews(release_id,reviewer,decision,comment) VALUES($1,$2,$3,$4)").bind(rid).bind(uid).bind(decision).bind(comment).execute(&mut *tx).await?;
+            }
+            if op == "activate" && state.is_some() {
+                self.verify_plan(&mut tx, &row, rid).await?;
+                if state == Some("review") {
+                    let delivery = if let Some(at) = plan["at"].as_i64() {
+                        Delivery::Schedule { at }
+                    } else {
+                        Delivery::Canary {
+                            instances: serde_json::from_value(plan["instances"].clone())?,
+                        }
+                    };
+                    self.validate_plan(&mut tx, &row, &delivery, Mode::Hot)
+                        .await?;
+                    plans::transition(
+                        &mut tx,
+                        rid,
+                        if plan["at"].is_null() {
+                            "canary"
+                        } else {
+                            "scheduled"
+                        },
+                    )
+                    .await?;
+                    staged = true;
+                } else {
+                    let live = self.instances(c).await?;
+                    let version: String =
+                        sqlx::query_scalar("SELECT version::text FROM config_releases WHERE id=$1")
+                            .bind(rid)
+                            .fetch_one(&mut *tx)
+                            .await?;
+                    ensure!(
+                        plan["instances"]
+                            .as_array()
+                            .context("invalid")?
+                            .iter()
+                            .all(
+                                |n| live.as_array().is_some_and(|items| items.iter().any(
+                                    |i| i["instance"] == *n
+                                        && i["status"] == "active"
+                                        && i["applied"] == version
+                                ))
+                            ),
+                        "canary_wait"
+                    );
+                }
+            } else if op == "activate" {
+                ensure!(
+                    candidate.get::<&str, _>("mode") != "coordinated" || v["drained"] == true,
+                    "drain required"
+                );
                 self.snapshot(&mut tx, &row, rid).await?;
                 let candidate_id = sqlx::query_scalar(
                     "SELECT schema_id FROM config_releases WHERE cluster_id=$1 AND id=$2",
@@ -510,9 +730,41 @@ impl Service {
                 let (_, target) = protocol(&mut tx, candidate_id).await?;
                 self.compatible(&mut tx, &row, &target).await?;
             }
+            if op == "cancel"
+                && (state == Some("canary") || (state == Some("failed") && plan["at"].is_null()))
+            {
+                // An SDK that observed the pilot must never see a lower version.
+                let base = current.context("conflict")?;
+                let prior = self.snapshot(&mut tx, &row, base).await?;
+                reverted = Some(
+                    self.store(
+                        &mut tx,
+                        &row,
+                        uid,
+                        (sid, &prior.sets),
+                        Mode::Hot,
+                        &json!({"reason":"Canary cancelled","rollback_of":base.to_string()}),
+                    )
+                    .await?,
+                );
+            }
+            if !staged && state.is_some() {
+                plans::transition(
+                    &mut tx,
+                    rid,
+                    if op == "cancel" {
+                        "cancelled"
+                    } else {
+                        "activated"
+                    },
+                )
+                .await?;
+            }
             (
                 rid,
-                if op == "activate" {
+                if staged {
+                    "approved"
+                } else if op == "activate" {
                     "activated"
                 } else {
                     "cancelled"
@@ -603,7 +855,26 @@ impl Service {
             if migration || (current.is_none() && ops) {
                 mode = Mode::Coordinated;
             }
-            if current.is_none() || mode == Mode::Coordinated {
+            let delivery = if let Some(spec) = v.get("delivery") {
+                ensure!(
+                    cap == "publish"
+                        && structure.is_none()
+                        && current.is_some()
+                        && v.get("changes").is_some(),
+                    "plan_invalid"
+                );
+                ensure!(
+                    spec["scope"] == json!(scope(&row)) && spec["deployment"] == self.deployment,
+                    "forbidden"
+                );
+                let d: Delivery =
+                    serde_json::from_value(spec["strategy"].clone()).context("plan_invalid")?;
+                self.validate_plan(&mut tx, &row, &d, mode).await?;
+                Some(d)
+            } else {
+                None
+            };
+            if current.is_none() || mode == Mode::Coordinated || review || delivery.is_some() {
                 self.compatible(&mut tx, &row, &contract).await?;
             }
             let material =
@@ -613,7 +884,7 @@ impl Service {
                 let tag = mac(&self.root, &format!("preview:{cap}:{exp}"), &material);
                 return Ok(json!({
                     "structure":definitions,"contract":contract,
-                    "preview_token":format!("{exp}.{tag}"),
+                    "review":review,"preview_token":format!("{exp}.{tag}"),
                     "mode":mode,"paths":paths,
                     "before":if migration {json!({})} else {project(&previous,&old,managed)},
                     "after":project(s,&new,managed),
@@ -645,9 +916,27 @@ impl Service {
                 sid
             };
             let rid = self.store(&mut tx, &row, uid, (sid, &new), mode, v).await?;
+            if let Some(plan) = &delivery {
+                let (at, targets, state) = match plan {
+                    Delivery::Schedule { at } => (Some(*at), vec![], "scheduled"),
+                    Delivery::Canary { instances } => (None, instances.clone(), "canary"),
+                };
+                sqlx::query(
+                    "INSERT INTO release_plans(release_id,cluster_id,targets,run_at,state,managed)
+                   VALUES ($1,$2,$3,to_timestamp($4::bigint),$5,$6)",
+                )
+                .bind(rid)
+                .bind(c)
+                .bind(targets)
+                .bind(at)
+                .bind(if review { "review" } else { state })
+                .bind(managed)
+                .execute(&mut *tx)
+                .await?;
+            }
             (
                 rid,
-                if mode == Mode::Coordinated {
+                if mode == Mode::Coordinated || review || delivery.is_some() {
                     "prepared"
                 } else {
                     "activated"
@@ -655,14 +944,24 @@ impl Service {
                 paths,
             )
         };
-        let result = json!({"release_id":rid.to_string(),"event":event,"paths":paths});
-        sqlx::query("INSERT INTO release_events(release_id,action,operator_id) VALUES($1,$2,$3)")
+        let mut result = json!({"release_id":rid.to_string(),"event":event,"paths":paths});
+        if let Some(sync) = v.get("sync") {
+            result["source"] = sync["source"].clone();
+            result["source_release"] = sync["release"].clone();
+        }
+        if v.get("delivery").is_some() || v.get("plan_state").is_some() {
+            result["plan"] = plans::summary(&mut tx, rid).await?;
+        }
+        if !staged {
+            sqlx::query(
+                "INSERT INTO release_events(release_id,action,operator_id) VALUES($1,$2,$3)",
+            )
             .bind(rid)
             .bind(event)
             .bind(uid)
             .execute(&mut *tx)
             .await?;
-        sqlx::query("UPDATE clusters
+            sqlx::query("UPDATE clusters
             SET target_schema_id=CASE WHEN $3='activated' THEN
                 (SELECT schema_id FROM config_releases WHERE cluster_id=$1 AND id=$4) ELSE target_schema_id END,
             next_version=next_version+$2,current_release_id=CASE WHEN $3='activated' THEN $4 ELSE
@@ -673,6 +972,19 @@ impl Service {
             .bind(event)
             .bind(rid)
             .execute(&mut *tx).await?;
+        }
+        if let Some(new_id) = reverted {
+            sqlx::query("INSERT INTO release_events(release_id,action,operator_id) VALUES($1,'activated',$2)")
+                .bind(new_id).bind(uid).execute(&mut *tx).await?;
+            sqlx::query(
+                "UPDATE clusters SET current_release_id=$2,next_version=next_version+1 WHERE id=$1",
+            )
+            .bind(c)
+            .bind(new_id)
+            .execute(&mut *tx)
+            .await?;
+            result["restored"] = json!(new_id.to_string());
+        }
         audit(&mut tx, Some(p), Some(c), uid, op, result.clone()).await?;
         sqlx::query("INSERT INTO idempotency_records VALUES($1,$2,$3,$4,$5,$6)")
             .bind(uid)
@@ -692,8 +1004,11 @@ impl Service {
         if cap == "rollback" {
             authorize(&mut tx, uid, c, "publish").await?;
         }
+        if let Some(sync) = v.get("sync") {
+            authorize(&mut tx, uid, id(&sync["source"], "cluster")?, "read").await?;
+        }
         tx.commit().await?;
-        if event == "activated" {
+        if event == "activated" || reverted.is_some() || result["plan"]["state"] == "canary" {
             self.notify(c).await;
         }
         Ok(result)

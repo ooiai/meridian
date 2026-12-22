@@ -18,7 +18,14 @@ changing live state. A rejected update advances the observed version while the
 applied version stays unchanged. Older clients receive the original protocol's
 field projection from an upgraded server.
 
-For operator-triggered rotation with 0.1.2, call `.with_automatic_rotation()`
+Starting with 0.1.3, an active watcher treats HTTP 423 from a frozen project
+as temporary. It keeps the last applied snapshot and retries every 5–6 seconds.
+After thaw it fetches the current snapshot without restarting the application.
+A cold start still requires a valid snapshot. HTTP 401 or 403 ends the watcher
+after any pending credential handoff has been checked. Monitor the watcher task
+separately from application readiness.
+
+For operator-triggered rotation with 0.1.2 or later, call `.with_automatic_rotation()`
 on the client before startup. Use one private writable Unix directory per instance
 and a 0600 credential file. Mount the directory, not an individual file. The SDK
 stages a random key locally, registers only the digest over the machine endpoint,

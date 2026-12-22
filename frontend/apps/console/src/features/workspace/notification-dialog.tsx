@@ -1,3 +1,5 @@
+import { Alert, AlertDescription } from "@/shared/ui/alert";
+import { problemText } from "./messages";
 import { useState, type FormEvent } from "react";
 import {
   Dialog,
@@ -58,6 +60,7 @@ export type Editor = { revision: string } & (
   { type: "channel"; value?: Channel } | { type: "rule"; value?: Rule }
 );
 const events = [
+  "renewal_failed",
   "missing",
   "offline",
   "identity_conflict",
@@ -71,8 +74,14 @@ const events = [
 ];
 export function eventLabel(id: string, zh: boolean) {
   const labels: Record<string, string[]> = {
-    soon: ["凭据距到期 1–7 天", "Credentials due in 1–7 days"],
-    urgent: ["凭据 24 小时内到期", "Credentials due within 24h"],
+    soon: [
+      "凭据 7 天内到期（含已过期）",
+      "Credentials due within 7 days or expired",
+    ],
+    urgent: [
+      "凭据 24 小时内到期（含已过期）",
+      "Credentials due within 24h or expired",
+    ],
     expired: ["凭据已过期", "Expired credentials"],
   };
   return labels[id]?.[zh ? 0 : 1] ?? recordLabel(id, zh);
@@ -85,6 +94,7 @@ export function NotificationDialog({
   busy,
   error,
   save,
+  affected,
 }: {
   zh: boolean;
   editor: Editor;
@@ -92,12 +102,14 @@ export function NotificationDialog({
   close: () => void;
   busy: boolean;
   error: string;
-  save: (item: object) => void;
+  affected: string[];
+  save: (item: object, confirmImpact?: boolean) => void;
 }) {
   const t = (cn: string, en: string) => (zh ? cn : en);
   const channel = editor.type === "channel" ? editor.value : undefined;
   const rule = editor.type === "rule" ? editor.value : undefined;
   const [kind, setKind] = useState<Kind>(channel?.kind ?? "email");
+  const [enabled, setEnabled] = useState(editor.value?.enabled ?? true);
   const [validation, invalid] = useState("");
   const [starttls, setStarttls] = useState(channel?.starttls ?? false);
   const title =
@@ -115,7 +127,7 @@ export function NotificationDialog({
     const common = {
       id: editor.value?.id ?? "",
       name: field("name"),
-      enabled: form.has("enabled"),
+      enabled,
     };
     invalid("");
     if (editor.type === "rule") {
@@ -128,6 +140,13 @@ export function NotificationDialog({
             "Choose at least one event and one channel.",
           ),
         );
+        return;
+      }
+      if (
+        enabled &&
+        !channels.some((c) => c.enabled && destinations.includes(c.id))
+      ) {
+        invalid(problemText("no_active_channel", zh));
         return;
       }
       save({
@@ -150,7 +169,7 @@ export function NotificationDialog({
               starttls,
             }
           : { url: field("url") };
-      save({ ...common, kind, ...data, secret });
+      save({ ...common, kind, ...data, secret }, form.has("confirm_impact"));
     }
   }
   function check(name: string, id: string, label: string, on?: boolean) {
@@ -399,6 +418,12 @@ export function NotificationDialog({
                   <FieldLegend>
                     {t("凭据到期", "Credential expiry")}
                   </FieldLegend>
+                  <FieldDescription>
+                    {t(
+                      "勾选较早的提醒会覆盖后续更紧急的阶段，升级时再次通知。",
+                      "Earlier thresholds include later stages and alert again on escalation.",
+                    )}
+                  </FieldDescription>
                   {["soon", "urgent", "expired"].map((e) =>
                     check(
                       "events",
@@ -461,13 +486,40 @@ export function NotificationDialog({
                 )}
               </>
             )}
-            {check(
-              "enabled",
-              "yes",
-              editor.type === "rule"
-                ? t("启用规则", "Enable rule")
-                : t("启用渠道", "Enable channel"),
-              editor.value?.enabled ?? true,
+            <Field orientation="horizontal">
+              <Checkbox
+                id="enabled-yes"
+                checked={enabled}
+                onCheckedChange={(v) => setEnabled(v === true)}
+              />
+              <FieldLabel htmlFor="enabled-yes">
+                {editor.type === "rule"
+                  ? t("启用规则", "Enable rule")
+                  : t("启用渠道", "Enable channel")}
+              </FieldLabel>
+            </Field>
+            {channel?.enabled && !enabled && affected.length > 0 && (
+              <>
+                <Alert variant="destructive">
+                  <AlertDescription className="wrap-anywhere">
+                    {t("停用将影响以下规则", "Disabling affects these rules")} ·{" "}
+                    {affected.join("、")}
+                  </AlertDescription>
+                </Alert>
+                <Field orientation="horizontal">
+                  <Checkbox
+                    id="confirm-impact"
+                    name="confirm_impact"
+                    required
+                  />
+                  <FieldLabel htmlFor="confirm-impact">
+                    {t(
+                      "已了解影响，确认停用",
+                      "I understand the impact and confirm disabling",
+                    )}
+                  </FieldLabel>
+                </Field>
+              </>
             )}
           </FieldGroup>
           {(validation || error) && (

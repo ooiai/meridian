@@ -50,6 +50,8 @@ for bad in (
     dict(logins=["observer", "observer"]),
     dict(scopes=[dict(a, environment=b["environment"])]),
     dict(capabilities=[]),
+    dict(capabilities=["publish"]),
+    dict(capabilities=["read", "rollback"]),
     dict(hours=721),
     dict(logins=["observer", "nonexistent"]),
 ):

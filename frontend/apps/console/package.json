@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite dev",
+    "routes": "sh scripts/generate-routes.sh",
+    "dev": "pnpm routes && vite dev",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
     "start": "node scripts/serve.mjs",

@@ -1,6 +1,8 @@
+import { ResourceManager, RoleManager } from "./resource-manager";
 import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
+  ArchiveRestore,
   ArrowLeft,
   ArrowUpRight,
   ChevronRight,
@@ -52,6 +54,7 @@ import {
   TableCell,
 } from "@/shared/ui/table";
 import { Spinner } from "@/shared/ui/spinner";
+import { Tabs, TabsList, TabsTrigger } from "@/shared/ui/tabs";
 import { PasswordDialog, VerificationCancelled } from "./password-dialog";
 import { useWrite } from "./protected-writes";
 import { BatchGrant } from "./batch-grant";
@@ -59,7 +62,17 @@ import { Administration, capabilities } from "./administration";
 import { useConfirmation } from "./confirmation";
 import { localTime, recordLabel } from "./records";
 
-type Project = {
+export type ResourceInfo = {
+  id: string;
+  name: string;
+  display_name: string;
+  description: string;
+  enabled: boolean;
+  archived?: boolean;
+  production?: boolean;
+};
+export type Project = ResourceInfo & {
+  owner?: string;
   id: string;
   name: string;
   epoch: string;
@@ -75,6 +88,11 @@ type Member = {
   created: string;
 };
 type Cluster = Omit<Target, "capabilities"> & {
+  archived: boolean;
+  active: boolean;
+  display_name: string;
+  description: string;
+  credentials: number;
   enabled: boolean;
   version: string | null;
   pending: boolean;
@@ -88,6 +106,14 @@ type Grant = {
 };
 export type DirectoryData = {
   projects: Project[];
+  environments: (ResourceInfo & { project: string })[];
+  applications: (ResourceInfo & { project: string })[];
+  templates: {
+    id: string;
+    revision: string;
+    name: string;
+    capabilities: string[];
+  }[];
   members: Member[];
   clusters: Cluster[];
   grants: Grant[];
@@ -208,6 +234,7 @@ export function Directory({
   const [batch, setBatch] = useState(false);
   const [task, setTask] = useState<Task>();
   const [search, filter] = useState("");
+  const [archived, setArchived] = useState(false);
   const [page, turn] = useState(0);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<"ok" | "error">();
@@ -260,6 +287,10 @@ export function Directory({
   const member = !projects
     ? data.members.find((m) => m.id === detail)
     : undefined;
+  const showArchiveFilter = projects && !project && session.admin;
+  const archivedCount = showArchiveFilter
+    ? data.projects.filter((p) => p.archived).length
+    : 0;
   const memberAction = (m: Member, op: string) => ({
     op,
     member_id: m.id,
@@ -279,7 +310,11 @@ export function Directory({
   const canGrant =
     enabledUsers.size > 0 && data.clusters.some((c) => c.enabled);
   const role = (m: Member) =>
-    m.admin ? t("平台管理员", "Administrator") : t("普通成员", "Member");
+    m.admin
+      ? t("平台管理员", "Administrator")
+      : data.projects.some((p) => p.owner === m.id)
+        ? t("项目管理员", "Project owner")
+        : t("普通成员", "Member");
   const grant = (login?: string, cluster?: string) =>
     setTask({ kind: "grant", login, cluster });
   const view = (id: string) => (
@@ -321,7 +356,22 @@ export function Directory({
               {c.production ? t(" · 生产", " · Production") : ""}
             </Badge>,
             c.application,
-            c.cluster,
+            <div className="flex flex-wrap gap-1">
+              {c.display_name && c.display_name + " · "}
+              {c.cluster}
+              {!c.enabled && (
+                <Badge variant="outline">
+                  {c.archived
+                    ? t("已归档", "Archived")
+                    : t("已停用", "Disabled")}
+                </Badge>
+              )}
+              {c.review && (
+                <Badge variant="secondary">
+                  {t("需审核", "Review required")}
+                </Badge>
+              )}
+            </div>,
             <div className="flex flex-wrap gap-2">
               {c.version ? "v" + c.version : t("未发布", "Unpublished")}
               {c.pending && (
@@ -437,7 +487,10 @@ export function Directory({
       created,
       action,
     ];
-    rows = data.projects.map((p) => {
+    const visible = data.projects.filter(
+      (p) => !!p.archived === (showArchiveFilter && archived),
+    );
+    rows = visible.map((p) => {
       const list = data.clusters.filter((c) => c.scope.project === p.id);
       const members = new Set(
         active
@@ -446,18 +499,62 @@ export function Directory({
       );
       return {
         id: p.id,
-        search: [p.name, ...list.map(pathOf), ...members].join(" "),
+        search: [
+          p.name,
+          p.display_name,
+          p.description,
+          ...list.map(pathOf),
+          ...members,
+        ].join(" "),
         cells: [
-          <strong>{p.name}</strong>,
+          <strong>
+            {p.display_name ? p.display_name + " · " : ""}
+            {p.name}
+          </strong>,
           <Badge variant={p.enabled ? "secondary" : "outline"}>
-            {p.enabled ? t("启用", "Enabled") : t("冻结", "Frozen")}
+            {p.archived
+              ? t("已归档", "Archived")
+              : p.enabled
+                ? t("启用", "Enabled")
+                : t("冻结", "Frozen")}
           </Badge>,
-          new Set(list.map((c) => c.environment)).size,
-          new Set(list.map((c) => c.application)).size,
+          data.environments?.filter((e) => e.project === p.id).length,
+          data.applications?.filter((a) => a.project === p.id).length,
           list.length,
           members.size,
           localTime(p.created),
-          view(p.id),
+          p.archived && session.admin ? (
+            <div className="flex flex-wrap justify-end gap-2">
+              {view(p.id)}
+              <Button
+                size="sm"
+                disabled={busy}
+                onClick={() =>
+                  change(
+                    t(
+                      `恢复项目「${p.name}」？仍有效的授权将重新生效。`,
+                      `Restore project “${p.name}”? Valid grants will resume.`,
+                    ),
+                    {
+                      deployment: session.deployment,
+                      op: "restore",
+                      kind: "project",
+                      project_id: p.id,
+                      id: p.id,
+                      expected_epoch: p.epoch,
+                      confirm_impact: true,
+                    },
+                    "config/resource",
+                  )
+                }
+              >
+                <ArchiveRestore data-icon="inline-start" />
+                {t("恢复归档", "Restore")}
+              </Button>
+            </div>
+          ) : (
+            view(p.id)
+          ),
         ],
       };
     });
@@ -475,17 +572,23 @@ export function Directory({
       const list = active
         .filter((g) => g.login === m.login)
         .map((g) => clusters.get(g.cluster)!);
-      const names = [...new Set(list.map((c) => c.project))];
+      const owned = data.projects.filter((p) => p.owner === m.id && p.enabled);
+      const names = [
+        ...new Set([
+          ...list.map((c) => c.project),
+          ...owned.map((p) => p.name),
+        ]),
+      ];
       return {
         id: m.login,
         search: [m.login, role(m), ...names].join(" "),
         cells: [
           <strong>{m.login}</strong>,
           role(m),
-          <Badge variant={list.length ? "secondary" : "outline"}>
+          <Badge variant={names.length ? "secondary" : "outline"}>
             {!m.enabled
               ? t("停用", "Disabled")
-              : list.length
+              : names.length
                 ? t("已授权", "Granted")
                 : t("未授权", "Unassigned")}
           </Badge>,
@@ -609,6 +712,18 @@ export function Directory({
             <RotateCw />
           </Button>
           {project && (
+            <ResourceManager
+              project={project}
+              data={data}
+              session={session}
+              zh={zh}
+              done={done}
+            />
+          )}
+          {!projects && !member && session.admin && (
+            <RoleManager data={data} session={session} zh={zh} done={done} />
+          )}
+          {project && session.admin && !project.archived && (
             <Button
               variant="outline"
               disabled={busy}
@@ -640,42 +755,48 @@ export function Directory({
                 : t("解冻项目", "Unfreeze")}
             </Button>
           )}
-          {member && !member.admin && member.login !== session.login && (
-            <>
-              <Button
-                variant="outline"
-                disabled={busy}
-                onClick={() => setAccount(member)}
-              >
-                {t("重置密码", "Reset password")}
-              </Button>
-              <Button
-                variant={member.enabled ? "destructive" : "outline"}
-                disabled={busy}
-                onClick={() =>
-                  change(
-                    member.login +
-                      "\n" +
-                      (member.enabled
-                        ? t(
-                            "停用后立即结束所有会话并禁止登录，已有授权将保留。",
-                            "Disable login and end all sessions? Grants will be retained.",
-                          )
-                        : t(
-                            "重新启用后，未过期的授权将恢复。请先核对下方权限。",
-                            "Re-enable login and restore unexpired grants? Review the permissions below first.",
-                          )),
-                    memberAction(member, member.enabled ? "disable" : "enable"),
-                    "auth/manage",
-                  )
-                }
-              >
-                {member.enabled
-                  ? t("停用账号", "Disable account")
-                  : t("启用账号", "Enable account")}
-              </Button>
-            </>
-          )}
+          {session.admin &&
+            member &&
+            !member.admin &&
+            member.login !== session.login && (
+              <>
+                <Button
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => setAccount(member)}
+                >
+                  {t("重置密码", "Reset password")}
+                </Button>
+                <Button
+                  variant={member.enabled ? "destructive" : "outline"}
+                  disabled={busy}
+                  onClick={() =>
+                    change(
+                      member.login +
+                        "\n" +
+                        (member.enabled
+                          ? t(
+                              "停用后立即结束所有会话并禁止登录，已有授权将保留。",
+                              "Disable login and end all sessions? Grants will be retained.",
+                            )
+                          : t(
+                              "重新启用后，未过期的授权将恢复。请先核对下方权限。",
+                              "Re-enable login and restore unexpired grants? Review the permissions below first.",
+                            )),
+                      memberAction(
+                        member,
+                        member.enabled ? "disable" : "enable",
+                      ),
+                      "auth/manage",
+                    )
+                  }
+                >
+                  {member.enabled
+                    ? t("停用账号", "Disable account")
+                    : t("启用账号", "Enable account")}
+                </Button>
+              </>
+            )}
           {!projects && !member && (
             <Button
               variant="outline"
@@ -685,7 +806,7 @@ export function Directory({
               {t("批量权限", "Bulk access")}
             </Button>
           )}
-          {!projects && !member && (
+          {session.admin && !projects && !member && (
             <Button onClick={() => setAccount("create")}>
               <UserPlus data-icon="inline-start" />
               {t("新建成员", "New member")}
@@ -693,7 +814,7 @@ export function Directory({
           )}
           {projects ? (
             <Button
-              disabled={project && !project.enabled}
+              disabled={project ? !project.enabled : !session.admin}
               onClick={() => setTask({ kind: "create", project })}
             >
               <Plus data-icon="inline-start" />
@@ -722,12 +843,14 @@ export function Directory({
           <span>
             {created} · {localTime(member.created)}
           </span>
-          <AccountActivity
-            scopeKey={scopeKey}
-            member={member}
-            csrf={session.csrf}
-            zh={zh}
-          />
+          {session.admin && (
+            <AccountActivity
+              scopeKey={scopeKey}
+              member={member}
+              csrf={session.csrf}
+              zh={zh}
+            />
+          )}
         </div>
       )}
       {status && (
@@ -745,8 +868,33 @@ export function Directory({
       <Card>
         <CardHeader className="flex flex-col gap-4">
           <CardDescription>{description}</CardDescription>
-          <div className="flex w-full items-center gap-3">
-            <InputGroup className="max-w-md">
+          <div className="flex w-full flex-wrap items-center gap-3">
+            {showArchiveFilter && (
+              <Tabs
+                value={archived ? "archived" : "current"}
+                onValueChange={(value) => {
+                  setArchived(value === "archived");
+                  turn(0);
+                  setStatus(undefined);
+                }}
+              >
+                <TabsList
+                  aria-label={t("项目归档状态", "Project archive status")}
+                >
+                  <TabsTrigger value="current">
+                    {t("未归档", "Unarchived")}
+                    <Badge variant="outline">
+                      {data.projects.length - archivedCount}
+                    </Badge>
+                  </TabsTrigger>
+                  <TabsTrigger value="archived">
+                    {t("已归档", "Archived")}
+                    <Badge variant="outline">{archivedCount}</Badge>
+                  </TabsTrigger>
+                </TabsList>
+              </Tabs>
+            )}
+            <InputGroup className="max-w-md flex-1 basis-56">
               <InputGroupAddon>
                 <Search />
               </InputGroupAddon>
@@ -760,10 +908,12 @@ export function Directory({
                 }}
               />
             </InputGroup>
-            <Badge variant="outline">
-              {projects ? <FolderKanban /> : <UsersRound />}
-              {matches.length} / {rows.length}
-            </Badge>
+            {(!showArchiveFilter || search.trim()) && (
+              <Badge variant="outline">
+                {projects ? <FolderKanban /> : <UsersRound />}
+                {matches.length} / {rows.length}
+              </Badge>
+            )}
           </div>
         </CardHeader>
         <CardContent className="@container/records px-0">
@@ -801,7 +951,9 @@ export function Directory({
                   ? t("没有匹配的记录", "No matching records")
                   : member
                     ? t("尚未分配集群权限", "No cluster grants")
-                    : t("暂无记录", "No records")}
+                    : showArchiveFilter && archived
+                      ? t("暂无已归档项目", "No archived projects")
+                      : t("暂无记录", "No records")}
               </EmptyTitle>
             </Empty>
           )}

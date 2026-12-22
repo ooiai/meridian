@@ -174,7 +174,12 @@ rule = dict(
     minutes=0,
 )
 write("save-rule", dict(rule, channels=["other"]), 422)
+paused = dict(id=ids[2], name="webhook", kind="webhook", enabled=False, url="")
+write("save-channel", paused)
+write("save-rule", dict(rule, channels=[ids[2]]), 422)
+write("save-channel", dict(paused, enabled=True))
 rule["id"] = write("save-rule", rule)["id"]
+write("save-channel", paused, 422)
 write("delete-channel", dict(id=ids[0]), 409)
 
 

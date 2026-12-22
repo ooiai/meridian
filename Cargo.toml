@@ -5,12 +5,12 @@ resolver = "2"
 
 # Only the two Rust SDK packages inherit this release version.
 [workspace.package]
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 repository = "https://github.com/ooiai/meridian"
 
 [workspace.dependencies]
-meridian-protocol = { package = "meridian-config-protocol", version = "=0.1.2", path = "sdk/rust/meridian-protocol" }
+meridian-protocol = { package = "meridian-config-protocol", version = "=0.1.3", path = "sdk/rust/meridian-protocol" }
 meridian-domain = { path = "backend/crates/domain" }
 meridian-infra = { path = "backend/crates/infra" }
 meridian-http = { path = "backend/crates/api-http" }

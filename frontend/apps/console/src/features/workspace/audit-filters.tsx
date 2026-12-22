@@ -34,6 +34,11 @@ import {
 import { recordLabel } from "./records";
 
 const actions = [
+  "schedule",
+  "resource",
+  "incident",
+  "auto-renew",
+  "renewal-policy",
   "create",
   "publish",
   "activate",

@@ -83,7 +83,10 @@ export function Administration({
   const [env, setEnv] = useState("");
   const existing = available.filter((c) => c.scope.project === project?.id);
   const templates = existing.filter((c) => c.application === app);
-  const environment = existing.find((c) => c.environment === env);
+  const environment =
+    directory.environments?.find(
+      (e) => e.project === project?.id && e.name === env,
+    ) ?? existing.find((c) => c.environment === env);
   const title = create
     ? project
       ? zh
@@ -265,7 +268,7 @@ export function Administration({
                 </FieldGroup>
                 <Field orientation="horizontal">
                   <Checkbox
-                    key={env + (environment?.scope.environment ?? "")}
+                    key={env + String(environment?.production)}
                     name="production"
                     id="production"
                     defaultChecked={environment?.production}
@@ -400,6 +403,7 @@ export function Administration({
                 <GrantFields
                   key={login + "/" + cluster}
                   zh={zh}
+                  templates={directory.templates}
                   granted={grant?.capabilities}
                 />
               </FieldGroup>
@@ -434,42 +438,123 @@ export function Administration({
   );
 }
 
+function effectivePermissions(requested: string[]) {
+  const effective = new Set(requested);
+  if (effective.has("rollback")) effective.add("publish");
+  if (requested.some((c) => c !== "audit")) effective.add("read");
+  return effective;
+}
 export function GrantFields({
   zh,
   granted,
   batch = false,
+  templates = [],
+  roleEditor = false,
 }: {
   zh: boolean;
   granted?: string[];
   batch?: boolean;
+  templates?: DirectoryData["templates"];
+  roleEditor?: boolean;
 }) {
+  const [requested, setRequested] = useState(granted ?? []);
+  const effective = effectivePermissions(requested);
+  const presets = [
+    {
+      id: "developer",
+      name: zh ? "开发人员" : "Developer",
+      capabilities: ["read", "publish"],
+    },
+    {
+      id: "publisher",
+      name: zh ? "发布人员" : "Publisher",
+      capabilities: ["read", "publish", "rollback"],
+    },
+    {
+      id: "operator",
+      name: zh ? "运维人员" : "Operations",
+      capabilities: ["read", "issue"],
+    },
+    {
+      id: "reviewer",
+      name: zh ? "审核人员" : "Reviewer",
+      capabilities: ["read", "activate"],
+    },
+    {
+      id: "auditor",
+      name: zh ? "审计人员" : "Auditor",
+      capabilities: ["audit"],
+    },
+    { id: "viewer", name: zh ? "访客" : "Viewer", capabilities: ["read"] },
+    ...templates,
+  ];
+  const [preset, setPreset] = useState("custom");
   return (
     <>
-      {" "}
       <Field>
-        <FieldLabel htmlFor="hours">
-          {zh ? "有效小时" : "Valid hours"}
+        <FieldLabel htmlFor="role-select">
+          {zh ? "角色模板" : "Role template"}
         </FieldLabel>
-        <Input
-          id="hours"
-          type="number"
-          name="hours"
-          min="1"
-          max="720"
-          defaultValue={24}
-          required
-        />
+        <Select
+          value={preset}
+          onValueChange={(id) => {
+            setPreset(id);
+            const selected = presets.find((x) => x.id === id);
+            if (selected) setRequested(selected.capabilities);
+          }}
+        >
+          <SelectTrigger id="role-select">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectGroup>
+              <SelectItem value="custom">
+                {zh ? "自定义权限" : "Custom permissions"}
+              </SelectItem>
+              {presets.map((r) => (
+                <SelectItem key={r.id} value={r.id}>
+                  {r.name}
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          </SelectContent>
+        </Select>
       </Field>
+      {!roleEditor && (
+        <Field>
+          <FieldLabel htmlFor="hours">
+            {zh ? "有效小时" : "Valid hours"}
+          </FieldLabel>
+          <Input
+            id="hours"
+            type="number"
+            name="hours"
+            min="1"
+            max="720"
+            defaultValue={24}
+            required
+          />
+        </Field>
+      )}
       <FieldSet>
         <FieldLegend>{zh ? "权限" : "Permissions"}</FieldLegend>
         <FieldDescription>
-          {batch
+          {roleEditor
             ? zh
-              ? "将替换所选范围内的全部原授权及到期时间，须至少选择一项权限。"
-              : "Replace all grants and expirations in the selection. Choose at least one permission."
-            : zh
-              ? "有效期为 1 至 720 小时。保存会替换现有权限及到期时间，全部留空将撤销授权。"
-              : "Saving replaces access on this cluster. Leave all unchecked to revoke access."}
+              ? "模板仅用于填充权限，更新模板不会修改已有授权。"
+              : "Templates fill permissions without changing existing grants."
+            : batch
+              ? zh
+                ? "将替换所选范围内的全部原授权及到期时间，须至少选择一项权限。"
+                : "Replace all grants and expirations in the selection. Choose at least one permission."
+              : zh
+                ? "有效期为 1 至 720 小时。保存会替换现有权限及到期时间，全部留空将撤销授权。"
+                : "Saving replaces access on this cluster. Leave all unchecked to revoke access."}
+        </FieldDescription>
+        <FieldDescription>
+          {zh
+            ? "系统会勾选所需权限。取消读取会同时取消依赖它的权限，取消发布会同时取消恢复。"
+            : "Required permissions are selected automatically. Clearing read or publish also clears dependent permissions."}
         </FieldDescription>
         <FieldGroup className="grid grid-cols-2 gap-2">
           {capabilities.map(([cap, cn, en]) => (
@@ -479,11 +564,27 @@ export function GrantFields({
                   id={cap}
                   name="cap"
                   value={cap}
-                  defaultChecked={granted?.includes(cap)}
+                  checked={effective.has(cap)}
+                  onCheckedChange={(value) => {
+                    setPreset("custom");
+                    if (value === true) setRequested([...requested, cap]);
+                    else
+                      setRequested(
+                        requested.filter(
+                          (c) =>
+                            c !== cap &&
+                            !(cap === "read" && c !== "audit") &&
+                            !(cap === "publish" && c === "rollback"),
+                        ),
+                      );
+                  }}
                 />
                 <span className="flex min-w-0 flex-col gap-0.5 wrap-anywhere">
                   {zh ? cn : en}
                   <code className="text-xs text-muted-foreground">{cap}</code>
+                  {effective.has(cap) && !requested.includes(cap) && (
+                    <span>{zh ? "自动包含" : "Included"}</span>
+                  )}
                 </span>
               </Field>
             </FieldLabel>

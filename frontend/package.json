@@ -4,7 +4,7 @@
   "packageManager": "pnpm@12.29.0",
   "scripts": {
     "dev:console": "pnpm --filter @ooiai/meridian-console dev",
-    "build": "turbo run build",
+    "build": "pnpm --filter @ooiai/meridian-console routes && turbo run build",
     "typecheck": "turbo run typecheck"
   },
   "devDependencies": {

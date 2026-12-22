@@ -46,7 +46,9 @@ impl Service {
         ensure!(req.deployment == self.deployment, "forbidden");
         let c = req.scope.cluster.parse::<i64>()?;
         let r = sqlx::query(&format!(
-            "SELECT c.*, k.public_id FROM ({ACTIVE}) c
+            "SELECT c.*, k.public_id,
+               (SELECT release_id FROM release_plans WHERE release_id=c.pending_release_id
+                   AND state='canary' AND $2=ANY(targets)) pilot FROM ({CLUSTER}) c
             JOIN clients l ON l.cluster_id=c.id
             JOIN client_credentials k ON k.client_id=l.id
             WHERE l.enabled AND l.instance_id=$2 AND k.digest=$3 AND k.revoked_at
@@ -59,6 +61,7 @@ impl Service {
         .await?
         .context("unauthorized")?;
         ensure!(req.scope == scope(&r), "forbidden");
+        ensure!(r.get::<bool, _>("project_enabled"), "project_frozen");
         Ok(r)
     }
     pub async fn machine(
@@ -87,7 +90,8 @@ impl Service {
                 return Ok(result);
             }
             let current = r
-                .get::<Option<i64>, _>("current_release_id")
+                .get::<Option<i64>, _>("pilot")
+                .or_else(|| r.get("current_release_id"))
                 .context("unpublished")?;
             let meta = sqlx::query(
                 "SELECT version,schema_id FROM config_releases WHERE id=$1 AND cluster_id=$2",
@@ -112,10 +116,13 @@ impl Service {
                         "SELECT 1
             FROM config_releases r
             JOIN release_events e ON r.id=e.release_id
-            WHERE cluster_id=$1 AND version=$2 AND e.action='activated'",
+            WHERE cluster_id=$1 AND version=$2 AND (e.action='activated' OR
+              EXISTS(SELECT FROM release_plans p WHERE p.release_id=r.id AND $3=ANY(p.targets)
+                 AND p.state IN ('canary','cancelled')))",
                     )
                     .bind(c)
                     .bind(n.parse::<i64>()?)
+                    .bind(&req.instance)
                     .fetch_one(&mut *tx)
                     .await?;
                 }

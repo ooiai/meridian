@@ -5,6 +5,7 @@
     "types": ["vite/client", "node"],
     "module": "ESNext",
     "moduleResolution": "bundler",
+    "resolveJsonModule": true,
     "paths": { "@/*": ["./src/*"] },
     "jsx": "react-jsx",
     "strict": true,

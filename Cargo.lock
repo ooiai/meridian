@@ -1093,7 +1093,7 @@ dependencies = [
 
 [[package]]
 name = "meridian-config-client"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "hex",
@@ -1108,7 +1108,7 @@ dependencies = [
 
 [[package]]
 name = "meridian-config-protocol"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "serde",
  "serde_json",

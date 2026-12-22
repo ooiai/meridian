@@ -138,7 +138,14 @@ test("member grants require confirmation and submit only selected permissions", 
   await page.getByRole("button", { name: "添加授权" }).click();
   const dialog = page.getByRole("dialog");
   await choose(page, "成员账号", "viewer");
-  await dialog.getByRole("checkbox", { name: "read" }).check();
+  const permission = (name: string) => dialog.getByRole("checkbox", { name });
+  await permission("rollback").check();
+  await expect(permission("publish")).toBeChecked();
+  await expect(permission("read")).toBeChecked();
+  await permission("read").uncheck();
+  await expect(permission("rollback")).not.toBeChecked();
+  await expect(permission("publish")).not.toBeChecked();
+  await permission("read").check();
   await dialog.getByRole("checkbox", { name: "audit" }).check();
   await dialog.getByRole("button", { name: "确认" }).click();
   const confirm = page.getByRole("alertdialog");
@@ -374,4 +381,135 @@ test("release state, contract restrictions and audit detail stay distinct", asyn
   await expect(dialog).toContainText("发布 ID");
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
+});
+
+test("activation review shows candidate and impact without import access", async ({
+  page,
+}) => {
+  await page.route("**/apiv1/auth/session", (route) =>
+    route.fulfill({
+      json: {
+        ...session,
+        admin: false,
+        items: [{ ...session.items[0], capabilities: ["read", "activate"] }],
+      },
+    }),
+  );
+  await page.route("**/apiv1/config/current", (route) =>
+    route.fulfill({
+      json: {
+        ...config,
+        pending: "20",
+        proposed: {
+          version: "2",
+          author: "developer",
+          reason: "Move traffic",
+          mode: "coordinated",
+          compatibility: "compatible",
+          structure: [],
+          changes: [
+            {
+              path: "runtime.region",
+              kind: "changed",
+              before: "west",
+              after: "east",
+            },
+            { path: "db.address", kind: "changed", redacted: true },
+          ],
+        },
+      },
+    }),
+  );
+  await page.route("**/apiv1/config/instances", (route) =>
+    route.fulfill({
+      json: { items: [{ instance: "worker-3", status: "active" }] },
+    }),
+  );
+  await page.reload();
+  await expect(page.getByText("Move traffic")).toBeVisible();
+  await expect(page.getByText(/worker-3/)).toBeVisible();
+  await expect(page.locator("ins")).toContainText("east");
+  await expect(page.getByText(/内容已脱敏/)).toBeVisible();
+  const activate = page.getByRole("button", { name: "激活", exact: true });
+  await expect(activate).toBeDisabled();
+  await page.getByLabel("确认旧服务和任务已排空").check();
+  await activate.click();
+  await expect(page.getByRole("alertdialog")).toContainText("Move traffic");
+});
+
+test("preview gives field path, size limit and trace", async ({ page }) => {
+  await page.route("**/apiv1/config/preview", (route) =>
+    route.fulfill({
+      status: 422,
+      json: {
+        error_key: "errors.biz.meridian.set_size",
+        field: "runtime",
+        trace_id: "trace-example",
+      },
+    }),
+  );
+  await page.getByRole("checkbox", { name: "enabled" }).check();
+  await page.getByLabel("变更原因").fill("preview");
+  await page.getByRole("button", { name: "预览变更" }).click();
+  await expect(page.getByRole("alert")).toContainText(
+    /runtime.*256 KiB.*trace-example/,
+  );
+});
+
+test("project list separates archived projects from frozen projects before paging", async ({
+  page,
+}) => {
+  const projects = Array.from({ length: 13 }, (_, i) => ({
+    id: String(i + 1),
+    name: "archived-" + (i + 1),
+    archived: true,
+    enabled: false,
+    created: "2026-01-01T00:00:00Z",
+  }));
+  await page.route("**/apiv1/config/directory", (route) =>
+    route.fulfill({
+      json: {
+        projects: [
+          ...projects,
+          { ...projects[0], id: "14", name: "frozen", archived: false },
+          {
+            ...projects[0],
+            id: "15",
+            name: "live",
+            archived: false,
+            enabled: true,
+          },
+        ],
+        clusters: [],
+        members: [],
+        grants: [],
+      },
+    }),
+  );
+  await page.getByRole("button", { name: "项目管理" }).click();
+  const rows = page.locator("tbody tr");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toContainText("冻结");
+  const archived = page.getByRole("tab", { name: /已归档/ });
+  await expect(archived).toContainText("13");
+  await archived.click();
+  await expect(rows).toHaveCount(12);
+  await page.getByRole("button", { name: "下一页" }).click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText("archived-13");
+  const search = page.getByPlaceholder("搜索项目、环境、应用、集群或成员");
+  await search.fill("live");
+  await expect(page.getByText("没有匹配的记录")).toBeVisible();
+  await search.clear();
+  await page.getByRole("tab", { name: /未归档/ }).click();
+  await expect(rows).toHaveCount(2);
+  await archived.click();
+  await expect(rows.first()).toContainText("archived-1");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(
+    rows.first().getByRole("button", { name: "恢复归档" }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
 });

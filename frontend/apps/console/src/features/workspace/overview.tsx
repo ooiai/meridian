@@ -54,7 +54,7 @@ export function Overview({
     queryFn: ({ signal }: { signal: AbortSignal }) =>
       api<Page>(
         "config/" + kind,
-        { cluster_id: id, summary: kind === "clients" || undefined },
+        { cluster_id: id, summary: true },
         session.csrf,
         signal,
       ),
@@ -66,9 +66,9 @@ export function Overview({
   const instances = useQuery(query("instances"));
   const current = history.data?.version;
   const items = instances.data?.items;
-  const active = items?.filter(
-    (r) => r.status === "active" && r.applied === current,
-  ).length;
+  const active =
+    instances.data?.stats?.active ??
+    items?.filter((r) => r.status === "active" && r.applied === current).length;
   const facts = [
     {
       label: t.current,
@@ -83,7 +83,9 @@ export function Overview({
     },
     {
       label: zh ? "已应用当前版本" : "On current version",
-      value: items ? active + " / " + items.length : "—",
+      value: items
+        ? active + " / " + (instances.data?.stats?.total ?? items.length)
+        : "—",
       icon: Radio,
     },
     {

@@ -1,3 +1,5 @@
+import { Operations } from "./operations";
+import { AlertCenter } from "./alert-center";
 import { Alert, AlertDescription } from "@/shared/ui/alert";
 import { Button } from "@/shared/ui/button";
 import { Empty, EmptyTitle } from "@/shared/ui/empty";
@@ -134,6 +136,24 @@ export function Workspace(props: Props) {
       location.replace(url);
     }
   }, [forbidden]);
+  const providers = useQuery({
+    queryKey: ["providers"],
+    enabled: auth.isError && !forbidden,
+    queryFn: ({ signal }) =>
+      api<{ sso: boolean }>("auth/providers", {}, "", signal),
+    retry: false,
+  });
+  const [ssoBusy, begin] = useState(false);
+  async function startSso() {
+    begin(true);
+    try {
+      const { url } = await api<{ url: string }>("auth/start");
+      location.assign(url);
+    } catch {
+      setFailure("serviceError");
+      begin(false);
+    }
+  }
   const [password, setPassword] = useState<"edit" | "saved">();
   const [logoutFailed, setLogoutFailed] = useState(false);
   const { confirmAction, confirmation, dismiss } = useConfirmation(
@@ -153,6 +173,7 @@ export function Workspace(props: Props) {
   const key = [
     s?.login,
     s?.admin,
+    s?.owner,
     s?.csrf.slice(0, 8),
     target?.scope.cluster,
     target?.epoch,
@@ -225,7 +246,8 @@ export function Workspace(props: Props) {
   }
   const active =
     props.tab === "schema" || props.tab === "source" ? "current" : props.tab;
-  const global = active === "projects" || active === "members";
+  const global =
+    active === "projects" || active === "members" || active === "operations";
   const switchTo = (id: string, tab: Tab) => {
     if (tab === props.tab && !props.detail && id === target?.scope.cluster)
       return;
@@ -338,6 +360,16 @@ export function Workspace(props: Props) {
                 </InputGroupAddon>
               </InputGroup>
             </Field>
+            {!loginError &&
+              new URLSearchParams(location.search).get("sso") === "failed" && (
+                <Alert variant="destructive">
+                  <AlertDescription>
+                    {lang === "zh"
+                      ? "企业登录未完成，请重试或检查账号绑定。"
+                      : "Sign-in failed. Retry or check your account mapping."}
+                  </AlertDescription>
+                </Alert>
+              )}
             {loginError && (
               <Alert variant="destructive">
                 <AlertDescription>{loginError}</AlertDescription>
@@ -347,6 +379,17 @@ export function Workspace(props: Props) {
               {t.signin}
               <ArrowRight data-icon="inline-end" />
             </Button>
+            {providers.data?.sso && (
+              <Button
+                type="button"
+                size="lg"
+                variant="outline"
+                disabled={ssoBusy || forbidden}
+                onClick={() => void startSso()}
+              >
+                {lang === "zh" ? "企业单点登录" : "Single sign-on"}
+              </Button>
+            )}
           </FieldGroup>
         </form>
       </div>
@@ -385,8 +428,11 @@ export function Workspace(props: Props) {
                           ([id]) =>
                             ids.some((key) => key === id) &&
                             (s.admin ||
+                              (s.owner &&
+                                (id === "members" || id === "projects")) ||
                               (id !== "projects" &&
                                 id !== "members" &&
+                                id !== "operations" &&
                                 id !== "notifications")),
                         )
                         .map(([id, zh, label, Icon]) => (
@@ -397,6 +443,7 @@ export function Workspace(props: Props) {
                             active={id === active}
                             disabled={
                               id !== "overview" &&
+                              id !== "operations" &&
                               id !== "projects" &&
                               id !== "members" &&
                               !target?.capabilities.includes(
@@ -559,8 +606,20 @@ export function Workspace(props: Props) {
           session={s}
           zh={lang === "zh"}
         >
-          {props.tab === "projects" || props.tab === "members" ? (
+          {props.tab === "operations" ? (
             s.admin ? (
+              <Operations session={s} scopeKey={key} zh={lang === "zh"} />
+            ) : (
+              <Empty>
+                <EmptyTitle>
+                  {lang === "zh"
+                    ? "需要平台管理员权限"
+                    : "Administrator access required"}
+                </EmptyTitle>
+              </Empty>
+            )
+          ) : props.tab === "projects" || props.tab === "members" ? (
+            s.admin || s.owner ? (
               <Directory
                 key={s.login + s.csrf.slice(0, 8) + props.tab + props.detail}
                 detail={props.detail}
@@ -606,6 +665,20 @@ export function Workspace(props: Props) {
                 </p>
               )}
             </Empty>
+          ) : props.tab === "alerts" ? (
+            target?.capabilities.includes("read") ? (
+              <AlertCenter
+                key={key}
+                scopeKey={key}
+                session={s}
+                target={target}
+                zh={lang === "zh"}
+              />
+            ) : (
+              <Empty>
+                <EmptyTitle>{t.unassigned}</EmptyTitle>
+              </Empty>
+            )
           ) : props.tab === "notifications" ? (
             s.admin && target?.capabilities.includes("read") ? (
               <Notifications
@@ -638,6 +711,7 @@ export function Workspace(props: Props) {
               tab={props.tab}
               navigate={(tab) => switchTo(target.scope.cluster, tab)}
               target={target}
+              sources={s.items}
               deployment={s.deployment}
               admin={s.admin}
               csrf={s.csrf}

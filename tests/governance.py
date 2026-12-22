@@ -9,6 +9,14 @@ import secrets
 
 s = session("developer")
 other = session("observer")
+for path in (
+    "config/import", "config/credential", "config/issue", "config/secret",
+    "config/unknown", "auth/unknown", "internal/v1/config/get",
+):
+    assert s.post(base + "/" + path, json={}, timeout=5).status_code == 404, path
+assert s.post(base + "/auth/callback", json={}, timeout=5).status_code == 405
+assert s.get(base + "/config/operations", timeout=5).status_code == 405
+print("PASS management router rejects unregistered, machine and wrong-method requests")
 name = "production-" + request()[:6]
 project = json.loads(Path("examples/project.json").read_text())
 project.update(
@@ -38,7 +46,8 @@ admin(
 )
 admin(other, "current", dict(cluster_id=c), 403)
 print("PASS production read-only owner, admin boundary and grant cancellation")
-scope = bootstrap(s, "lifecycle-" + request()[:6])
+lifecycle = "lifecycle-" + request()[:6]
+scope = bootstrap(s, lifecycle)
 c = scope["cluster"]
 
 
@@ -79,6 +88,8 @@ credential("revoke", public_id=original["public_id"])
 assert fetch(original).status_code == 401
 snap = fetch(candidate).json()
 snap["sets"]["db"]["address"] = request()
+snap["sets"]["mail"]["title"] = "Candidate"
+snap["sets"]["mail"]["key"] = request()
 v = dict(
     expected_release_id=snap["release_id"],
     cluster_id=c,
@@ -90,6 +101,16 @@ v["preview_token"] = cli("preview", v)["preview_token"]
 pending = cli("publish", v)
 assert pending["event"] == "prepared"
 assert fetch(candidate).json()["sets"] != snap["sets"]
+reviewer = dict(op="grant", project=lifecycle, cluster_id=c, login="observer")
+cli("provision", dict(reviewer, capabilities=["read", "activate"]))
+admin(s, "provision", dict(reviewer, hours=24, capabilities=["publish"]), 422)
+review = admin(other, "current", dict(cluster_id=c))["proposed"]
+assert review["reason"] == v["reason"] and review["author"] == "developer"
+assert review["compatibility"] == "compatible"
+assert "Candidate" in str(review["changes"])
+assert snap["sets"]["db"]["address"] not in str(review)
+assert snap["sets"]["mail"]["key"] not in str(review)
+cli("provision", dict(reviewer, capabilities=[]))
 decision = dict(
     cluster_id=c,
     pending_id=pending["release_id"],
@@ -129,6 +150,12 @@ admin(s, "provision", dict(freeze, expected_epoch=project_epoch()))
 admin(other, "schema", dict(cluster_id=target["scope"]["cluster"]), 403)
 admin(s, "provision", dict(freeze, op="unfreeze", expected_epoch=project_epoch()))
 admin(other, "schema", dict(cluster_id=target["scope"]["cluster"]))
+freeze_lifecycle = dict(op="freeze", project=lifecycle, login="developer")
+cli("provision", freeze_lifecycle)
+assert fetch(candidate).status_code == 423
+assert fetch(original).status_code == 401
+cli("provision", dict(freeze_lifecycle, op="unfreeze"))
+assert fetch(candidate).ok
 print("PASS platform-only directory, isolated grants, stale edits and project freeze/restore")
 
 member = dict(login="member-" + request()[:8], password=secrets.token_hex(24))

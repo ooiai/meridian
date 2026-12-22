@@ -1,0 +1,11 @@
+services:
+  server:
+    environment:
+      MERIDIAN_OPERATIONS_FILE: /run/secrets/operations
+    volumes:
+      - type: bind
+        source: ${MERIDIAN_OPERATIONS_FILE:?set operations file}
+        target: /run/secrets/operations
+        read_only: true
+        bind:
+          create_host_path: false

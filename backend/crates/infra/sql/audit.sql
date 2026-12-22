@@ -1,7 +1,7 @@
 SELECT jsonb_build_object('id',e.id::text,'actor',e.actor,'login',o.login,
   'action',e.action,'metadata',e.metadata,'time',e.occurred_at)
 FROM audit_events e LEFT JOIN operators o ON o.id::text=e.actor
-WHERE (e.cluster_id=$1 OR (e.cluster_id IS NULL AND e.action IN ('freeze','unfreeze')
+WHERE (e.cluster_id=$1 OR (e.cluster_id IS NULL AND e.action IN ('freeze','unfreeze','resource')
   AND e.project_id=(SELECT project_id FROM clusters WHERE id=$1)))
   AND e.id<$2
   AND ($3::text IS NULL OR e.action=$3)

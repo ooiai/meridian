@@ -1,13 +1,21 @@
 export type PanelTab =
   "schema" | "current" | "history" | "instances" | "clients" | "audit";
 export type Tab =
-  PanelTab | "source" | "overview" | "notifications" | "projects" | "members";
+  | PanelTab
+  | "source"
+  | "overview"
+  | "operations"
+  | "alerts"
+  | "notifications"
+  | "projects"
+  | "members";
 export type Target = {
   project: string;
   environment: string;
   application: string;
   cluster: string;
   production: boolean;
+  review?: boolean;
   epoch: string;
   scope: {
     project: string;
@@ -20,6 +28,7 @@ export type Target = {
 export type Session = {
   login: string;
   admin: boolean;
+  owner?: boolean;
   csrf: string;
   deployment: string;
   items: Target[];
@@ -56,15 +65,37 @@ export type StructureChange = {
   before: Rule | boolean | null;
   after: Rule | boolean | null;
 };
+export type Plan = {
+  state:
+    "scheduled" | "review" | "canary" | "failed" | "activated" | "cancelled";
+  instances: string[];
+  at: number | null;
+};
 export type Page = {
+  plan?: Plan;
+  next?: string;
+  stats?: { active: number; total: number; alerts: number; urgent: number };
   current: string | null;
   pending: string | null;
   version?: string;
+  renewal?: { enabled: boolean; hours: number; lead: number; revision: string };
+  review?: boolean;
   proposed?: {
+    mine?: boolean;
     structure?: StructureChange[];
-    paths: string[];
-    values: Fields;
-    secrets: Secrets;
+    version: string;
+    author: string;
+    reason: string;
+    time: string;
+    mode: string;
+    compatibility: string;
+    changes: {
+      path: string;
+      kind: "added" | "changed" | "removed";
+      redacted?: boolean;
+      before?: unknown;
+      after?: unknown;
+    }[];
   };
   values: Fields;
   rules?: Rules;
@@ -75,6 +106,7 @@ export type Page = {
   items?: Record<string, unknown>[] | null;
 };
 export type Preview = {
+  review?: boolean;
   structure?: StructureChange[];
   mode: string;
   paths: string[];
@@ -84,6 +116,16 @@ export type Preview = {
   secrets?: Secrets;
 };
 export const channel = "meridian-auth";
+export class ApiError extends Error {
+  constructor(
+    status: number,
+    readonly code: string,
+    readonly field?: string,
+    readonly trace?: string,
+  ) {
+    super(String(status));
+  }
+}
 export async function api<T>(
   path: string,
   body: unknown = {},
@@ -107,7 +149,17 @@ export async function api<T>(
         ))
     )
       window.dispatchEvent(new Event(channel));
-    throw Error(String(r.status));
+    const detail = await r.json().catch(() => null);
+    const code =
+      typeof detail?.error_key === "string"
+        ? detail.error_key.replace(/^errors\.biz\.meridian\./, "")
+        : "";
+    throw new ApiError(
+      r.status,
+      r.status === 413 ? "request_size" : code,
+      typeof detail?.field === "string" ? detail.field : undefined,
+      typeof detail?.trace_id === "string" ? detail.trace_id : undefined,
+    );
   }
   return r.json();
 }

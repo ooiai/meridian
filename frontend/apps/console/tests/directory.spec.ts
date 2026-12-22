@@ -93,7 +93,7 @@ test("project directory, cluster template, freeze, grant, edit and revoke", asyn
     await reader.goto(origin!);
     await reader.getByLabel("账号").fill("observer");
     await reader.getByLabel("密码").fill(readFileSync(file!, "utf8").trim());
-    await reader.getByRole("button", { name: "登录" }).click();
+    await reader.getByRole("button", { name: "登录", exact: true }).click();
     await expect(reader.getByRole("heading", { name: "工作台" })).toBeVisible();
     await expect(reader.getByRole("button", { name: "项目管理" })).toHaveCount(
       0,
@@ -118,4 +118,35 @@ test("project directory, cluster template, freeze, grant, edit and revoke", asyn
   } finally {
     await reader.close();
   }
+
+  await button("项目管理").click();
+  const search = page.getByPlaceholder("搜索项目、环境、应用、集群或成员");
+  await search.fill(project);
+  await button("查看集群").click();
+  await button("资源管理").click();
+  await button("归档").click();
+  await confirm.click();
+  await expect(modal).toHaveCount(0);
+  await expect(button("冻结项目")).toHaveCount(0);
+  await page.goBack();
+  await search.fill(project);
+  await expect(page.getByText("没有匹配的记录")).toBeVisible();
+  await page.getByRole("tab", { name: /已归档/ }).click();
+  await button("恢复归档").click();
+  const confirmation = page.getByRole("alertdialog");
+  await expect(confirmation).toContainText(project);
+  await confirmation.getByRole("button", { name: "取消" }).click();
+  await button("恢复归档").click();
+  const restored = page.waitForResponse("**/apiv1/config/resource");
+  await confirm.click();
+  expect((await restored).status()).toBe(200);
+  await expect(page.getByText("没有匹配的记录")).toBeVisible();
+  await page.getByRole("tab", { name: /未归档/ }).click();
+  await expect(
+    page.getByRole("row").filter({ hasText: project }),
+  ).toContainText("启用");
+  await page.getByRole("combobox", { name: "项目与集群" }).click();
+  await expect(
+    page.getByRole("option", { name: project + " / dev / app / primary" }),
+  ).toBeVisible();
 });

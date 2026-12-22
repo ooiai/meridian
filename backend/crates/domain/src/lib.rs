@@ -1,3 +1,5 @@
+mod delivery;
+pub use delivery::Delivery;
 mod comparison;
 pub mod notifications;
 pub use comparison::compare_versions;
@@ -239,19 +241,56 @@ pub fn validate_schema(s: &Schema) -> Result<()> {
     }
     Ok(())
 }
+pub fn validate_grant(caps: &[String]) -> Result<()> {
+    let set = caps
+        .iter()
+        .map(String::as_str)
+        .collect::<std::collections::BTreeSet<_>>();
+    ensure!(
+        set.len() == caps.len()
+            && set.iter().all(|c| matches!(
+                *c,
+                "read" | "publish" | "rollback" | "activate" | "audit" | "issue" | "import"
+            )),
+        "invalid"
+    );
+    ensure!(
+        set.iter().all(|c| *c == "audit") || set.contains("read"),
+        "grant_read_required"
+    );
+    ensure!(
+        !set.contains("rollback") || set.contains("publish"),
+        "grant_publish_required"
+    );
+    Ok(())
+}
+
+#[derive(Debug)]
+pub struct ConfigProblem(pub &'static str, pub String);
+
+impl std::fmt::Display for ConfigProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for ConfigProblem {}
+
 pub fn validate(s: &Schema, sets: &Value) -> Result<()> {
     ensure!(
         sets.as_object()
             .is_some_and(|m| m.keys().all(|k| s.contains_key(k))),
         "unknown set"
     );
-    ensure!(serde_json::to_vec(sets)?.len() <= 1048576, "size");
+    ensure!(serde_json::to_vec(sets)?.len() <= 1048576, "config_size");
     for (k, def) in s {
         let Some(set) = sets.get(k) else {
-            ensure!(!def.required, "required set");
+            ensure!(!def.required, ConfigProblem("required_set", k.clone()));
             continue;
         };
-        ensure!(serde_json::to_vec(set)?.len() <= 262144, "size");
+        ensure!(
+            serde_json::to_vec(set)?.len() <= 262144,
+            ConfigProblem("set_size", k.clone())
+        );
         ensure!(
             set.as_object()
                 .is_some_and(|m| m.keys().all(|p| def.fields.contains_key(p))),
@@ -259,9 +298,15 @@ pub fn validate(s: &Schema, sets: &Value) -> Result<()> {
         );
         for (p, f) in &def.fields {
             match set.get(p) {
-                None => ensure!(f.optional, "required"),
+                None => ensure!(
+                    f.optional,
+                    ConfigProblem("required_field", format!("{k}.{p}"))
+                ),
                 Some(v) => {
-                    ensure!(validate_field(f, v), "type");
+                    ensure!(
+                        validate_field(f, v),
+                        ConfigProblem("field_invalid", format!("{k}.{p}"))
+                    );
                     if !v.is_null() {
                         let required = v
                             .as_str()
@@ -273,7 +318,7 @@ pub fn validate(s: &Schema, sets: &Value) -> Result<()> {
                                 .iter()
                                 .chain(required)
                                 .all(|key| !set[key].is_null() && set[key] != ""),
-                            "required"
+                            ConfigProblem("field_dependency", format!("{k}.{p}"))
                         );
                     }
                 }
@@ -407,6 +452,7 @@ pub fn annotate_instances(items: &mut Vec<Value>, expected: &[String], version: 
         if let Some(instance) = item["instance"].as_str() {
             missing.remove(instance);
         }
+        let version = item["pilot"].as_str().or(version);
         let alert = match item["status"].as_str() {
             Some("active") if version.is_some() && item["applied"].as_str() != version => {
                 "out_of_sync"
@@ -421,6 +467,11 @@ pub fn annotate_instances(items: &mut Vec<Value>, expected: &[String], version: 
             .into_iter()
             .map(|instance| json!({"instance":instance,"status":"missing","alert":"missing"})),
     );
+}
+
+/// Managed values and fields with private record columns stay local.
+pub fn syncable(field: &Field) -> bool {
+    field.editable && field.private.is_empty() && field.access.is_none()
 }
 
 #[cfg(test)]

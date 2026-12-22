@@ -56,6 +56,18 @@ const names: Record<string, [string, string]> = {
   "reset-password": ["重置密码", "Password reset"],
   disable: ["停用账号", "Account disabled"],
   enable: ["启用账号", "Account enabled"],
+  reviewer: ["审核人", "Reviewer"],
+  decision: ["审核决定", "Decision"],
+  comment: ["审核意见", "Review comment"],
+  reviewed: ["审核时间", "Reviewed"],
+  approved: ["已通过", "Approved"],
+  rejected: ["已驳回", "Rejected"],
+  withdrawn: ["已撤回", "Withdrawn"],
+  incident: ["告警处置", "Incident action"],
+  resource: ["资源管理", "Resource change"],
+  "renewal-policy": ["续期策略", "Renewal policy"],
+  "auto-renew": ["自动续期", "Automatic renewal"],
+  renewal_failed: ["凭据自动续期受阻", "Renewal blocked"],
   missing: ["暂无心跳", "No heartbeat"],
   out_of_sync: ["版本未同步", "Out of sync"],
   soon: ["7 天内到期", "Due within 7 days"],
@@ -101,6 +113,13 @@ const names: Record<string, [string, string]> = {
   target: ["目标账号 ID", "Account ID"],
   hours: ["有效小时", "Valid hours"],
   capabilities: ["权限", "Permissions"],
+  scheduled: ["等待定时发布", "Scheduled"],
+  canary: ["灰度中", "Canary"],
+  review: ["待审核", "In review"],
+  failed: ["执行失败", "Blocked"],
+  schedule: ["定时执行", "Scheduled"],
+  pilot: ["灰度目标版本", "Canary version"],
+  delivery: ["发布计划", "Delivery plan"],
   activated: ["已激活", "Activated"],
   prepared: ["待激活", "Pending"],
   cancelled: ["已取消", "Cancelled"],
@@ -261,6 +280,11 @@ export function Records({
         return (
           <div className="grid gap-1">
             <strong>{text}</strong>
+            {row.pilot != null && (
+              <Badge variant="secondary">
+                {zh ? "灰度" : "Canary"} · v{String(row.pilot)}
+              </Badge>
+            )}
             {row.run_id != null && (
               <code className="text-xs text-muted-foreground">
                 {String(row.run_id)}
@@ -271,6 +295,14 @@ export function Records({
       case "event":
       case "status": {
         const current = key === "event" && row.id === page.current;
+        if (key === "event" && row.plan && row.event === "prepared") {
+          const state = (row.plan as { state: string }).state;
+          return (
+            <Badge variant={state === "failed" ? "destructive" : "secondary"}>
+              {label(state)}
+            </Badge>
+          );
+        }
         if (row.alert === "out_of_sync")
           return <Badge variant="outline">{label("out_of_sync")}</Badge>;
         const failed = [
@@ -392,6 +424,23 @@ export function Records({
           release
             ? {
                 author: row.author,
+                ...(row.plan
+                  ? {
+                      delivery: (row.plan as { at?: number }).at
+                        ? localTime((row.plan as { at: number }).at)
+                        : (row.plan as { instances: string[] }).instances.join(
+                            ", ",
+                          ),
+                    }
+                  : {}),
+                ...(row.review
+                  ? ((r: Record<string, string>) => ({
+                      reviewer: r.reviewer,
+                      decision: label(r.decision),
+                      comment: r.comment,
+                      reviewed: localTime(r.time),
+                    }))(row.review as Record<string, string>)
+                  : {}),
                 reason: row.reason,
                 base: row.base,
                 rollback: row.rollback,

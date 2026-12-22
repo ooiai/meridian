@@ -15,7 +15,9 @@ const search = z.object({
       "history",
       "instances",
       "clients",
+      "alerts",
       "notifications",
+      "operations",
       "audit",
     ])
     .default("overview"),

@@ -76,16 +76,16 @@ impl Service {
         let Some(info) = record else {
             ensure!(
                 !changing && !row.get::<bool, _>("production"),
-                "incompatible"
+                "inventory_missing"
             );
             return Ok(());
         };
         let inventory: Builds = serde_json::from_value(info.get("builds"))?;
+        ensure!(info.get::<bool, _>("valid"), "inventory_expired");
         ensure!(
-            info.get::<bool, _>("valid")
-                && inventory
-                    .values()
-                    .all(|supported| supported.contains(target)),
+            inventory
+                .values()
+                .all(|supported| supported.contains(target)),
             "incompatible"
         );
         if changing {

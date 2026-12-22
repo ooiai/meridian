@@ -30,11 +30,20 @@ impl Settings {
                     self.channels
                         .iter()
                         .all(|x| x.id == key || x.name != item.name),
-                    "invalid"
+                    "duplicate_name"
                 );
                 item.validate(channel.map(|i| &self.channels[i]))?;
+                if !item.enabled
+                    && channel.is_some_and(|i| self.channels[i].enabled)
+                    && self
+                        .rules
+                        .iter()
+                        .any(|r| r.enabled && r.channels.contains(&key))
+                {
+                    ensure!(v["confirm_impact"] == true, "channel_in_use");
+                }
                 if new {
-                    ensure!(self.channels.len() < 16, "invalid");
+                    ensure!(self.channels.len() < 16, "channel_limit");
                     self.channels.push(item);
                 } else {
                     self.channels[channel.context("conflict")?] = item;
@@ -58,13 +67,21 @@ impl Settings {
                         .collect::<Vec<_>>(),
                 )?;
                 ensure!(
+                    !item.enabled
+                        || self
+                            .channels
+                            .iter()
+                            .any(|c| c.enabled && item.channels.contains(&c.id)),
+                    "no_active_channel"
+                );
+                ensure!(
                     self.rules
                         .iter()
                         .all(|x| x.id == key || x.name != item.name),
-                    "invalid"
+                    "duplicate_name"
                 );
                 if new {
-                    ensure!(self.rules.len() < 32, "invalid");
+                    ensure!(self.rules.len() < 32, "rule_limit");
                     self.rules.push(item);
                 } else {
                     self.rules[rule.context("conflict")?] = item;
@@ -200,8 +217,14 @@ impl Service {
 
     pub async fn run_notifications(self) {
         loop {
+            if self.scan_clusters().await.is_err() {
+                eprintln!("Incident scan failed");
+            }
             if self.check_notifications().await.is_err() {
                 eprintln!("Notification check failed");
+            } else {
+                self.notifier
+                    .store(now(), std::sync::atomic::Ordering::Relaxed);
             }
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
@@ -264,6 +287,19 @@ impl Service {
                 }
             }
         }
+        let incidents = sqlx::query(
+            "SELECT event,instance,coalesce(muted_until>now(),false) muted,
+            acknowledged_by IS NULL AND started_at<=now()-interval '1 hour' escalated
+            FROM incidents WHERE cluster_id=$1 AND resolved_at IS NULL",
+        )
+        .bind(c)
+        .fetch_all(&self.db)
+        .await?;
+        for i in &incidents {
+            if i.get::<&str, _>("event") == "renewal_failed" {
+                signals.push(("renewal_failed".into(), i.get("instance")));
+            }
+        }
         signals.sort();
         let mut sends = Vec::new();
         for rule in config.rules.iter().filter(|r| r.enabled) {
@@ -271,12 +307,25 @@ impl Service {
             if live.is_null() && needs_heartbeat(rule) {
                 continue;
             }
-            let matching: Vec<_> = signals
-                .iter()
-                .filter(|(e, _)| rule.events.contains(e))
-                .collect();
+            let affected = |signal: &(String, String), column: &str| {
+                incidents.iter().any(|i| {
+                    i.get::<&str, _>("event") == signal.0
+                        && i.get::<&str, _>("instance") == signal.1
+                        && i.get::<bool, _>(column)
+                })
+            };
+            let mut matching: Vec<_> = signals.iter().filter(|(e, _)| rule.matches(e)).collect();
+            if !matching.is_empty() {
+                matching.retain(|s| !affected(s, "muted"));
+                if matching.is_empty() {
+                    continue;
+                }
+            }
+            let escalated = matching.iter().any(|s| affected(s, "escalated"));
             let fingerprint = if matching.is_empty() {
                 String::new()
+            } else if escalated {
+                format!("escalated:{}", digest(serde_json::to_vec(&matching)?))
             } else {
                 digest(serde_json::to_vec(&matching)?)
             };
@@ -297,6 +346,7 @@ impl Service {
                 let title = match event {
                     "recovery" => "已恢复",
                     "reminder" => "持续告警",
+                    _ if escalated => "超过一小时未确认",
                     _ => "告警",
                 };
                 let details: Vec<_> = matching

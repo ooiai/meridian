@@ -98,8 +98,12 @@ test("monitor, compare, filter across releases and apply scoped batch grants", a
     ]) {
       await dialog.getByRole("checkbox", { name, exact: true }).check();
     }
-    if (mode === "批量授权")
-      await dialog.getByRole("checkbox", { name: /读取配置.*read/ }).check();
+    if (mode === "批量授权") {
+      await dialog.getByRole("checkbox", { name: /publish/ }).check();
+      await expect(
+        dialog.getByRole("checkbox", { name: /读取配置.*read/ }),
+      ).toBeChecked();
+    }
     await click("核对变更 · 2");
     const confirm = page.getByRole("alertdialog");
     await expect(confirm).toContainText("observer");

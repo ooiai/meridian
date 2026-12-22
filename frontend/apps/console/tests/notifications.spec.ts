@@ -68,7 +68,9 @@ test("configure channels and alert rules with scoped, redacted delivery history"
     page.locator('[data-slot="item-title"]').filter({ hasText: "运维组" }),
   ).toBeVisible();
   await click("试发");
+  const sent = page.waitForResponse("**/apiv1/config/notify");
   await click("确认");
+  expect((await sent).status()).toBe(200);
   await tab("发送记录");
   await expect(page.locator("tbody")).toContainText("运维组");
   await expect(page.locator("tbody")).toContainText(
@@ -86,7 +88,23 @@ test("configure channels and alert rules with scoped, redacted delivery history"
   await expect(
     page.locator('[data-slot="item-title"]').filter({ hasText: "配置异常" }),
   ).toBeVisible();
+  await expect(page.getByText("正常运行", { exact: true })).toBeVisible();
+  await tab("通知渠道");
   await click("编辑");
+  await dialog.getByLabel("启用渠道").uncheck();
+  await expect(dialog.getByRole("alert")).toContainText(
+    "配置异常（将无法发送）",
+  );
+  await dialog.getByLabel("已了解影响，确认停用").check();
+  await click("保存");
+  await expect(page.getByText(/以下规则无法发送通知/)).toBeVisible();
+  await tab("告警规则");
+  await expect(page.getByText("无可用通知渠道", { exact: true })).toBeVisible();
+  await click("编辑");
+  await click("保存");
+  await expect(dialog.getByRole("alert")).toContainText(
+    "至少选择一个已启用渠道",
+  );
   await expect(dialog.getByLabel("应用失败")).toBeChecked();
   await dialog.getByLabel("启用规则").uncheck();
   await click("保存");

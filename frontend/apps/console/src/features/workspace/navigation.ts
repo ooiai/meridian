@@ -1,8 +1,10 @@
 import {
+  Activity,
   Layers3,
   History,
   Radio,
   BellRing,
+  BellDot,
   KeyRound,
   ClipboardList,
   LayoutDashboard,
@@ -16,17 +18,27 @@ export const tabs = [
   ["history", "发布历史", "Releases", History],
   ["instances", "运行实例", "Instances", Radio],
   ["clients", "接入凭据", "Credentials", KeyRound],
+  ["alerts", "告警中心", "Alert center", BellDot],
   ["notifications", "告警通知", "Notifications", BellRing],
   ["projects", "项目管理", "Projects", FolderKanban],
   ["members", "成员与权限", "Members & access", UsersRound],
+  ["operations", "系统状态", "System status", Activity],
   ["audit", "审计日志", "Audit", ClipboardList],
 ] as const;
 
 export const sections = [
   ["", "", ["overview"]],
   ["配置中心", "Configuration", ["current", "history"]],
-  ["应用管理", "Applications", ["instances", "clients", "notifications"]],
-  ["系统管理", "Administration", ["projects", "members", "audit"]],
+  [
+    "应用管理",
+    "Applications",
+    ["instances", "clients", "alerts", "notifications"],
+  ],
+  [
+    "系统管理",
+    "Administration",
+    ["projects", "members", "audit", "operations"],
+  ],
 ] as const;
 
 export const descriptions = {

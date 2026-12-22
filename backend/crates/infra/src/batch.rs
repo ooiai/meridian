@@ -25,16 +25,9 @@ impl Service {
                     && hours.is_some_and(|n| (1..=720).contains(&n))),
             "invalid"
         );
-        ensure!(
-            caps.iter().all(|c| matches!(
-                c.as_str(),
-                "read" | "publish" | "rollback" | "activate" | "audit" | "issue" | "import"
-            )) && caps.iter().collect::<std::collections::HashSet<_>>().len() == caps.len(),
-            "invalid"
-        );
-
+        validate_grant(&caps)?;
         let mut tx = self.db.begin().await?;
-        admin::require_admin(&mut tx, actor).await?;
+        resources::manager(&mut tx, actor, project).await?;
         let users: Vec<i64> = sqlx::query_scalar(
             "SELECT id FROM operators WHERE login=ANY($1) AND (enabled OR $2) ORDER BY id FOR SHARE"
         )

@@ -1,3 +1,9 @@
+FROM rust:1.94.0-bookworm AS routes
+WORKDIR /routes
+COPY backend/crates/api-http/export.rs ./
+COPY backend/crates/api-http/src/browser.rs src/
+RUN rustc --edition=2024 export.rs -o export && ./export > browser-routes.json
+
 FROM node:26-bookworm-slim AS build
 WORKDIR /app
 RUN npm install -g pnpm@12.29.0
@@ -5,6 +11,7 @@ COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml 
 COPY frontend/apps/console/package.json apps/console/
 RUN pnpm install --frozen-lockfile
 COPY frontend/ .
+COPY --from=routes /routes/browser-routes.json apps/console/scripts/
 RUN pnpm --filter @ooiai/meridian-console build
 FROM node:26-bookworm-slim
 WORKDIR /app

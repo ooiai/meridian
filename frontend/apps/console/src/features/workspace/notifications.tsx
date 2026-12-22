@@ -1,3 +1,4 @@
+import { failureText } from "./messages";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -133,7 +134,7 @@ export function Notifications({
     reset();
     edit(value);
   };
-  async function change(op: string, item: object) {
+  async function change(op: string, item: object, confirmImpact = false) {
     setBusy(true);
     reset();
     try {
@@ -141,6 +142,7 @@ export function Notifications({
         ...context,
         op,
         item,
+        confirm_impact: confirmImpact,
         revision: editor?.revision ?? revision,
       });
       edit(undefined);
@@ -167,17 +169,24 @@ export function Notifications({
         await query.refetch();
       } else
         setError(
-          e instanceof Error && e.message === "422"
-            ? t(
-                "请检查名称是否重复、渠道地址和认证信息是否完整。",
-                "Check for duplicate names, endpoint and credentials.",
-              )
-            : t("操作失败，请稍后重试。", "Operation failed. Try again."),
+          failureText(
+            e,
+            zh,
+            e instanceof Error && e.message === "422"
+              ? t(
+                  "请检查名称是否重复、渠道地址和认证信息是否完整。",
+                  "Check for duplicate names, endpoint and credentials.",
+                )
+              : t("操作失败，请稍后重试。", "Operation failed. Try again."),
+          ),
         );
     } finally {
       setBusy(false);
     }
   }
+  const activeCount = (rule: Rule) =>
+    channels.filter((c) => c.enabled && rule.channels.includes(c.id)).length;
+  const blocked = rules.filter((r) => r.enabled && !activeCount(r));
   const status = (enabled: boolean) => (
     <Badge variant={enabled ? "secondary" : "outline"}>
       {enabled ? t("启用中", "Enabled") : t("已停用", "Disabled")}
@@ -294,6 +303,17 @@ export function Notifications({
           </CardDescription>
         </CardHeader>
         <CardContent className="flex min-w-0 flex-col gap-4">
+          {blocked.length > 0 && (
+            <Alert variant="destructive">
+              <AlertDescription className="wrap-anywhere">
+                {t(
+                  "以下规则无法发送通知，请启用或更换渠道",
+                  "Enable or replace channels for blocked rules",
+                )}{" "}
+                · {blocked.map((r) => r.name).join("、")}
+              </AlertDescription>
+            </Alert>
+          )}
           {!editor && (error || success) && (
             <Alert variant={error ? "destructive" : "default"}>
               <AlertDescription>{error || success}</AlertDescription>
@@ -374,7 +394,21 @@ export function Notifications({
                       <ItemContent className="min-w-36">
                         <ItemTitle className="flex-wrap wrap-anywhere">
                           {r.name}
-                          {status(r.enabled)}
+                          {!r.enabled ? (
+                            status(false)
+                          ) : !activeCount(r) ? (
+                            <Badge variant="destructive">
+                              {t("无可用通知渠道", "No active channels")}
+                            </Badge>
+                          ) : activeCount(r) < r.channels.length ? (
+                            <Badge variant="outline">
+                              {t("部分渠道不可用", "Some channels disabled")}
+                            </Badge>
+                          ) : (
+                            <Badge variant="secondary">
+                              {t("正常运行", "Active")}
+                            </Badge>
+                          )}
                         </ItemTitle>
                         <ItemDescription className="line-clamp-none wrap-anywhere">
                           {r.events.map((e) => eventLabel(e, zh)).join(" · ")} →{" "}
@@ -476,7 +510,23 @@ export function Notifications({
           close={() => open(undefined)}
           busy={busy}
           error={error}
-          save={(item) => void change("save-" + editor.type, item)}
+          affected={rules
+            .filter(
+              (r) =>
+                editor.type === "channel" &&
+                r.enabled &&
+                r.channels.includes(editor.value?.id ?? ""),
+            )
+            .map(
+              (r) =>
+                r.name +
+                (activeCount(r) === 1
+                  ? t("（将无法发送）", " (delivery stops)")
+                  : ""),
+            )}
+          save={(item, confirmImpact) =>
+            void change("save-" + editor.type, item, confirmImpact)
+          }
         />
       )}
       {confirmation}
