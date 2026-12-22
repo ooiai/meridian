@@ -3,7 +3,28 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::Url;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[derive(Default)]
+pub(super) struct SyncStats {
+    delay_sum: AtomicU64,
+    samples: AtomicU64,
+    rotation_failures: AtomicU64,
+}
+
+impl SyncStats {
+    pub fn applied(&self, ms: i64) {
+        self.delay_sum
+            .fetch_add(ms.max(0) as u64, Ordering::Relaxed);
+        self.samples.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn rotation<T>(&self, result: Result<T>) -> Result<T> {
+        result.inspect_err(|_| {
+            self.rotation_failures.fetch_add(1, Ordering::Relaxed);
+        })
+    }
+}
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -151,6 +172,8 @@ impl Service {
         let (cache,row)=tokio::join!(self.check_redis(),sqlx::query_scalar::<_,V>(
             "SELECT jsonb_build_object('open_alerts',(SELECT count(*) FROM incidents WHERE resolved_at IS NULL),
                 'canaries',(SELECT count(*) FROM release_plans WHERE state='canary'),
+                'rotation_overdue',(SELECT count(*) FROM client_rotations
+                   WHERE requested_at<=now()-interval '10 minutes'),
                 'scheduled',(SELECT count(*) FROM release_plans WHERE state='scheduled'),
                 'failed_plans',(SELECT count(*) FROM release_plans WHERE state='failed'),
                 'worker_up',EXISTS(SELECT FROM backup_worker WHERE heartbeat>now()-interval '45 seconds')::int,
@@ -167,7 +190,12 @@ impl Service {
         ));
         result["db_connections"] = json!(self.db.size());
         result["db_idle"] = json!(self.db.num_idle());
-        result["long_polls"] = json!(2048 - self.waits.available_permits());
+        result["long_poll_limit"] = json!(waiters::LIMIT);
+        result["long_polls"] = json!(waiters::LIMIT - self.waits.available_permits());
+        result["sync_delay_ms_sum"] = json!(self.sync_stats.delay_sum.load(Ordering::Relaxed));
+        result["sync_delay_ms_count"] = json!(self.sync_stats.samples.load(Ordering::Relaxed));
+        result["rotation_failures_total"] =
+            json!(self.sync_stats.rotation_failures.load(Ordering::Relaxed));
         Ok(result)
     }
 
@@ -180,7 +208,15 @@ impl Service {
             .as_object()
             .unwrap()
             .iter()
-            .map(|(name, value)| format!("# TYPE meridian_{name} gauge\nmeridian_{name} {value}\n"))
+            .map(|(name, value)| {
+                let kind = match name.as_str() {
+                    "sync_delay_ms_count" | "sync_delay_ms_sum" | "rotation_failures_total" => {
+                        "counter"
+                    }
+                    _ => "gauge",
+                };
+                format!("# TYPE meridian_{name} {kind}\nmeridian_{name} {value}\n")
+            })
             .collect()
     }
 

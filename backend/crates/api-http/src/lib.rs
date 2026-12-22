@@ -9,7 +9,11 @@ use axum::{
     routing::{get, post},
 };
 use browser::Operation;
-use meridian_infra::{Service, crypto::token, now};
+use meridian_infra::{
+    Service,
+    crypto::{Password as PasswordInput, token},
+    now,
+};
 use meridian_protocol::Request;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -18,6 +22,7 @@ use std::sync::{Arc, Mutex};
 struct Admin {
     service: Service,
     origin: String,
+    slider_enabled: bool,
     logins: Arc<Mutex<(u64, u32)>>,
     password_slots: Arc<tokio::sync::Semaphore>,
 }
@@ -28,7 +33,8 @@ fn response(result: Result<Value>) -> Response {
             let key = err.to_string();
             let (status, code) = match key.as_str() {
                 "project_frozen" => (423, "project_frozen"),
-                "plan_invalid"
+                "slider_invalid"
+                | "plan_invalid"
                 | "canary_targets"
                 | "canary_wait"
                 | "schedule_time"
@@ -93,7 +99,10 @@ async fn admin(
     let s = &a.service;
     let ans = async {
         ensure!(value(&h, "origin") == a.origin, "forbidden");
-        if matches!(op, SignIn | Start | Verify | Password) {
+        if op == Slider {
+            ensure!(a.slider_enabled, "forbidden");
+        }
+        if matches!(op, SignIn | Start | Verify | Password | Slider) {
             let mut meter = a.logins.lock().unwrap();
             if meter.0 != now() / 60 {
                 *meter = (now() / 60, 0)
@@ -102,7 +111,22 @@ async fn admin(
             ensure!(meter.1 <= 60, "busy")
         }
         if op == Providers {
-            return Ok(json!({"sso":s.sso_enabled()}));
+            return Ok(json!({
+                "sso": s.sso_enabled(),
+                "slider": a.slider_enabled,
+                "password_key": s.login_password_key().await?,
+            }));
+        }
+        if op == Slider {
+            return s.slider(&v).await;
+        }
+        if a.slider_enabled && matches!(op, Start | SignIn) {
+            let login = if op == Start && v.get("login").is_none() {
+                ""
+            } else {
+                v["login"].as_str().context("invalid")?
+            };
+            s.consume_slider(login, &v["proof"]).await?;
         }
         if op == Start {
             let (browser, url) = s.begin_sso(&a.origin).await?;
@@ -114,7 +138,7 @@ async fn admin(
             let (cookie, csrf) = s
                 .login(
                     v["login"].as_str().context("invalid")?,
-                    v["password"].as_str().context("invalid")?.to_owned(),
+                    PasswordInput::read(&v["password"])?,
                 )
                 .await?;
             set = Some((cookie, 28800));
@@ -158,17 +182,12 @@ async fn admin(
             Verify | Password => {
                 let _permit = a.password_slots.try_acquire().context("busy")?;
                 let next = if op == Password {
-                    Some(v["password"].as_str().context("invalid")?.to_owned())
+                    Some(PasswordInput::read(&v["password"])?)
                 } else {
                     None
                 };
-                s.verify_identity(
-                    uid,
-                    session,
-                    v["current"].as_str().context("invalid")?.to_owned(),
-                    next,
-                )
-                .await
+                s.verify_identity(uid, session, PasswordInput::read(&v["current"])?, next)
+                    .await
             }
             Manage => {
                 let _permit = a.password_slots.try_acquire().context("busy")?;
@@ -192,7 +211,7 @@ async fn admin(
                 s.create_member(
                     uid,
                     v["login"].as_str().context("invalid")?,
-                    v["password"].as_str().context("invalid")?.to_owned(),
+                    PasswordInput::read(&v["password"])?,
                 )
                 .await
             }
@@ -233,7 +252,9 @@ async fn admin(
                 s.read(uid, &v, action).await
             }
             Preview | Publish | Activate | Cancel => s.change(uid, &v, action, false).await,
-            Session | Providers | Start | SignIn => unreachable!("handled before CSRF check"),
+            Session | Providers | Slider | Start | SignIn => {
+                unreachable!("handled before CSRF check")
+            }
         }
     }
     .await;
@@ -354,6 +375,7 @@ pub async fn serve(
     origin: String,
     admin_bind: String,
     machine_bind: String,
+    slider_enabled: bool,
 ) -> Result<()> {
     ensure!(
         origin.starts_with("https://")
@@ -375,6 +397,7 @@ pub async fn serve(
         .with_state(Admin {
             service: s.clone(),
             origin,
+            slider_enabled,
             logins: Default::default(),
             password_slots: Arc::new(tokio::sync::Semaphore::new(4)),
         })

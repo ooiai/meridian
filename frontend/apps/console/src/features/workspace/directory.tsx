@@ -243,8 +243,6 @@ export function Directory({
     queryKey: ["config", scopeKey, "directory"],
     queryFn: ({ signal }) =>
       api<DirectoryData>("config/directory", {}, session.csrf, signal),
-    refetchInterval: task || account || batch ? false : 30000,
-    refetchOnWindowFocus: !task && !account && !batch,
   });
   const data = query.data;
   const t = (cn: string, en: string) => (zh ? cn : en);
@@ -645,10 +643,10 @@ export function Directory({
           zh={zh}
           close={() => setAccount(undefined)}
           save={async (data) => {
-            const password = data.get("password");
+            const password = data.password;
             if (account === "create") {
               const result = await write<{ id: string }>("auth/member", {
-                login: data.get("login"),
+                login: data.login,
                 password,
               });
               await query.refetch();
@@ -709,7 +707,7 @@ export function Directory({
             disabled={query.isFetching}
             onClick={() => query.refetch()}
           >
-            <RotateCw />
+            {query.isFetching ? <Spinner /> : <RotateCw />}
           </Button>
           {project && (
             <ResourceManager

@@ -7,6 +7,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 const env = process.env;
 assert(env.MERIDIAN_DEPLOYMENT.startsWith("local-test"));
 assert.equal(env.MERIDIAN_MACHINE_BIND, "127.0.0.1:36622");
+assert.equal(env.MERIDIAN_ADMIN_BIND, "127.0.0.1:36621");
+assert(env.MERIDIAN_TEST_POSTGRES);
 const binary = env.MERIDIAN_BIN ?? "target/debug/meridian";
 const cli = (op, data) =>
   JSON.parse(
@@ -77,7 +79,7 @@ execFileSync(
   [
     "exec",
     "-i",
-    env.MERIDIAN_TEST_POSTGRES ?? "meridian-local-pg",
+    env.MERIDIAN_TEST_POSTGRES,
     "psql",
     "-Xq",
     "-v",
@@ -104,6 +106,8 @@ function post(c, op, state = {}) {
       headers: {
         "content-type": "application/json",
         Authorization: "Bearer " + c.secret,
+        "X-Meridian-Fields": "dynamic",
+        ...(op === "report" ? { "X-Meridian-Rotation": "v1" } : {}),
       },
       body: JSON.stringify({
         instance: c.instance,
@@ -128,6 +132,13 @@ for (const n of [100, 1000]) {
   const initial = await Promise.all(cohort.map((c) => post(c, "get")));
   const coldMs = performance.now() - cold;
   const { version, release_id } = initial[0];
+  const report = (c, applied) =>
+    post(c, "report", { observed: applied, applied, status: "active" });
+  await Promise.all(cohort.map((c) => report(c, version)));
+  const metrics = async () =>
+    (await change("operations", { deployment: env.MERIDIAN_DEPLOYMENT }))
+      .metrics;
+  const baseline = await metrics();
   const v = {
     cluster_id,
     expected_release_id: release_id,
@@ -139,31 +150,41 @@ for (const n of [100, 1000]) {
   let start;
   const pending = Promise.allSettled(
     cohort.map(async (c) => {
-      await post(c, "wait", { observed: version });
+      const result = await post(c, "wait", { observed: version });
+      assert.equal(result.changed, true);
+      const notified = performance.now() - start;
       const snap = await post(c, "get");
+      const fetched = performance.now() - start;
       assert.equal(snap.sets.runtime.label, v.changes.runtime.label);
-      await post(c, "report", {
-        observed: snap.version,
-        applied: snap.version,
-        status: "active",
-      });
-      return performance.now() - start;
+      await report(c, snap.version);
+      return { notified, fetched, done: performance.now() - start };
     }),
   );
-  await sleep(1500);
+  const deadline = performance.now() + 15000;
+  while ((await metrics()).long_polls < n && performance.now() < deadline)
+    await sleep(100);
+  assert.ok((await metrics()).long_polls >= n);
   start = performance.now();
   await change("publish", v);
   const times = (await pending)
     .filter((x) => x.status === "fulfilled")
-    .map((x) => x.value)
-    .sort((a, b) => a - b);
+    .map((x) => x.value);
+  assert.equal(times.length, n);
+  const percentile = (key, p) =>
+    Math.ceil(
+      times.map((x) => x[key]).sort((a, b) => a - b)[Math.ceil(n * p) - 1],
+    );
   console.log({
     n,
     coldMs: Math.round(coldMs),
     ok: times.length,
-    p95: Math.ceil(times[Math.ceil(n * 0.95) - 1]),
-    p99: Math.ceil(times[Math.ceil(n * 0.99) - 1]),
+    notifyP95: percentile("notified", 0.95),
+    fetchP95: percentile("fetched", 0.95),
+    p95: percentile("done", 0.95),
+    p99: percentile("done", 0.99),
     bytes: JSON.stringify(initial[0].sets).length,
   });
-  assert.equal(times.length, n);
+  assert.ok(
+    (await metrics()).sync_delay_ms_count >= baseline.sync_delay_ms_count + n,
+  );
 }

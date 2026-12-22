@@ -84,6 +84,86 @@ test.beforeEach(async ({ page }) => {
   await page.goto(origin + "?tab=current");
 });
 
+test("idle, focus and reconnect leave the page alone until manual refresh", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.reload();
+  const refresh = page.getByRole("button", { name: "刷新" });
+  await expect(refresh).toBeEnabled();
+  const calls: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith("/apiv1/")) calls.push(path);
+  });
+  await page.clock.fastForward(65000);
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("offline"));
+    window.dispatchEvent(new Event("online"));
+  });
+  await page.clock.runFor(100);
+  expect(calls).toEqual([]);
+  const current = page.waitForResponse("**/apiv1/config/current");
+  await refresh.click();
+  await current;
+  await expect(refresh).toBeEnabled();
+  expect(calls).toEqual(["/apiv1/config/current"]);
+  await page.getByRole("button", { name: "成员与权限" }).click();
+  await expect(page.getByRole("heading", { name: "成员与权限" })).toBeVisible();
+  await page.clock.fastForward(65000);
+  const directory = page.waitForResponse("**/apiv1/config/directory");
+  await refresh.click();
+  await directory;
+  await expect(refresh).toBeEnabled();
+  expect(calls).toEqual([
+    "/apiv1/config/current",
+    "/apiv1/config/directory",
+    "/apiv1/config/directory",
+  ]);
+});
+
+test("persistent denial clears the form and waits for explicit retry", async ({
+  page,
+}) => {
+  const field = page.getByRole("checkbox", { name: "enabled" });
+  await expect(field).toBeVisible();
+  let attempts = 0;
+  await page.route("**/apiv1/config/current", (route) => {
+    attempts++;
+    return attempts <= 2 ? route.fulfill({ status: 403 }) : route.fallback();
+  });
+  await page.getByRole("button", { name: "刷新" }).click();
+  const retry = page.getByRole("button", { name: "重试" });
+  await expect(retry).toBeEnabled();
+  await expect(field).toHaveCount(0);
+  expect(attempts).toBe(1);
+  await retry.click();
+  await expect.poll(() => attempts).toBe(2);
+  await expect(retry).toBeEnabled();
+  await retry.click();
+  await expect(field).toBeVisible();
+  expect(attempts).toBe(3);
+});
+
+test("an expired session hides the workspace and returns to sign-in", async ({
+  page,
+}) => {
+  await expect(page.getByRole("checkbox", { name: "enabled" })).toBeVisible();
+  await page.route("**/apiv1/auth/providers", (route) =>
+    route.fulfill({ json: { sso: false, slider: false } }),
+  );
+  await page.route("**/apiv1/auth/session", (route) =>
+    route.fulfill({ status: 401 }),
+  );
+  await page.route("**/apiv1/config/current", (route) =>
+    route.fulfill({ status: 401 }),
+  );
+  await page.getByRole("button", { name: "刷新" }).click();
+  await expect(page.getByLabel("账号", { exact: true })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "表单视图" })).toHaveCount(0);
+});
+
 test("group filter, typed edits, draft cancellation and read-only project", async ({
   page,
 }) => {
@@ -428,6 +508,13 @@ test("activation review shows candidate and impact without import access", async
   await page.reload();
   await expect(page.getByText("Move traffic")).toBeVisible();
   await expect(page.getByText(/worker-3/)).toBeVisible();
+  await page.route("**/apiv1/config/instances", (route) =>
+    route.fulfill({
+      json: { items: [{ instance: "worker-4", status: "active" }] },
+    }),
+  );
+  await page.getByRole("button", { name: "刷新" }).click();
+  await expect(page.getByText(/worker-4/)).toBeVisible({ timeout: 3000 });
   await expect(page.locator("ins")).toContainText("east");
   await expect(page.getByText(/内容已脱敏/)).toBeVisible();
   const activate = page.getByRole("button", { name: "激活", exact: true });

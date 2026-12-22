@@ -16,6 +16,11 @@ import {
   FieldLabel,
   FieldDescription,
 } from "@/shared/ui/field";
+import {
+  PasswordInput,
+  currentPassword,
+  hashAuthPassword,
+} from "./password-input";
 import { Input } from "@/shared/ui/input";
 import { Spinner } from "@/shared/ui/spinner";
 
@@ -23,6 +28,7 @@ export class VerificationCancelled extends Error {}
 
 export function PasswordDialog({
   mode,
+  passwordKey,
   login,
   zh,
   close,
@@ -30,9 +36,14 @@ export function PasswordDialog({
 }: {
   mode: "create" | "reset" | "verify" | "change";
   login?: string;
+  passwordKey?: string;
   zh: boolean;
   close: () => void;
-  save: (data: FormData) => Promise<void>;
+  save: (data: {
+    login: FormDataEntryValue | null;
+    current?: Awaited<ReturnType<typeof currentPassword>>;
+    password?: ReturnType<typeof hashAuthPassword>;
+  }) => Promise<void>;
 }) {
   const id = useId();
   const create = mode === "create",
@@ -72,12 +83,14 @@ export function PasswordDialog({
     const form = event.currentTarget;
     const data = new FormData(form);
     const password = String(data.get("password"));
-    const bytes = new TextEncoder().encode(password).length;
-    if (!verify && (bytes < 14 || bytes > 256 || !password.trim())) {
+    if (
+      !verify &&
+      (password.length < 8 || password.length > 72 || !password.trim())
+    ) {
       setError(
         t(
-          "密码应为 14 至 256 字节，不能全为空格。",
-          "Use 14–256 bytes, not all whitespace.",
+          "密码应为 8 至 72 个字符，不能全为空格。",
+          "Use 8–72 characters, not all whitespace.",
         ),
       );
       return;
@@ -90,10 +103,26 @@ export function PasswordDialog({
       setError(t("新密码不能与当前密码相同。", "Choose a different password."));
       return;
     }
+    const current = String(data.get("current") ?? "");
+    if (
+      (verify || change) &&
+      current.length < 8 &&
+      new TextEncoder().encode(current).length < 14
+    ) {
+      setError(t("当前密码至少需要 8 位。", "Enter at least 8 characters."));
+      return;
+    }
     setBusy(true);
     setError("");
     try {
-      await save(data);
+      await save({
+        login: data.get("login"),
+        current:
+          verify || change
+            ? await currentPassword(current, passwordKey)
+            : undefined,
+        password: verify ? undefined : hashAuthPassword(password),
+      });
       form.reset();
     } catch (e) {
       if (e instanceof VerificationCancelled) return;
@@ -172,8 +201,8 @@ export function PasswordDialog({
                 <FieldLabel htmlFor={id + "-current"}>
                   {t("当前密码", "Current password")}
                 </FieldLabel>
-                <Input
-                  type="password"
+                <PasswordInput
+                  zh={zh}
                   name="current"
                   id={id + "-current"}
                   required
@@ -190,21 +219,22 @@ export function PasswordDialog({
                       ? t("登录密码", "Password")
                       : t("新密码", "New password")}
                   </FieldLabel>
-                  <Input
+                  <PasswordInput
+                    zh={zh}
                     id={id + "-password"}
                     name="password"
-                    type="password"
+                    strength
                     required
                     autoComplete="new-password"
-                    maxLength={256}
+                    maxLength={72}
                     disabled={busy}
                   />
                   <FieldDescription>
                     {change
-                      ? t("14 至 256 字节。", "14–256 bytes.")
+                      ? t("8 至 72 个字符。", "8–72 characters.")
                       : t(
-                          "14 至 256 字节。请通过安全渠道交付密码。",
-                          "14–256 bytes. Deliver the password through a secure channel.",
+                          "8 至 72 个字符。请通过安全渠道交付密码。",
+                          "8–72 characters. Deliver the password through a secure channel.",
                         )}
                   </FieldDescription>
                 </Field>
@@ -212,13 +242,13 @@ export function PasswordDialog({
                   <FieldLabel htmlFor={id + "-confirm"}>
                     {t("确认密码", "Confirm password")}
                   </FieldLabel>
-                  <Input
+                  <PasswordInput
+                    zh={zh}
                     id={id + "-confirm"}
                     name="confirm"
-                    type="password"
                     required
                     autoComplete="new-password"
-                    maxLength={256}
+                    maxLength={72}
                     disabled={busy}
                   />
                 </Field>

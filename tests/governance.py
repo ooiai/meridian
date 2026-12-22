@@ -162,7 +162,7 @@ member = dict(login="member-" + request()[:8], password=secrets.token_hex(24))
 url = base + "/auth/member"
 assert other.post(url, json=member).status_code == 403
 assert s.post(url, json=member, headers={"x-csrf-token": ""}).status_code == 403
-for bad in (dict(admin=True), dict(login="Invalid"), dict(password=" " * 20), dict(password=request()[:13])):
+for bad in (dict(admin=True), dict(login="Invalid"), dict(password=" " * 20), dict(password=request()[:7]), dict(password="x" * 73)):
     assert s.post(url, json=dict(member, **bad)).status_code == 422
 created = s.post(url, json=member)
 assert created.ok and set(created.json()) == {"id", "login"}

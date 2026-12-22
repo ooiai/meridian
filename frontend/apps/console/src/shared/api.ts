@@ -26,6 +26,7 @@ export type Target = {
   capabilities: string[];
 };
 export type Session = {
+  password_key?: string;
   login: string;
   admin: boolean;
   owner?: boolean;
@@ -116,6 +117,7 @@ export type Preview = {
   secrets?: Secrets;
 };
 export const channel = "meridian-auth";
+export const accessDenied = "meridian-access-denied";
 export class ApiError extends Error {
   constructor(
     status: number,
@@ -148,7 +150,7 @@ export async function api<T>(
           path,
         ))
     )
-      window.dispatchEvent(new Event(channel));
+      window.dispatchEvent(new Event(accessDenied));
     const detail = await r.json().catch(() => null);
     const code =
       typeof detail?.error_key === "string"

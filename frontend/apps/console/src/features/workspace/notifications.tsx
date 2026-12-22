@@ -110,7 +110,6 @@ export function Notifications({
     queryKey: ["config", scopeKey, "notifications"],
     queryFn: ({ signal }) =>
       api<Settings>("config/notifications", context, session.csrf, signal),
-    refetchInterval: editor ? false : 15000,
   });
   const settings = query.data;
   if (query.isPending) return <Spinner className="m-auto" />;

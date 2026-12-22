@@ -80,7 +80,10 @@ async fn run() -> Result<()> {
         cfg.database.max_connections,
     )
     .await?;
-    if matches!(op.as_str(), "check" | "serve" | "migrate") {
+    if matches!(
+        op.as_str(),
+        "check" | "serve" | "migrate" | "migrate-password"
+    ) {
         s.check_binding()
             .await
             .context("check deployment and master key")?;
@@ -107,11 +110,17 @@ async fn run() -> Result<()> {
             cfg.server.origin,
             cfg.server.admin_bind,
             cfg.server.machine_bind,
+            cfg.security.slider_captcha_enabled,
         )
         .await;
     }
     if op == "migrate" {
         return s.migrate().await;
+    }
+    if op == "migrate-password" {
+        return s
+            .migrate_password(&cfg.admin.username, cfg.password()?)
+            .await;
     }
     if op == "init-local" {
         anyhow::ensure!(cfg.server.deployment == "local-test", "local deployment");
@@ -134,7 +143,10 @@ async fn run() -> Result<()> {
     let v = input()?;
     let result = {
         let (session, _) = s
-            .login(&args.next().context("login")?, cfg.password()?)
+            .login(
+                &args.next().context("login")?,
+                meridian_infra::crypto::Password::Raw(cfg.password()?),
+            )
             .await?;
         let uid = s.session(&session).await?;
         s.logout(&session).await?;

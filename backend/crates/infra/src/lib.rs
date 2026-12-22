@@ -12,7 +12,9 @@ mod plans;
 mod releases;
 mod resources;
 mod rotation;
+mod slider;
 mod sync;
+mod waiters;
 use anyhow::{Context, Result, ensure};
 use crypto::*;
 use meridian_domain::*;
@@ -23,7 +25,6 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::broadcast;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 #[derive(Clone)]
@@ -34,7 +35,8 @@ pub struct Service {
     pub deployment: String,
     cache: redis::Client,
     commands: Arc<tokio::sync::OnceCell<redis::aio::ConnectionManager>>,
-    wake: broadcast::Sender<i64>,
+    wake: Arc<waiters::Waiters>,
+    sync_stats: Arc<operations::SyncStats>,
     scheduler: Arc<std::sync::atomic::AtomicU64>,
     notifier: Arc<std::sync::atomic::AtomicU64>,
     pub waits: Arc<tokio::sync::Semaphore>,
@@ -88,7 +90,7 @@ async fn audit(
 }
 // Machine clients pin the application protocol. Internal manifests still
 // authenticate the exact immutable field revision used by each release.
-async fn protocol(tx: &mut Tx<'_>, sid: i64) -> Result<(i64, Contract)> {
+async fn protocol(conn: &mut sqlx::PgConnection, sid: i64) -> Result<(i64, Contract)> {
     let r = sqlx::query(
         "SELECT p.id,p.version,p.digest FROM config_schemas s
         JOIN config_schemas p ON p.id=coalesce(s.protocol_schema_id,s.id)
@@ -96,7 +98,7 @@ async fn protocol(tx: &mut Tx<'_>, sid: i64) -> Result<(i64, Contract)> {
         WHERE s.id=$1 AND p.protocol_schema_id IS NULL",
     )
     .bind(sid)
-    .fetch_one(&mut **tx)
+    .fetch_one(conn)
     .await?;
     Ok((
         r.get("id"),
@@ -156,10 +158,11 @@ impl Service {
             deployment,
             cache: redis::Client::open(cache).context("invalid Redis URL")?,
             commands: Default::default(),
-            wake: broadcast::channel(4096).0,
+            wake: Default::default(),
+            sync_stats: Default::default(),
             scheduler: Default::default(),
             notifier: Default::default(),
-            waits: Arc::new(tokio::sync::Semaphore::new(2048)),
+            waits: Arc::new(tokio::sync::Semaphore::new(waiters::LIMIT)),
         })
     }
     pub async fn check_binding(&self) -> Result<()> {
@@ -213,7 +216,7 @@ impl Service {
     }
     pub async fn create_user(&self, name: &str, raw: &str, admin: bool) -> Result<i64> {
         ensure!(code(name), "login");
-        let hash = password(raw)?;
+        let hash = Password::Raw(raw.into()).hash()?;
         let mut tx = self.db.begin().await?;
         sqlx::query("LOCK TABLE operators IN EXCLUSIVE MODE")
             .execute(&mut *tx)
@@ -238,7 +241,17 @@ impl Service {
         tx.commit().await?;
         Ok(uid)
     }
-    pub async fn login(&self, name: &str, raw: String) -> Result<(String, String)> {
+    pub async fn login(&self, name: &str, input: Password) -> Result<(String, String)> {
+        let row = self.authenticate_operator(name, input).await?;
+        self.start_session(&row).await
+    }
+
+    pub async fn migrate_password(&self, name: &str, raw: String) -> Result<()> {
+        self.authenticate_operator(name, Password::Raw(raw)).await?;
+        Ok(())
+    }
+
+    async fn authenticate_operator(&self, name: &str, input: Password) -> Result<PgRow> {
         let r =
             sqlx::query("SELECT id,password_hash,epoch FROM operators WHERE enabled AND login=$1")
                 .bind(name)
@@ -246,11 +259,27 @@ impl Service {
                 .await?
                 .context("unauthorized")?;
         let hash: String = r.get("password_hash");
-        ensure!(
-            tokio::task::spawn_blocking(move || verify(&raw, &hash)).await?,
-            "unauthorized"
-        );
-        self.start_session(&r).await
+        let input = input.for_record(&hash, || self.password_key())?;
+        let legacy = hash.starts_with("$argon2");
+        let upgrade = tokio::task::spawn_blocking(move || {
+            ensure!(input.verify(&hash), "unauthorized");
+            legacy.then(|| input.hash_for_storage()).transpose()
+        })
+        .await??;
+        if let Some(next) = upgrade {
+            let updated = sqlx::query(
+                "UPDATE operators SET password_hash=$1
+                 WHERE id=$2 AND epoch=$3 AND enabled AND password_hash=$4",
+            )
+            .bind(next)
+            .bind(r.get::<i64, _>("id"))
+            .bind(r.get::<i64, _>("epoch"))
+            .bind(r.get::<String, _>("password_hash"))
+            .execute(&self.db)
+            .await?;
+            ensure!(updated.rows_affected() == 1, "conflict");
+        }
+        Ok(r)
     }
     async fn start_session(&self, r: &PgRow) -> Result<(String, String)> {
         let s = token();
@@ -293,11 +322,12 @@ impl Service {
     }
     pub async fn catalog(&self, uid: i64) -> Result<V> {
         let mut tx = self.db.begin().await?;
-        let name: String =
-            sqlx::query_scalar("SELECT login FROM operators WHERE id=$1 AND enabled")
-                .bind(uid)
-                .fetch_one(&mut *tx)
-                .await?;
+        let (name, needs_key): (String, bool) = sqlx::query_as(
+            "SELECT login, password_hash LIKE '$argon2%' FROM operators WHERE id=$1 AND enabled",
+        )
+        .bind(uid)
+        .fetch_one(&mut *tx)
+        .await?;
         let rows = sqlx::query("SELECT c.*,p.code::text project,e.code::text environment,a.code::text
             application,c.code::text cluster,e.production,c.require_review,p.auth_epoch,array_agg(g.capability
             ORDER BY g.capability) caps
@@ -326,9 +356,11 @@ impl Service {
                 .bind(uid)
                 .fetch_one(&mut *tx)
                 .await?;
-        Ok(
-            json!({"admin":admin,"owner":owner,"login":name,"items":items,"deployment":self.deployment}),
-        )
+        let mut catalog = json!({"admin":admin,"owner":owner,"login":name,"items":items,"deployment":self.deployment});
+        if needs_key {
+            catalog["password_key"] = json!(self.public_password_key());
+        }
+        Ok(catalog)
     }
 }
 async fn authorize(tx: &mut Tx<'_>, uid: i64, cid: i64, cap: &str) -> Result<PgRow> {

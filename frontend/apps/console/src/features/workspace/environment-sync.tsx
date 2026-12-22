@@ -99,7 +99,6 @@ export function EnvironmentSync({
       current,
     ],
     enabled: open && !!source,
-    refetchOnWindowFocus: false,
     queryFn: ({ signal }) =>
       api<Comparison>(
         "config/sync",

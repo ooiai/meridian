@@ -11,6 +11,7 @@ database:
 redis:
   url: redis://cache.example.invalid:6379/0
 security:
+  slider_captcha_enabled: true
   master_key_file: master.key
 admin:
   username: admin

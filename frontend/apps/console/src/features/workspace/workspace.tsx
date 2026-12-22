@@ -3,7 +3,7 @@ import { AlertCenter } from "./alert-center";
 import { Alert, AlertDescription } from "@/shared/ui/alert";
 import { Button } from "@/shared/ui/button";
 import { Empty, EmptyTitle } from "@/shared/ui/empty";
-import { Field, FieldGroup, FieldLabel } from "@/shared/ui/field";
+import { Field, FieldError, FieldGroup, FieldLabel } from "@/shared/ui/field";
 import { Avatar, AvatarFallback } from "@/shared/ui/avatar";
 import {
   Breadcrumb,
@@ -44,6 +44,8 @@ import { Panel } from "./panel";
 import { labels } from "./messages";
 import { tabs, sections } from "./navigation";
 import { ProtectedWrites } from "./protected-writes";
+import { LoginSlider } from "./login-slider";
+import { PasswordInput, currentPassword } from "./password-input";
 import { PasswordDialog } from "./password-dialog";
 import { Directory } from "./directory";
 import { Overview } from "./overview";
@@ -60,7 +62,14 @@ import {
   LockKeyhole,
   Globe2,
 } from "lucide-react";
-import { api, channel, type Tab, type Session } from "../../shared/api";
+import {
+  api,
+  ApiError,
+  accessDenied,
+  channel,
+  type Tab,
+  type Session,
+} from "../../shared/api";
 export type Props = {
   cluster?: string;
   tab: Tab;
@@ -117,10 +126,15 @@ export function Workspace(props: Props) {
   const auth = useQuery({
     queryKey: ["session"],
     queryFn: ({ signal }) => api<Session>("auth/session", {}, "", signal),
-    refetchInterval: 30000,
   });
   const [failure, setFailure] = useState<
-    "loginFailed" | "wrongOrigin" | "tooMany" | "serviceError" | "sessionError"
+    | "loginFailed"
+    | "sliderFailed"
+    | "passwordMin"
+    | "wrongOrigin"
+    | "tooMany"
+    | "serviceError"
+    | "sessionError"
   >();
   const forbidden = auth.isError && auth.error.message === "403";
   useEffect(() => {
@@ -140,17 +154,47 @@ export function Workspace(props: Props) {
     queryKey: ["providers"],
     enabled: auth.isError && !forbidden,
     queryFn: ({ signal }) =>
-      api<{ sso: boolean }>("auth/providers", {}, "", signal),
+      api<{ sso: boolean; slider: boolean; password_key?: string | null }>(
+        "auth/providers",
+        {},
+        "",
+        signal,
+      ).then((config) => {
+        if (typeof config.slider !== "boolean")
+          throw Error("invalid login settings");
+        return config;
+      }),
     retry: false,
   });
-  const [ssoBusy, begin] = useState(false);
+  const [busy, begin] = useState(false);
+  const [login, setLogin] = useState("");
+  const [proof, setProof] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const blocked =
+    forbidden ||
+    busy ||
+    !providers.isSuccess ||
+    (providers.data.slider && !proof);
+  function resetSlider() {
+    setProof("");
+    setAttempt((n) => n + 1);
+  }
   async function startSso() {
+    if (blocked) return;
     begin(true);
     try {
-      const { url } = await api<{ url: string }>("auth/start");
+      const { url } = await api<{ url: string }>(
+        "auth/start",
+        proof ? { login, proof } : {},
+      );
       location.assign(url);
-    } catch {
-      setFailure("serviceError");
+    } catch (error) {
+      resetSlider();
+      setFailure(
+        error instanceof ApiError && error.code === "slider_invalid"
+          ? "sliderFailed"
+          : "serviceError",
+      );
       begin(false);
     }
   }
@@ -166,6 +210,7 @@ export function Workspace(props: Props) {
     withResolver: true,
   });
   const broadcast = useRef<BroadcastChannel | null>(null);
+  const [denied, setDenied] = useState(false);
   const s = auth.data;
   const target = props.cluster
     ? s?.items.find((r) => r.scope.cluster === props.cluster)
@@ -180,7 +225,15 @@ export function Workspace(props: Props) {
     target?.capabilities.join(","),
   ].join("/");
   useEffect(() => {
+    const deny = () => {
+      // Unmount protected content before rechecking access. Never replay a denied request.
+      dirty.current = false;
+      setPassword(undefined);
+      setDenied(true);
+      void auth.refetch({ cancelRefetch: false });
+    };
     const clear = () => {
+      setDenied(false);
       cache.clear();
       void auth.refetch();
     };
@@ -188,9 +241,11 @@ export function Workspace(props: Props) {
     broadcast.current = bc;
     bc.onmessage = clear;
     window.addEventListener(channel, clear);
+    window.addEventListener(accessDenied, deny);
     return () => {
       bc.close();
       window.removeEventListener(channel, clear);
+      window.removeEventListener(accessDenied, deny);
     };
   }, [cache]);
   useEffect(() => {
@@ -203,15 +258,27 @@ export function Workspace(props: Props) {
     });
   }, [key, cache, dismiss, props.tab]);
   useEffect(() => {
-    if (auth.isError) cache.removeQueries({ queryKey: ["config"] });
-  }, [auth.isError, cache]);
+    if (auth.isError || denied) cache.removeQueries({ queryKey: ["config"] });
+  }, [auth.isError, denied, cache]);
+  useEffect(() => {
+    setDenied(false);
+  }, [props.cluster, props.tab, props.detail, auth.isError]);
   async function enter(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (blocked) return;
+    const form = new FormData(event.currentTarget);
+    const raw = String(form.get("password"));
+    if (raw.length < 8 && new TextEncoder().encode(raw).length < 14) {
+      setFailure("passwordMin");
+      return;
+    }
+    begin(true);
     try {
-      await api(
-        "auth/signin",
-        Object.fromEntries(new FormData(event.currentTarget)),
-      );
+      await api("auth/signin", {
+        login: form.get("login"),
+        password: await currentPassword(raw, providers.data?.password_key),
+        proof: proof || undefined,
+      });
       setFailure(undefined);
       cache.clear();
       const session = await auth.refetch();
@@ -222,10 +289,16 @@ export function Workspace(props: Props) {
         );
     } catch (error) {
       const status = error instanceof Error ? error.message : "";
-      if (status === "401") setFailure("loginFailed");
+      if (error instanceof ApiError && error.code === "slider_invalid") {
+        setFailure("sliderFailed");
+        void providers.refetch();
+      } else if (status === "401") setFailure("loginFailed");
       else if (status === "403") setFailure("wrongOrigin");
       else if (status === "429") setFailure("tooMany");
       else setFailure("serviceError");
+    } finally {
+      resetSlider();
+      begin(false);
     }
   }
   function notify() {
@@ -240,6 +313,7 @@ export function Workspace(props: Props) {
         return;
       }
     }
+    setLogin("");
     cache.clear();
     notify();
     void auth.refetch();
@@ -261,11 +335,13 @@ export function Workspace(props: Props) {
         <Spinner aria-label={t.loading} />
       </main>
     );
+  const credentialError =
+    failure === "loginFailed" || failure === "passwordMin";
   const loginError = forbidden
     ? t.wrongOrigin
     : failure
       ? t[failure]
-      : auth.isError && auth.error.message !== "401"
+      : providers.isError || (auth.isError && auth.error.message !== "401")
         ? t.serviceError
         : undefined;
   if (!s || auth.isError)
@@ -331,6 +407,13 @@ export function Workspace(props: Props) {
                 <InputGroupInput
                   id="login"
                   name="login"
+                  disabled={busy}
+                  value={login}
+                  onChange={(event) => {
+                    setLogin(event.target.value);
+                    setProof("");
+                    setFailure(undefined);
+                  }}
                   required
                   autoComplete="username"
                   placeholder={
@@ -342,24 +425,39 @@ export function Workspace(props: Props) {
                 </InputGroupAddon>
               </InputGroup>
             </Field>
-            <Field>
+            <Field data-invalid={credentialError || undefined}>
               <FieldLabel htmlFor="password">{t.password}</FieldLabel>
-              <InputGroup>
-                <InputGroupInput
-                  id="password"
-                  placeholder={
-                    lang === "zh" ? "请输入密码" : "Enter your password"
-                  }
-                  type="password"
-                  required
-                  name="password"
-                  autoComplete="current-password"
-                />
-                <InputGroupAddon>
-                  <LockKeyhole />
-                </InputGroupAddon>
-              </InputGroup>
+              <PasswordInput
+                login
+                zh={lang === "zh"}
+                id="password"
+                aria-invalid={credentialError || undefined}
+                aria-describedby={credentialError ? "signin-error" : undefined}
+                onChange={() => {
+                  if (credentialError) setFailure(undefined);
+                }}
+                placeholder={
+                  lang === "zh" ? "请输入密码" : "Enter your password"
+                }
+                disabled={busy}
+                required
+                name="password"
+                autoComplete="current-password"
+              />
+              {credentialError && (
+                <FieldError id="signin-error">{loginError}</FieldError>
+              )}
             </Field>
+            {providers.data?.slider && (
+              <LoginSlider
+                key={JSON.stringify([login, attempt])}
+                login={login}
+                zh={lang === "zh"}
+                verified={!!proof}
+                disabled={busy || (!login && !providers.data.sso)}
+                onProof={setProof}
+              />
+            )}
             {!loginError &&
               new URLSearchParams(location.search).get("sso") === "failed" && (
                 <Alert variant="destructive">
@@ -370,21 +468,36 @@ export function Workspace(props: Props) {
                   </AlertDescription>
                 </Alert>
               )}
-            {loginError && (
+            {loginError && !credentialError && (
               <Alert variant="destructive">
                 <AlertDescription>{loginError}</AlertDescription>
               </Alert>
             )}
-            <Button type="submit" size="lg" disabled={forbidden}>
+            {providers.isError && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => void providers.refetch()}
+              >
+                {lang === "zh"
+                  ? "重新获取登录设置"
+                  : "Retry loading sign-in settings"}
+              </Button>
+            )}
+            <Button type="submit" size="lg" disabled={blocked}>
               {t.signin}
-              <ArrowRight data-icon="inline-end" />
+              {busy ? (
+                <Spinner data-icon="inline-end" />
+              ) : (
+                <ArrowRight data-icon="inline-end" />
+              )}
             </Button>
             {providers.data?.sso && (
               <Button
                 type="button"
                 size="lg"
                 variant="outline"
-                disabled={ssoBusy || forbidden}
+                disabled={blocked}
                 onClick={() => void startSso()}
               >
                 {lang === "zh" ? "企业单点登录" : "Single sign-on"}
@@ -528,6 +641,7 @@ export function Workspace(props: Props) {
         {password === "edit" && (
           <PasswordDialog
             mode="change"
+            passwordKey={s.password_key}
             login={s.login}
             zh={lang === "zh"}
             close={() => setPassword(undefined)}
@@ -535,8 +649,8 @@ export function Workspace(props: Props) {
               await api(
                 "auth/password",
                 {
-                  current: data.get("current"),
-                  password: data.get("password"),
+                  current: data.current,
+                  password: data.password,
                 },
                 s.csrf,
               );
@@ -606,7 +720,22 @@ export function Workspace(props: Props) {
           session={s}
           zh={lang === "zh"}
         >
-          {props.tab === "operations" ? (
+          {denied ? (
+            <Empty>
+              <EmptyTitle>
+                {lang === "zh"
+                  ? "当前操作权限不足，请核对访问权限。"
+                  : "Access denied. Check your permissions."}
+              </EmptyTitle>
+              <Button
+                variant="outline"
+                disabled={auth.isFetching}
+                onClick={() => setDenied(false)}
+              >
+                {lang === "zh" ? "重试" : "Retry"}
+              </Button>
+            </Empty>
+          ) : props.tab === "operations" ? (
             s.admin ? (
               <Operations session={s} scopeKey={key} zh={lang === "zh"} />
             ) : (
@@ -704,6 +833,7 @@ export function Workspace(props: Props) {
               target={target}
               lang={lang}
               select={switchTo}
+              refreshAccess={() => void auth.refetch()}
             />
           ) : target ? (
             <Panel

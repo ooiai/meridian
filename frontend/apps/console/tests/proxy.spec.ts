@@ -14,7 +14,7 @@ test("console routes reach management authentication without a session", async (
   expect(providers.status()).toBe(200);
   for (const path of routes.POST) {
     // Login and SSO initiation are public and can create sessions.
-    if (["/auth/providers", "/auth/signin", "/auth/start"].includes(path))
+    if (["/auth/providers", "/auth/slider", "/auth/signin", "/auth/start"].includes(path))
       continue;
     const response = await request.post(origin + "/apiv1" + path, options);
     expect.soft(response.status(), path).toBe(401);

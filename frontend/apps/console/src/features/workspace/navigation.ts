@@ -51,8 +51,8 @@ export const descriptions = {
     "Review releases and reasons. Restoring a version creates a new release.",
   ],
   instances: [
-    "每 5 秒刷新。已观测是实例发现的版本，已应用是实际运行的版本。",
-    "Refreshes every 5 seconds. Compare observed and applied versions to track rollout.",
+    "点击刷新查看最新状态。已观测是实例发现的版本，已应用是实际运行的版本。",
+    "Refresh to check the latest status. Compare observed and applied versions to track rollout.",
   ],
   clients: [
     "支持自动轮换的在线实例会自行换证。旧版 SDK 或只读挂载需手动轮换。",

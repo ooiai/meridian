@@ -19,6 +19,7 @@ macro_rules! browser_posts {
 browser_posts! {
     Session => "/auth/session",
     Providers => "/auth/providers",
+    Slider => "/auth/slider",
     Start => "/auth/start",
     SignIn => "/auth/signin",
     Logout => "/auth/logout",

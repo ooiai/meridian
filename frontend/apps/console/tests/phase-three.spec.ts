@@ -30,9 +30,15 @@ test("enterprise sign-in, health and verified backup on mobile", async ({
     .getByRole("alertdialog")
     .getByRole("button", { name: "确认" })
     .click();
-  await expect(page.getByText("恢复验证通过", { exact: true })).toHaveCount(2, {
-    timeout: 32000,
-  });
+  await expect(async () => {
+    await button("刷新").click();
+    await expect(page.getByText("恢复验证通过", { exact: true })).toHaveCount(
+      2,
+      {
+        timeout: 1500,
+      },
+    );
+  }).toPass({ timeout: 32000 });
   await page.setViewportSize({ width: 390, height: 844 });
   await expect
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
@@ -73,9 +79,12 @@ test("select one canary, check status, cancel to a higher version and cancel a s
     await button(kind === "灰度发布" ? "开始灰度" : "确认定时发布").click();
     await expect(dialog).toHaveCount(0);
     if (kind === "灰度发布") {
-      await expect(page.getByText(/已应用 1 \/ 1/)).toBeVisible({
-        timeout: 23000,
-      });
+      await expect(async () => {
+        await button("刷新").click();
+        await expect(page.getByText(/已应用 1 \/ 1/)).toBeVisible({
+          timeout: 1500,
+        });
+      }).toPass({ timeout: 23000 });
       await button("撤回灰度").click();
     } else {
       await button("取消计划").click();

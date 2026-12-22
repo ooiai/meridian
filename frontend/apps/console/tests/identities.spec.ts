@@ -35,6 +35,13 @@ test("create a member, sign in without grants and add read access", async ({
   await page.getByRole("button", { name: "新建成员" }).click();
   const form = page.getByRole("dialog");
   await form.getByLabel("成员账号").fill(login);
+  await form.getByLabel("登录密码").fill("short");
+  await form.getByLabel("确认密码").fill("short");
+  await expect(form.getByText("弱密码")).toBeVisible();
+  await form.getByRole("button", { name: "创建成员" }).click();
+  await expect(form.getByRole("alert")).toContainText("8 至 72");
+  await form.getByLabel("登录密码").fill(randomBytes(8).toString("hex") + "A1z");
+  await expect(form.getByText("强密码")).toBeVisible();
   await form.getByLabel("登录密码").fill(password);
   await form.getByLabel("确认密码").fill(randomBytes(24).toString("hex"));
   await form.getByRole("button", { name: "创建成员" }).click();
@@ -220,7 +227,10 @@ test("online StackLoom switches credentials without a download or manual revoke"
   ]);
   const meta = await result.json();
   expect(Object.keys(meta)).toEqual(["public_id"]);
-  await expect(page.getByText(/自动轮换完成/)).toBeVisible({ timeout: 25000 });
+  await expect(async () => {
+    await page.getByRole("button", { name: "刷新" }).click();
+    await expect(page.getByText(/自动轮换完成/)).toBeVisible({ timeout: 1500 });
+  }).toPass({ timeout: 25000 });
   await expect(rows.filter({ hasText: body.public_id })).toContainText(
     "已撤销",
   );

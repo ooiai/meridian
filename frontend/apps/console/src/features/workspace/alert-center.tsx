@@ -242,7 +242,6 @@ export function AlertCenter({
         session.csrf,
         signal,
       ),
-    refetchInterval: 5000,
   });
   const manage = session.admin || target.capabilities.includes("issue");
   const data = query.data;
@@ -294,9 +293,10 @@ export function AlertCenter({
         </div>
         <Button
           variant="outline"
-          disabled={query.isFetching}
+          disabled={busy || query.isFetching}
           onClick={() => void query.refetch()}
         >
+          {query.isFetching && <Spinner data-icon="inline-start" />}
           {t("刷新", "Refresh")}
         </Button>
       </div>

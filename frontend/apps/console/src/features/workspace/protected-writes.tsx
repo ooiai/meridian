@@ -60,13 +60,14 @@ export function ProtectedWrites({
       {open && (
         <PasswordDialog
           mode="verify"
+          passwordKey={session.password_key}
           login={session.login}
           zh={zh}
           close={() => finish(false)}
           save={async (data) => {
             await api(
               "auth/verify",
-              { current: data.get("current") },
+              { current: data.current },
               session.csrf,
             );
             finish(true);

@@ -44,6 +44,8 @@ pub struct Address {
 #[serde(deny_unknown_fields)]
 pub struct Security {
     master_key_file: PathBuf,
+    #[serde(default)]
+    pub slider_captcha_enabled: bool,
 }
 
 #[derive(Deserialize)]
@@ -136,6 +138,8 @@ impl Config {
                     url: secret(Path::new(&env::var("MERIDIAN_REDIS_FILE")?))?,
                 },
                 security: Security {
+                    slider_captcha_enabled: setting("MERIDIAN_SLIDER_CAPTCHA_ENABLED", "false")
+                        .parse()?,
                     master_key_file: env::var("MERIDIAN_KEY_FILE")?.into(),
                 },
                 admin: Admin {
@@ -257,6 +261,18 @@ mod tests {
         );
         assert_eq!(local.cache().unwrap(), "redis://127.0.0.1:35472/0");
         let cfg = Config::parse(EXTERNAL, Path::new("/etc/meridian")).unwrap();
+        assert!(!local.security.slider_captcha_enabled);
+        assert!(cfg.security.slider_captcha_enabled);
+        let enabled = LOCAL.replace(
+            "slider_captcha_enabled: false",
+            "slider_captcha_enabled: true",
+        );
+        assert!(
+            Config::parse(&enabled, Path::new("."))
+                .unwrap()
+                .security
+                .slider_captcha_enabled
+        );
         assert!(cfg.postgres().is_ok() && cfg.cache().is_ok());
         assert_eq!(
             cfg.security.master_key_file,
@@ -303,6 +319,10 @@ mod tests {
             LOCAL.replace("min_connections: 0", "min_connections: 11"),
             LOCAL.replace("8608", "8608/other"),
             LOCAL.replace("  username:", "  unknown:"),
+            LOCAL.replace(
+                "slider_captcha_enabled: false",
+                "slider_captcha_enabled: typo",
+            ),
             LOCAL.replace("6622", "6621"),
         ] {
             assert!(Config::parse(&bad, Path::new(".")).is_err());

@@ -12,6 +12,7 @@ database:
 redis:
   url: "redis://127.0.0.1:35472/0"
 security:
+  slider_captcha_enabled: false
   master_key_file: ../.lab/key
 admin:
   username: developer

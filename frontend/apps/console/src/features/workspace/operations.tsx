@@ -28,6 +28,7 @@ import {
   ItemMedia,
 } from "@/shared/ui/item";
 import { Empty, EmptyTitle } from "@/shared/ui/empty";
+import { Spinner } from "@/shared/ui/spinner";
 import { Skeleton } from "@/shared/ui/skeleton";
 import {
   Table,
@@ -76,7 +77,6 @@ export function Operations({
     queryKey: ["config", scopeKey, "operations"],
     queryFn: ({ signal }) =>
       api<System>("config/operations", context, session.csrf, signal),
-    refetchInterval: 10000,
   });
   if (query.isPending) return <Skeleton className="h-64 w-full" />;
   if (query.isError)
@@ -87,6 +87,9 @@ export function Operations({
             "系统状态暂不可用，请检查管理服务和数据库。",
             "Check the management API and database.",
           )}
+          <Button variant="outline" onClick={() => void query.refetch()}>
+            {t("重试", "Retry")}
+          </Button>
         </AlertDescription>
       </Alert>
     );
@@ -119,9 +122,10 @@ export function Operations({
         <Button
           className="ml-auto"
           variant="outline"
-          disabled={query.isFetching}
+          disabled={busy || query.isFetching}
           onClick={() => void query.refetch()}
         >
+          {query.isFetching && <Spinner data-icon="inline-start" />}
           {t("刷新", "Refresh")}
         </Button>
       </div>
@@ -130,7 +134,7 @@ export function Operations({
           {
             icon: Radio,
             label: t("长轮询连接", "Long polls"),
-            value: m.long_polls,
+            value: `${m.long_polls} / ${m.long_poll_limit ?? "—"}`,
           },
           {
             icon: CalendarClock,
@@ -159,6 +163,47 @@ export function Operations({
           </Item>
         ))}
       </ItemGroup>
+      <Card>
+        <CardHeader>
+          <CardTitle>{t("配置同步", "Configuration sync")}</CardTitle>
+          <CardDescription>
+            {t(
+              "延迟从版本生效算到在线实例首次确认应用。平均值与失败次数从当前服务进程启动时累计。",
+              "Delay runs from activation to the first acknowledgement from an online instance. Averages and failures cover the current server process lifetime.",
+            )}
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <ItemGroup className="grid gap-3 md:grid-cols-3">
+            {[
+              {
+                label: t("平均同步延迟", "Mean sync delay"),
+                value: m.sync_delay_ms_count
+                  ? `${Math.round(m.sync_delay_ms_sum / m.sync_delay_ms_count)} ms`
+                  : t("暂无样本", "No samples"),
+              },
+              {
+                label: t("凭据轮换请求失败", "Failed rotation requests"),
+                value: m.rotation_failures_total,
+              },
+              {
+                label: t(
+                  "轮换超过 10 分钟未完成",
+                  "Rotations pending over 10 minutes",
+                ),
+                value: m.rotation_overdue,
+              },
+            ].map(({ label, value }) => (
+              <Item key={label} variant="muted">
+                <ItemContent>
+                  <ItemDescription>{label}</ItemDescription>
+                  <ItemTitle>{value ?? "—"}</ItemTitle>
+                </ItemContent>
+              </Item>
+            ))}
+          </ItemGroup>
+        </CardContent>
+      </Card>
       {!!m.failed_plans && (
         <Alert variant="destructive">
           <AlertDescription>
@@ -172,8 +217,8 @@ export function Operations({
             <CardTitle>{t("服务健康", "Service health")}</CardTitle>
             <CardDescription>
               {t(
-                "每 10 秒刷新，数据覆盖当前部署。",
-                "Deployment-wide readings every 10 seconds.",
+                "点击刷新查看当前部署的最新状态。",
+                "Refresh to check the current deployment.",
               )}
             </CardDescription>
           </CardHeader>

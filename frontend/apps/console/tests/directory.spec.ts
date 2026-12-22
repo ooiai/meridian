@@ -107,6 +107,12 @@ test("project directory, cluster template, freeze, grant, edit and revoke", asyn
     await row.getByRole("button", { name: "撤销" }).click();
     await confirm.click();
     await expect(row).toHaveCount(0);
+    await expect(reader.locator("tbody")).toContainText("成员授权");
+    const denied = reader.waitForResponse("**/apiv1/config/audit");
+    await reader.getByRole("button", { name: "刷新" }).click();
+    expect((await denied).status()).toBe(403);
+    await expect(reader.getByText(/当前操作权限不足/)).toBeVisible();
+    await expect(reader.locator("tbody")).toHaveCount(0);
     await reader.reload();
     await expect(
       reader.getByRole("combobox", { name: "项目与集群" }),

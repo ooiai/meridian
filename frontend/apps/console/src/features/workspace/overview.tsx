@@ -7,6 +7,7 @@ import {
   type Target,
   type Tab,
 } from "@/shared/api";
+import { Spinner } from "@/shared/ui/spinner";
 import { Badge } from "@/shared/ui/badge";
 import { Button } from "@/shared/ui/button";
 import {
@@ -38,11 +39,13 @@ export function Overview({
   scopeKey,
   lang,
   select,
+  refreshAccess,
 }: {
   session: Session;
   target?: Target;
   scopeKey: string;
   lang: "zh" | "en";
+  refreshAccess: () => void;
   select: (id: string, tab: Tab) => void;
 }) {
   const zh = lang === "zh",
@@ -59,11 +62,12 @@ export function Overview({
         signal,
       ),
     enabled: canRead,
-    refetchInterval: 15000,
   });
   const credentials = useQuery(query("clients"));
   const history = useQuery(query("history"));
   const instances = useQuery(query("instances"));
+  const refreshing =
+    credentials.isFetching || history.isFetching || instances.isFetching;
   const current = history.data?.version;
   const items = instances.data?.items;
   const active =
@@ -110,21 +114,21 @@ export function Overview({
       <div className="title flex-wrap">
         <h1>{zh ? "工作台" : "Overview"}</h1>
         <div className="flex gap-2">
-          {canRead && (
-            <Button
-              variant="outline"
-              size="icon"
-              aria-label={zh ? "刷新" : "Refresh"}
-              disabled={history.isFetching || instances.isFetching}
-              onClick={() => {
-                void credentials.refetch();
-                void history.refetch();
-                void instances.refetch();
-              }}
-            >
-              <RotateCw />
-            </Button>
-          )}
+          <Button
+            variant="outline"
+            size="icon"
+            aria-label={zh ? "刷新" : "Refresh"}
+            disabled={refreshing}
+            onClick={() => {
+              refreshAccess();
+              if (!canRead) return;
+              void credentials.refetch();
+              void history.refetch();
+              void instances.refetch();
+            }}
+          >
+            {refreshing ? <Spinner /> : <RotateCw />}
+          </Button>
           {canRead ? (
             <Button onClick={() => select(id, "current")}>
               {zh ? "管理配置" : "Configure"}

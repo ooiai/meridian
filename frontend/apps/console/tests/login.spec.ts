@@ -9,7 +9,14 @@ test("login errors distinguish credentials, origin, rate limits and service fail
   await page.route("**/apiv1/auth/session", (route) =>
     route.fulfill({ status: 401 }),
   );
+  await page.route("**/apiv1/auth/providers", (route) =>
+    route.fulfill({ json: { sso: false, slider: false, legacy: true } }),
+  );
   await page.goto(origin);
+  await expect(
+    page.getByRole("button", { name: "登录", exact: true }),
+  ).toBeEnabled();
+  await expect(page.getByRole("checkbox")).toHaveCount(0);
   for (const [status, text] of [
     [401, "账号或密码"],
     [403, "地址未获授权"],
@@ -22,9 +29,15 @@ test("login errors distinguish credentials, origin, rate limits and service fail
       { times: 1 },
     );
     await page.getByLabel("账号").fill("fixture");
-    await page.getByLabel("密码").fill("fixture");
+    await page.getByLabel("密码").fill("fixture1");
     await page.getByRole("button", { name: "登录", exact: true }).click();
     await expect(page.getByRole("alert")).toContainText(text);
+    if (status === 401) {
+      const field = page.getByLabel("密码", { exact: true });
+      await expect(field).toHaveAttribute("aria-invalid", "true");
+      await field.fill("fixture2");
+      await expect(page.getByRole("alert")).toHaveCount(0);
+    }
   }
 });
 
@@ -58,5 +71,32 @@ test("loopback preview port redirects before credentials are entered", async ({
   await expect(page).toHaveURL(
     "http://meridian.localhost:8608/?cluster=%2217%22&tab=current",
   );
-  await expect(page.getByRole("button", { name: "登录", exact: true })).toBeEnabled();
+  await expect(
+    page.getByRole("button", { name: "登录", exact: true }),
+  ).toBeEnabled();
+});
+
+test("missing slider policy blocks sign-in and can be retried", async ({
+  page,
+}) => {
+  await page.route("**/apiv1/auth/session", (route) =>
+    route.fulfill({ status: 401 }),
+  );
+  let first = true;
+  await page.route("**/apiv1/auth/providers", (route) => {
+    const json = first ? { sso: false } : { sso: false, slider: false };
+    first = false;
+    return route.fulfill({ json });
+  });
+  await page.goto(origin);
+  const submit = page.getByRole("button", { name: "登录", exact: true });
+  await expect(page.getByRole("alert")).toContainText("无法连接登录服务");
+  await expect(submit).toBeDisabled();
+  await page.getByRole("button", { name: "重新获取登录设置" }).click();
+  await expect(submit).toBeEnabled();
+  await expect(page.getByRole("slider")).toHaveCount(0);
+  await page.getByLabel("账号").fill("fixture");
+  await page.getByLabel("密码").fill("short");
+  await submit.click();
+  await expect(page.getByRole("alert")).toContainText("至少需要 8 位");
 });

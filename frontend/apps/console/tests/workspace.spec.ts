@@ -43,6 +43,7 @@ test("login, select cluster, edit, preview, publish, verify two replicas, logout
   await expect(modal).toContainText(title);
   await modal.getByRole("button", { name: "确认发布" }).click();
   await expect(modal).toHaveCount(0);
+  await expect(page.getByLabel("subject_prefix")).toHaveValue(title);
   await page.reload();
   await expect(page.getByLabel("subject_prefix")).toHaveValue(title);
   const v = (await page.locator(".facts b").first().innerText()).slice(1);
@@ -51,9 +52,12 @@ test("login, select cluster, edit, preview, publish, verify two replicas, logout
   const index = (await page.locator("th").allTextContents()).indexOf(
     "已应用版本",
   );
-  await expect(
-    page.locator("tbody tr td:nth-child(" + (index + 1) + ")"),
-  ).toHaveText([v, v], { timeout: 20000 });
+  await expect(async () => {
+    await page.getByRole("button", { name: "刷新" }).click();
+    await expect(
+      page.locator("tbody tr td:nth-child(" + (index + 1) + ")"),
+    ).toHaveText([v, v], { timeout: 1500 });
+  }).toPass({ timeout: 20000 });
   await page.getByRole("button", { name: "配置管理", exact: true }).click();
   await page.getByRole("tab", { name: "字段管理" }).click();
   await expect(page.locator("table")).toContainText("messaging.from_name");

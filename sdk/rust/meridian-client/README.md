@@ -10,6 +10,11 @@ Call `start().await`, validate and install the first snapshot, then call
 the complete change. Return `Restart` for changes requiring a restart, `Invalid` for
 invalid settings or `Failed` for a transient failure.
 
+The watcher sends its first heartbeat immediately. Starting with 0.1.5, periodic heartbeats use
+a randomized 9–11 second interval. A status change triggers a report without
+waiting for that interval. A normal long poll that returns `changed: false`
+starts another wait without fetching or applying a snapshot.
+
 Starting with 0.1.1, the client requests dynamic fields with the `X-Meridian-Fields: dynamic`
 header. A bootstrap pins the application protocol, not a list of runtime keys.
 Decode only the fields your application owns. Ignore unrelated additions, use
@@ -31,9 +36,10 @@ and a 0600 credential file. Mount the directory, not an individual file. The SDK
 stages a random key locally, registers only the digest over the machine endpoint,
 checks a snapshot, then atomically replaces the credential. An existing matching
 `.id` sidecar for a `.secret` slot tracks its public ID. The server retires the
-old key on a verified new heartbeat. An in-flight request rejected during the
-handoff retries once only if the local credential changed. Older servers and
-read-only files retain manual rotation.
+old key on a verified new heartbeat. On each HTTP 401 or 403, the SDK retries
+the in-flight request only if the installed credential changed since that
+attempt. This also covers consecutive handoffs during long polls. Older servers
+and read-only files retain manual rotation.
 
 See [the worker example](https://github.com/ooiai/meridian/blob/main/sdk/rust/meridian-client/examples/worker.rs)
 for a sample contract. Use HTTPS outside loopback. Keep the credential file private

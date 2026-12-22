@@ -96,6 +96,19 @@ test("read-only console navigation through the configured gateway", async ({
           await expect(
             page.getByText("PostgreSQL", { exact: true }),
           ).toBeVisible();
+          await expect(
+            page.getByText("平均同步延迟", { exact: true }),
+          ).toBeVisible();
+          await expect(
+            page.getByText("凭据轮换请求失败", { exact: true }),
+          ).toBeVisible();
+          await expect(
+            page.getByText("轮换超过 10 分钟未完成", { exact: true }),
+          ).toBeVisible();
+          await expect(page.getByText(/^[0-9]+ \/ 2048$/)).toBeVisible();
+          const updated = page.waitForResponse("**/apiv1/config/operations");
+          await button("刷新").click();
+          expect((await updated).ok()).toBeTruthy();
           await page.reload();
           await expect(heading(name)).toBeVisible();
         }

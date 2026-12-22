@@ -34,6 +34,12 @@ pub enum Apply {
     Failed,
 }
 
+// Spread periodic heartbeats across replicas without delaying startup or
+// acknowledgements triggered by the configuration watch channel.
+fn heartbeat_interval(jitter_ms: u64) -> Duration {
+    Duration::from_millis(9_000 + jitter_ms % 2_001)
+}
+
 impl MeridianClient {
     pub fn new(config: Bootstrap, build: String) -> Result<Self> {
         let url = Url::parse(&config.endpoint)?;
@@ -79,19 +85,19 @@ impl MeridianClient {
         })
     }
     async fn call(&self, op: &str) -> Result<Value> {
-        let key = self.credential()?;
-        let result = self.send(op, &key, "").await;
-        // A long poll may have authenticated before the last successful handoff.
-        if result
-            .as_ref()
-            .is_err_and(|e| e.to_string() == "unauthorized")
-        {
+        let mut key = self.credential()?;
+        loop {
+            let error = match self.send(op, &key, "").await {
+                Err(error) if error.to_string() == "unauthorized" => error,
+                result => return result,
+            };
+            // A retried long poll can span another credential handoff.
             let current = self.credential()?;
-            if current.trim() != key.trim() {
-                return self.send(op, &current, "").await;
+            if current.trim() == key.trim() {
+                return Err(error);
             }
+            key = current;
         }
-        result
     }
     fn credential(&self) -> Result<String> {
         std::fs::read_to_string(&self.config.credential_file).context("credential")
@@ -190,7 +196,7 @@ impl MeridianClient {
                 {
                     eprintln!("Meridian heartbeat unavailable")
                 }
-                match timeout(Duration::from_secs(10), rx.changed()).await {
+                match timeout(heartbeat_interval(rand::random()), rx.changed()).await {
                     Ok(Err(_)) => return,
                     _ => continue,
                 }
@@ -273,5 +279,18 @@ impl MeridianClient {
             }
         };
         tokio::select! {_=heartbeat=>(),_=poll=>()}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn periodic_heartbeats_spread_around_ten_seconds() {
+        assert_eq!(heartbeat_interval(0), Duration::from_secs(9));
+        assert_eq!(heartbeat_interval(2_000), Duration::from_secs(11));
+        let total: Duration = (0..2_001).map(heartbeat_interval).sum();
+        assert_eq!(total / 2_001, Duration::from_secs(10));
     }
 }

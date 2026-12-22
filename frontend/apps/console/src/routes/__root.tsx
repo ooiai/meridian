@@ -21,7 +21,14 @@ function Root() {
   const [client] = useState(
     () =>
       new QueryClient({
-        defaultOptions: { queries: { retry: false, staleTime: 0 } },
+        defaultOptions: {
+          queries: {
+            retry: false,
+            staleTime: 0,
+            refetchOnWindowFocus: false,
+            refetchOnReconnect: false,
+          },
+        },
       }),
   );
   return (

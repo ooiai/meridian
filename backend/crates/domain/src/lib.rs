@@ -474,6 +474,32 @@ pub fn syncable(field: &Field) -> bool {
     field.editable && field.private.is_empty() && field.access.is_none()
 }
 
+// Normalized, bounded samples from the slider, including both endpoints.
+pub fn valid_slide(positions: &Value) -> bool {
+    positions.as_array().is_some_and(|points| {
+        (3..=128).contains(&points.len())
+            && points[0] == 0
+            && points.last().and_then(Value::as_u64) == Some(100)
+            && points.iter().all(|x| x.as_u64().is_some_and(|p| p <= 100))
+            && points.iter().any(|x| matches!(x.as_u64(), Some(1..=99)))
+    })
+}
+
+#[test]
+fn slide_requires_a_complete_drag() {
+    assert!(valid_slide(&json!([0, 20, 72, 100])));
+    for bad in [
+        json!(true),
+        json!([]),
+        json!([0, 100]),
+        json!([0, 100, 100]),
+        json!([0, 50, 92]),
+        json!([0, 101, 100]),
+    ] {
+        assert!(!valid_slide(&bad));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

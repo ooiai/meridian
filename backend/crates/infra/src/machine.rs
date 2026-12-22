@@ -1,9 +1,10 @@
 use super::*;
 use futures_util::StreamExt;
 use redis::AsyncCommands;
+use sqlx::Connection;
 use tokio::time::timeout;
 impl Service {
-    async fn commands(&self) -> redis::RedisResult<redis::aio::ConnectionManager> {
+    pub(super) async fn commands(&self) -> redis::RedisResult<redis::aio::ConnectionManager> {
         self.commands
             .get_or_try_init(|| async {
                 let config = redis::aio::ConnectionManagerConfig::new()
@@ -18,7 +19,7 @@ impl Service {
         format!("meridian:{}:changed", self.deployment)
     }
     pub(super) async fn notify(&self, c: i64) {
-        let _ = self.wake.send(c);
+        self.wake.notify(c);
         let _ = timeout(Duration::from_millis(500), async {
             self.commands()
                 .await?
@@ -32,34 +33,49 @@ impl Service {
             if let Ok(mut stream) = self.cache.get_async_pubsub().await
                 && stream.subscribe(self.channel()).await.is_ok()
             {
-                let _ = self.wake.send(0);
+                self.wake.reconnect();
                 while let Some(m) = stream.on_message().next().await {
                     if let Ok(c) = m.get_payload::<i64>() {
-                        let _ = self.wake.send(c);
+                        self.wake.notify(c);
                     }
                 }
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
     }
-    async fn authenticate(&self, tx: &mut Tx<'_>, req: &Request, secret: &str) -> Result<PgRow> {
+    async fn authenticate(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        req: &Request,
+        secret: &str,
+    ) -> Result<PgRow> {
         ensure!(req.deployment == self.deployment, "forbidden");
         let c = req.scope.cluster.parse::<i64>()?;
-        let r = sqlx::query(&format!(
-            "SELECT c.*, k.public_id,
-               (SELECT release_id FROM release_plans WHERE release_id=c.pending_release_id
-                   AND state='canary' AND $2=ANY(targets)) pilot FROM ({CLUSTER}) c
-            JOIN clients l ON l.cluster_id=c.id
-            JOIN client_credentials k ON k.client_id=l.id
-            WHERE l.enabled AND l.instance_id=$2 AND k.digest=$3 AND k.revoked_at
-            IS NULL AND k.valid_from<=clock_timestamp() AND k.expires_at>clock_timestamp()"
-        ))
-        .bind(c)
-        .bind(&req.instance)
-        .bind(digest(secret))
-        .fetch_optional(&mut **tx)
-        .await?
-        .context("unauthorized")?;
+        static AUTH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            format!(
+                "SELECT c.id,c.project_id,c.environment_id,c.application_id,c.project_enabled,k.public_id,
+                        r.id AS release_id,r.version,r.schema_id,
+                        EXISTS(SELECT 1 FROM client_rotations
+                               WHERE old_key=k.public_id OR new_key=k.public_id) AS rotating,
+                        (extract(epoch FROM (clock_timestamp()-coalesce(e.occurred_at,plan.updated_at)))*1000)::bigint AS age_ms
+                 FROM ({CLUSTER}) c
+                 JOIN clients l ON l.cluster_id=c.id
+                 JOIN client_credentials k ON k.client_id=l.id
+                 LEFT JOIN release_plans plan ON plan.release_id=c.pending_release_id
+                    AND plan.state='canary' AND $2=ANY(plan.targets)
+                 LEFT JOIN config_releases r ON r.cluster_id=c.id AND r.id=coalesce(plan.release_id,c.current_release_id)
+                 LEFT JOIN release_events e ON e.release_id=r.id AND e.action='activated'
+                 WHERE l.enabled AND l.instance_id=$2 AND k.digest=$3 AND k.revoked_at IS NULL
+                    AND k.valid_from<=clock_timestamp() AND k.expires_at>clock_timestamp()"
+            )
+        });
+        let r = sqlx::query(&AUTH)
+            .bind(c)
+            .bind(&req.instance)
+            .bind(digest(secret))
+            .fetch_optional(conn)
+            .await?
+            .context("unauthorized")?;
         ensure!(req.scope == scope(&r), "forbidden");
         ensure!(r.get::<bool, _>("project_enabled"), "project_frozen");
         Ok(r)
@@ -73,34 +89,29 @@ impl Service {
         rotation_header: &str,
     ) -> Result<V> {
         let c = req.scope.cluster.parse::<i64>()?;
-        let mut rx = self.wake.subscribe();
-        let mut waited = false;
+        let mut subscription = (op == "wait").then(|| self.wake.subscribe(c));
         loop {
-            let mut tx = self.db.begin().await?;
-            let r = self.authenticate(&mut tx, &req, secret).await?;
+            let mut conn = self.db.acquire().await?;
+            let r = self.authenticate(&mut conn, &req, secret).await?;
             let key: &str = r.get("public_id");
             if op == "rotate" {
+                let mut tx = conn.begin().await?;
                 // Serialize against CLI/manual issuance and cancellation on this cluster.
                 sqlx::query("SELECT id FROM clusters WHERE id=$1 FOR UPDATE")
                     .bind(c)
                     .fetch_one(&mut *tx)
                     .await?;
-                let result = rotation::stage(&mut tx, key, &req.run_id, rotation_header).await?;
+                let result = self
+                    .sync_stats
+                    .rotation(rotation::stage(&mut tx, key, &req.run_id, rotation_header).await)?;
                 tx.commit().await?;
                 return Ok(result);
             }
             let current = r
-                .get::<Option<i64>, _>("pilot")
-                .or_else(|| r.get("current_release_id"))
+                .get::<Option<i64>, _>("release_id")
                 .context("unpublished")?;
-            let meta = sqlx::query(
-                "SELECT version,schema_id FROM config_releases WHERE id=$1 AND cluster_id=$2",
-            )
-            .bind(current)
-            .bind(c)
-            .fetch_one(&mut *tx)
-            .await?;
-            let version = meta.get::<i64, _>("version").to_string();
+            let version = r.get::<i64, _>("version").to_string();
+            let age = r.get::<Option<i64>, _>("age_ms");
             if op == "report" {
                 ensure!(
                     STATES.contains(&req.status.as_str())
@@ -111,7 +122,14 @@ impl Service {
                         && req.supported.len() <= 32,
                     "invalid"
                 );
+                // The joined activation event or targeted canary already proves
+                // eligibility for the live version. Still check every older version.
+                let mut checked = None;
                 for n in [&req.observed, &req.applied].into_iter().flatten() {
+                    if (n == &version && age.is_some()) || checked == Some(n) {
+                        continue;
+                    }
+                    checked = Some(n);
                     sqlx::query(
                         "SELECT 1
             FROM config_releases r
@@ -123,25 +141,52 @@ impl Service {
                     .bind(c)
                     .bind(n.parse::<i64>()?)
                     .bind(&req.instance)
-                    .fetch_one(&mut *tx)
-                    .await?;
+                    .fetch_optional(&mut *conn)
+                    .await?
+                    .context("invalid")?;
                 }
                 let automatic = rotation_header == "v1";
-                let next = if automatic {
-                    rotation::heartbeat(&mut tx, &req, key).await?
+                // A rotation requested after this read will be picked up at the
+                // next heartbeat. Only a pending handoff needs a row lock.
+                let next = if automatic && r.get::<bool, _>("rotating") {
+                    let mut tx = conn.begin().await?;
+                    let next = self
+                        .sync_stats
+                        .rotation(rotation::heartbeat(&mut tx, &req, key).await)?;
+                    tx.commit().await?;
+                    next
                 } else {
                     None
                 };
-                tx.commit().await?;
-                timeout(Duration::from_secs(2), self.report(c, &req, key, automatic)).await??;
+                drop(conn);
+                let previous =
+                    timeout(Duration::from_secs(2), self.report(c, &req, key, automatic)).await??;
+                if let Some(ms) = age
+                    && req.status == "active"
+                    && req.observed.as_ref() == Some(&version)
+                    && req.applied.as_ref() == Some(&version)
+                    && let Some(prior) = previous
+                    && prior != version
+                {
+                    self.sync_stats.applied(ms);
+                }
                 return Ok(json!({"version":version,"rotation":next,"key":key}));
             }
-            let sid = meta.get("schema_id");
-            let (root, contract) = protocol(&mut tx, sid).await?;
             let changed = req.observed.as_ref() != Some(&version);
+            if !changed && let Some(mut sub) = subscription.take() {
+                drop(conn);
+                let _permit = self.waits.try_acquire().context("busy")?;
+                let duration = Duration::from_secs(25 + rand::random::<u64>() % 6);
+                let _ = timeout(duration, sub.receiver.changed()).await;
+                // Always reauthenticate on wake or timeout, including after rotation.
+                continue;
+            }
+            let sid = r.get("schema_id");
+            let (root, contract) = protocol(&mut conn, sid).await?;
             match op {
                 "get" => {
                     ensure!(req.supported.contains(&contract), "incompatible");
+                    let mut tx = conn.begin().await?;
                     let mut snap = self.snapshot(&mut tx, &r, current).await?;
                     if !dynamic && root != sid {
                         let (original, _) = schema(&mut tx, root).await?;
@@ -150,19 +195,6 @@ impl Service {
                     snap.contract = contract;
                     self.authenticate(&mut tx, &req, secret).await?;
                     return Ok(serde_json::to_value(snap)?);
-                }
-                "wait" if !changed && !waited => {
-                    tx.commit().await?;
-                    let _permit = self.waits.clone().try_acquire_owned().context("busy")?;
-                    let _ = timeout(Duration::from_secs(25 + rand::random::<u64>() % 6), async {
-                        while let Ok(scope) = rx.recv().await {
-                            if scope == 0 || scope == c {
-                                break;
-                            }
-                        }
-                    })
-                    .await;
-                    waited = true;
                 }
                 "wait" | "version" => {
                     return Ok(
@@ -173,14 +205,23 @@ impl Service {
             }
         }
     }
-    async fn report(&self, c: i64, req: &Request, public_id: &str, automatic: bool) -> Result<()> {
+    async fn report(
+        &self,
+        c: i64,
+        req: &Request,
+        public_id: &str,
+        automatic: bool,
+    ) -> Result<Option<String>> {
         let mut conn = self.commands().await?;
         let key = format!("meridian:{}:{c}:instances", self.deployment);
         let t: (i64, i64) = redis::cmd("TIME").query_async(&mut conn).await?;
         let member = format!("{key}:{}:{}", req.instance, req.run_id);
         let data = json!({"instance":req.instance,"key":public_id,"automatic":automatic,"run_id":req.run_id,"build":req.build,"supported":req.supported,"observed":req.observed,"applied":req.applied,"status":req.status,"time":t.0});
-        redis::pipe()
+        // Read and replace the heartbeat in one Redis transaction. The run ID
+        // keeps cold starts and recurring acknowledgements out of latency samples.
+        let (previous,): (Option<String>,) = redis::pipe()
             .atomic()
+            .get(&member)
             .set_ex(&member, data.to_string(), 90)
             .ignore()
             .zadd(&key, &member, t.0)
@@ -197,9 +238,13 @@ impl Service {
             .ignore()
             .expire(&key, 100)
             .ignore()
-            .query_async::<()>(&mut conn)
+            .query_async(&mut conn)
             .await?;
-        Ok(())
+        #[derive(serde::Deserialize)]
+        struct Previous {
+            applied: Option<String>,
+        }
+        Ok(previous.and_then(|v| serde_json::from_str::<Previous>(&v).ok()?.applied))
     }
     pub(super) async fn instances(&self, c: i64) -> Result<V> {
         timeout(Duration::from_secs(2), async {

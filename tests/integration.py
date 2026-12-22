@@ -146,6 +146,14 @@ def run():
     old = get().json()
     assert old["version"] == "1"
 
+    def metrics():
+        return admin(s, "operations", {"deployment": cred["deployment"]})["metrics"]
+
+    baseline = metrics()
+    assert 0 <= baseline["long_polls"] <= baseline["long_poll_limit"]
+    assert get("report", dict(req, status="active", applied="1", observed="1")).ok
+    assert metrics()["sync_delay_ms_count"] == baseline["sync_delay_ms_count"]
+
     def prepare(title):
         v = dict(
             cluster_id=c,
@@ -175,7 +183,15 @@ def run():
     )
     new = get().json()
     assert new["sets"]["db"] == old["sets"]["db"]
-    assert get("report", dict(req, status="active", applied="2", observed="2")).ok
+    # A current version must not authorize an unrelated observed or applied version.
+    for observed, applied in [("2", "99"), ("99", "2"), ("99", "99")]:
+        assert get("report", dict(req, applied=applied, observed=observed)).status_code == 422
+    assert get("report", dict(req, applied="1", observed="2")).ok
+    for _ in range(2):
+        assert get("report", dict(req, status="active", applied="2", observed="2")).ok
+    updated = metrics()
+    assert updated["sync_delay_ms_count"] == baseline["sync_delay_ms_count"] + 1
+    assert updated["sync_delay_ms_sum"] > baseline["sync_delay_ms_sum"]
     heartbeat = admin(s, "instances", dict(cluster_id=c))["items"][0]
     assert heartbeat["applied"] == "2" and heartbeat["key"] == cred["public_id"]
     cli("provision", dict(op="rotate-key", login="developer", project=name))

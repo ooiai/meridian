@@ -192,7 +192,6 @@ export function Panel({
       (tab === "clients" || tab === "instances") && attention,
     ],
     enabled: access,
-    refetchOnWindowFocus: !tool && !sourceDirty && base === undefined,
     queryFn: ({ signal }) =>
       api<Page>(
         "config/" + tab,
@@ -208,19 +207,12 @@ export function Panel({
         csrf,
         signal,
       ),
-    refetchInterval: (q) =>
-      tab === "instances" ||
-      tab === "clients" ||
-      (q.state.data?.pending && tab === "current")
-        ? 5000
-        : false,
   });
   const page = data.data;
   const drain = !!page?.pending && drainedId === page.pending;
   const affected = useQuery({
     queryKey: ["config", scopeKey, "instances", "review", page?.pending],
     enabled: tab === "current" && access && !!page?.proposed,
-    refetchInterval: 5000,
     queryFn: ({ signal }) =>
       api<Page>("config/instances", { cluster_id: cid }, csrf, signal),
   });
@@ -241,7 +233,6 @@ export function Panel({
         csrf,
         signal,
       ),
-    refetchOnWindowFocus: false,
   });
   const source = tab === "schema" ? editor.data : page;
   function openTool(next?: Tool) {
@@ -313,10 +304,23 @@ export function Panel({
       setBusy(false);
     }
   }
+  const refreshing = data.isFetching || affected.isFetching;
+  function refresh() {
+    error("");
+    void data.refetch();
+    if (tab === "current" && page?.proposed) void affected.refetch();
+  }
   if (!access || data.isError)
     return (
       <Alert variant="destructive">
-        <AlertDescription>{t.failure}</AlertDescription>
+        <AlertDescription>
+          {t.failure}
+          {access && (
+            <Button variant="outline" disabled={refreshing} onClick={refresh}>
+              {zh ? "重试" : "Retry"}
+            </Button>
+          )}
+        </AlertDescription>
       </Alert>
     );
   if (!page)
@@ -383,10 +387,6 @@ export function Panel({
             }
           : { changes }),
     });
-  function refresh() {
-    reset();
-    void data.refetch();
-  }
   const tooling = canWrite && managed && !!page.rules;
   const editing = busy || base !== undefined;
   const submitDocument: React.ComponentProps<typeof ConfigEditor>["submit"] = (
@@ -668,12 +668,21 @@ export function Panel({
             variant="outline"
             size="lg"
             aria-label={lang === "zh" ? "刷新" : "Refresh"}
+            disabled={busy || refreshing}
             onClick={() => {
               if (base === undefined && !sourceDirty) refresh();
-              else confirmAction(t.abandon, refresh);
+              else
+                confirmAction(t.abandon, () => {
+                  reset();
+                  refresh();
+                });
             }}
           >
-            <RotateCw data-icon="inline-start" />
+            {refreshing ? (
+              <Spinner data-icon="inline-start" />
+            ) : (
+              <RotateCw data-icon="inline-start" />
+            )}
             {lang === "zh" ? "刷新" : "Refresh"}
           </Button>
         </div>
@@ -745,8 +754,8 @@ export function Panel({
                   ? "本次轮换已取消或超时，请核对凭据后重试。目标凭据 ID "
                   : "Request cancelled or expired. Check credentials before retrying. Target key ID "
                 : zh
-                  ? "已提交自动轮换，列表每 5 秒刷新。目标凭据 ID "
-                  : "Rotation submitted. Refreshing every 5 seconds. Target key ID "}
+                  ? "已提交自动轮换，点击刷新查看进度。目标凭据 ID "
+                  : "Rotation submitted. Refresh to check progress. Target key ID "}
             {rotation.next}
           </AlertDescription>
         </Alert>

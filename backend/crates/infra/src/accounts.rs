@@ -1,11 +1,34 @@
 use super::*;
 
-pub(super) async fn new_password(raw: String) -> Result<String> {
-    ensure!(!raw.trim().is_empty(), "invalid");
-    tokio::task::spawn_blocking(move || password(&raw)).await?
+pub(super) async fn new_password(input: Password) -> Result<String> {
+    tokio::task::spawn_blocking(move || input.hash()).await?
 }
 
 impl Service {
+    // All replicas in this deployment must accept the same sealed input.
+    pub(super) fn password_key(&self) -> crypto_box::SecretKey {
+        let material = mac(
+            &self.root,
+            "meridian/password-migration/v1",
+            self.deployment.as_bytes(),
+        );
+        crypto_box::SecretKey::from_bytes(hex::FromHex::from_hex(material).expect("32-byte HMAC"))
+    }
+
+    pub(super) fn public_password_key(&self) -> String {
+        hex::encode(self.password_key().public_key().as_bytes())
+    }
+
+    pub async fn login_password_key(&self) -> Result<Option<String>> {
+        // Same response for every visitor, independent of the login entered.
+        let needed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM operators WHERE enabled AND password_hash LIKE '$argon2%')",
+        )
+        .fetch_one(&self.db)
+        .await?;
+        Ok(needed.then(|| self.public_password_key()))
+    }
+
     pub async fn account_activity(&self, actor: i64, v: &V) -> Result<V> {
         sqlx::query_scalar(
             "SELECT jsonb_build_object('items', ARRAY(
@@ -32,8 +55,8 @@ impl Service {
         &self,
         uid: i64,
         session: &str,
-        current: String,
-        replacement: Option<String>,
+        current: Password,
+        replacement: Option<Password>,
     ) -> Result<V> {
         let key = digest(session);
         let (hash, epoch): (String, i64) = sqlx::query_as(
@@ -41,9 +64,15 @@ impl Service {
              JOIN operator_sessions s ON s.operator_id=o.id AND s.epoch=o.epoch
              WHERE o.id=$1 AND o.enabled AND s.digest=$2 AND s.revoked_at IS NULL AND s.expires_at>now()",
         ).bind(uid).bind(&key).fetch_optional(&self.db).await?.context("unauthorized")?;
-        ensure!(replacement.as_ref() != Some(&current), "invalid");
+        let current = current.for_record(&hash, || self.password_key())?;
         ensure!(
-            tokio::task::spawn_blocking(move || verify(&current, &hash)).await?,
+            replacement
+                .as_ref()
+                .is_none_or(|next| !next.same_as(&current)),
+            "invalid"
+        );
+        ensure!(
+            tokio::task::spawn_blocking(move || current.verify(&hash)).await?,
             "wrong_password"
         );
         let replacement = match replacement {
@@ -97,7 +126,7 @@ impl Service {
             "disable" => (Some(false), None),
             "reset-password" => (
                 None,
-                Some(new_password(string(v, "password")?.to_owned()).await?),
+                Some(new_password(Password::read(&v["password"])?).await?),
             ),
             _ => anyhow::bail!("invalid"),
         };

@@ -39,22 +39,22 @@
   --background: #f5f7fa;
   --foreground: #182535;
   --card: #fff;
-  --primary: #08796e;
-  --secondary: #e0f6ef;
+  --primary: oklch(0.488 0.243 264.376);
+  --secondary: color-mix(in srgb, var(--primary) 8%, var(--card));
   --muted: #f3f6f9;
   --muted-foreground: #607185;
   --destructive: #b23936;
   --border: #e3e9ef;
   --input: #d3dce5;
-  --ring: #169e91;
+  --ring: var(--primary);
   --sidebar: #102334;
   --sidebar-foreground: #c3d2de;
   --sidebar-accent: #1c3546;
   --sidebar-accent-foreground: #fff;
   --sidebar-border: #294052;
-  --sidebar-ring: #65e5cd;
-  --sidebar-active: #17474e;
-  --sidebar-active-foreground: #a2f4df;
+  --sidebar-ring: color-mix(in srgb, var(--primary) 40%, var(--card));
+  --sidebar-active: var(--primary);
+  --sidebar-active-foreground: var(--card);
   --radius: 0.625rem;
   --restart: #96580b;
   --restart-background: #fff3dc;
@@ -109,7 +109,7 @@
   padding: clamp(2rem, 4vw, 5rem);
   color: var(--sidebar-ring);
   background:
-    radial-gradient(ellipse at 55% 55%, #125857, transparent 64%),
+    radial-gradient(ellipse at 55% 55%, color-mix(in srgb, var(--primary) 65%, transparent), transparent 64%),
     var(--sidebar);
 }
 .art:before {
@@ -129,7 +129,7 @@
   left: 50%;
   translate: -50% -50%;
   width: min(85%, 70vh);
-  filter: drop-shadow(0 0 5px #3cfad044);
+  filter: drop-shadow(0 0 5px color-mix(in srgb, currentColor 27%, transparent));
 }
 .art p {
   font-size: 0.75rem;
@@ -151,9 +151,6 @@
 [data-sidebar="menu-button"][data-active="true"] {
   background: var(--sidebar-active);
   color: var(--sidebar-active-foreground);
-}
-[data-sidebar="menu-button"][data-active="true"] svg {
-  color: var(--sidebar-ring);
 }
 [data-sidebar="menu-button"] svg {
   width: 1.1rem;
@@ -624,4 +621,32 @@ html:has(.config-tools ~ .publish-bar) {
   .publish-bar [data-slot="button"] {
     padding-inline: 0.75rem;
   }
+}
+
+.login-slider {
+  height: 2.875rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--muted);
+}
+.login-slider [data-slot="slider-track"] {
+  height: 100%;
+  border-radius: inherit;
+}
+.login-slider [data-slot="slider-range"] {
+  background: var(--secondary);
+}
+.login-slider [data-slot="slider-thumb"] {
+  display: grid;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  border-radius: var(--radius);
+  background: var(--primary);
+  color: var(--card);
+  cursor: grab;
+}
+.login-slider [data-slot="slider-thumb"] svg {
+  pointer-events: none;
+  width: 1.25rem;
 }

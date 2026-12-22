@@ -82,7 +82,7 @@ impl Service {
             .await?;
         Ok(())
     }
-    pub async fn create_member(&self, actor: i64, login: &str, raw: String) -> Result<V> {
+    pub async fn create_member(&self, actor: i64, login: &str, raw: Password) -> Result<V> {
         ensure!(code(login), "invalid");
         let mut tx = self.db.begin().await?;
         require_admin(&mut tx, actor).await?;

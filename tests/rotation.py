@@ -51,7 +51,15 @@ def run():
     admin(s, "cancelrotation", dict(cancel, next=request()[:16]), 409)
     admin(s, "cancelrotation", cancel)
     assert call("get").ok and call("report").json()["rotation"] is None
+
+    def failures():
+        return admin(s, "operations", {"deployment": old["deployment"]})["metrics"][
+            "rotation_failures_total"
+        ]
+
+    before = failures()
     assert call("rotate", header=pending + ":" + secrets.token_hex(32)).status_code == 409
+    assert failures() == before + 1
 
     def submit(client):
         return client.post(base + "/config/rotate", json=command, timeout=8)
