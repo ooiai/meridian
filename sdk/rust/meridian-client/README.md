@@ -72,3 +72,19 @@ revoke and reissue credentials for the instance.
 See [the worker example](https://github.com/ooiai/meridian/blob/main/sdk/rust/meridian-client/examples/worker.rs)
 for a sample contract. Use HTTPS outside loopback. Keep the credential file private
 and never log snapshots, which may contain secrets.
+
+## Shared enrollment profile (since 0.1.8)
+
+For first boot on multiple hosts, deserialize the console profile's
+`enrollment` object as `Enrollment` and call
+`MeridianClient::enroll(enrollment, build).await?` in place of `new`.
+Then use the normal `start` and `watch` sequence. The registered instance
+name is available at `client.bootstrap().instance`. Automatic rotation
+is enabled. Existing `Bootstrap` clients need no changes.
+
+Use a trusted profile with a machine HTTPS origin and mount the short-lived
+token separately at `token_file`. Give each instance a different persistent
+private volume at `state_dir` (0700, writable by the service UID, with file
+locking and atomic rename support). Never clone that volume into another
+replica. An installed key takes precedence over the token even if revoked.
+After a lost registration response, restart with the same volume to recover.

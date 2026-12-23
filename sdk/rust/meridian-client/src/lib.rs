@@ -1,3 +1,5 @@
+mod enrollment;
+pub use enrollment::Enrollment;
 mod error;
 mod health;
 mod rotation;
@@ -29,6 +31,7 @@ pub struct MeridianClient {
     config: Bootstrap,
     request: Request,
     automatic: bool,
+    instance_lock: Option<Arc<std::fs::File>>,
     health: SyncHealth,
 }
 #[derive(PartialEq, Eq, Debug, Clone, Copy)]
@@ -87,6 +90,7 @@ impl MeridianClient {
             config,
             request,
             automatic: false,
+            instance_lock: None,
             health: SyncHealth::default(),
         })
     }

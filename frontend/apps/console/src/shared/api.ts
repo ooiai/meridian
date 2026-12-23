@@ -79,6 +79,15 @@ export type Page = {
   current: string | null;
   pending: string | null;
   version?: string;
+  enrollment_contract?: Contract;
+  enrollment?: {
+    id: string;
+    status: "active" | "expired" | "revoked" | "full";
+    used: number;
+    capacity: number;
+    expires: number;
+    hours: number;
+  } | null;
   renewal?: { enabled: boolean; hours: number; lead: number; revision: string };
   review?: boolean;
   proposed?: {

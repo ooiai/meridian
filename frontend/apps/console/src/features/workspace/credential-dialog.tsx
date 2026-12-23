@@ -32,6 +32,16 @@ function hex(bytes: Uint8Array) {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+export async function credentialMaterial(prefix = "") {
+  const secret = prefix + hex(crypto.getRandomValues(new Uint8Array(32)));
+  const digest = hex(
+    new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secret)),
+    ),
+  );
+  return { secret, digest };
+}
+
 export function CredentialDialog({
   action,
   deployment,
@@ -110,15 +120,7 @@ export function CredentialDialog({
             return;
           }
           // The SDK reads a hex token. Only its digest crosses the management API.
-          const secret = hex(crypto.getRandomValues(new Uint8Array(32)));
-          const digest = hex(
-            new Uint8Array(
-              await crypto.subtle.digest(
-                "SHA-256",
-                new TextEncoder().encode(secret),
-              ),
-            ),
-          );
+          const { secret, digest } = await credentialMaterial();
           const { public_id } = await write<{ public_id: string }>(
             "config/register",
             {

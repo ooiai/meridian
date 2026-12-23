@@ -77,7 +77,7 @@ test("create a member, sign in without grants and add read access", async ({
     await expect(
       reader.getByRole("heading", { name: "接入凭据" }),
     ).toBeVisible();
-    for (const name of ["签发凭据", "轮换", "撤销"])
+    for (const name of ["签发凭据", "轮换", "撤销", "自动注册"])
       await expect(reader.getByRole("button", { name })).toHaveCount(0);
   } finally {
     await reader.close();
@@ -316,4 +316,60 @@ test("reauthentication preserves input, account controls invalidate prior sessio
   } finally {
     await user.close();
   }
+});
+
+test("enrollment downloads a shared profile and a separate one-time token", async ({
+  page,
+}) => {
+  await signIn(page, "developer", readFileSync(file!, "utf8").trim());
+  await page.goto(origin + "/?tab=clients&cluster=" + cluster);
+  await page.getByRole("button", { name: "自动注册", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  const confirm = page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "确认" });
+  const field = dialog.getByLabel("机器 API 地址");
+  await field.fill("http://machine.example.com");
+  const profileButton = dialog.getByRole("button", {
+    name: "下载共享启动配置",
+  });
+  await profileButton.click();
+  await expect(dialog.getByRole("alert")).toContainText("HTTPS");
+  await field.fill("https://machine.test:38621");
+  const [profile] = await Promise.all([
+    page.waitForEvent("download"),
+    profileButton.click(),
+  ]);
+  const doc = JSON.parse(readFileSync(await profile.path(), "utf8"));
+  expect(doc.enrollment.scope.cluster).toBe(cluster);
+  expect(doc.enrollment.deployment).toBe(deployment);
+  expect(doc.enrollment.token_file).toBe("/run/secrets/meridian.secret");
+  await profile.delete();
+  await dialog.getByRole("button", { name: "签发注册令牌" }).click();
+  const [download, response] = await Promise.all([
+    page.waitForEvent("download"),
+    page.waitForResponse("**/apiv1/config/enrollment"),
+    confirm.click(),
+  ]);
+  expect(response.status()).toBe(200);
+  const token = readFileSync(await download.path(), "utf8");
+  await download.delete();
+  expect(/^mrj_[a-f0-9]{64}$/.test(token)).toBe(true);
+  const body = response.request().postDataJSON();
+  expect(body.digest === createHash("sha256").update(token).digest("hex")).toBe(
+    true,
+  );
+  expect(
+    JSON.stringify([
+      doc,
+      body,
+      await response.json(),
+      await page.content(),
+      await page.evaluate(() => JSON.stringify([localStorage, sessionStorage])),
+    ]).includes(token),
+  ).toBe(false);
+  await expect(dialog.getByText("已注册 0 / 5")).toBeVisible();
+  await dialog.getByRole("button", { name: "撤销注册令牌" }).click();
+  await confirm.click();
+  await expect(dialog.getByText("已撤销")).toBeVisible();
 });

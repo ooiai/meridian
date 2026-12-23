@@ -92,7 +92,7 @@ fn update_slot_id(path: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
-fn writable(path: &Path) -> bool {
+pub(super) fn writable(path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -112,12 +112,12 @@ fn writable(path: &Path) -> bool {
     }
 }
 
-fn sync_parent(path: &Path) -> Result<()> {
+pub(super) fn sync_parent(path: &Path) -> Result<()> {
     fs::File::open(path.parent().ok_or(SyncError::Credential)?)?.sync_all()?;
     Ok(())
 }
 
-fn write_private(path: &Path, value: &str) -> Result<()> {
+pub(super) fn write_private(path: &Path, value: &str) -> Result<()> {
     let tmp = path.with_added_extension(format!(
         "{}.tmp.secret",
         hex::encode(rand::random::<[u8; 8]>())

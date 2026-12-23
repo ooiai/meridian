@@ -599,3 +599,23 @@ mod tests {
         assert!(validate(&schema, &json!({})).is_err());
     }
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnrollmentPolicy {
+    pub capacity: i32,
+    pub minutes: i32,
+    pub credential_hours: i32,
+}
+
+impl EnrollmentPolicy {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            (1..=1000).contains(&self.capacity)
+                && (1..=60).contains(&self.minutes)
+                && (1..=720).contains(&self.credential_hours),
+            "invalid"
+        );
+        Ok(())
+    }
+}

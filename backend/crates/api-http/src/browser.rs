@@ -39,6 +39,7 @@ browser_posts! {
     Instances => "/config/instances",
     Clients => "/config/clients",
     Register => "/config/register",
+    Enrollment => "/config/enrollment",
     Rotate => "/config/rotate",
     CancelRotation => "/config/cancelrotation",
     Renewal => "/config/renewal",

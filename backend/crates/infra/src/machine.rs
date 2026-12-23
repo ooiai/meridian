@@ -89,6 +89,7 @@ impl Service {
         rotation_header: &str,
         inline: bool,
     ) -> Result<V> {
+        ensure!(!secret.starts_with("mrj_"), "unauthorized");
         let c = req.scope.cluster.parse::<i64>()?;
         let deliver = op == "wait" && inline;
         let mut subscription = (op == "wait").then(|| self.wake.subscribe(c));

@@ -26,6 +26,8 @@ test("internal, secret and unregistered operations are never proxied", () => {
     "metrics",
     "ready",
     "internal/v1/config/get",
+    "internal/v1/config/enroll",
+    "config/enroll",
     "internal/v1/config/report",
     "config/credential",
     "config/issue",

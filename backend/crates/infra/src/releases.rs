@@ -283,14 +283,18 @@ impl Service {
         if let Some(rid) = current
             && action != "current"
         {
-            out["version"] = sqlx::query_scalar::<_, String>(
-                "SELECT version::text FROM config_releases WHERE cluster_id=$1 AND id=$2",
+            let (version, active): (String, i64) = sqlx::query_as(
+                "SELECT version::text, schema_id FROM config_releases WHERE cluster_id=$1 AND id=$2",
             )
             .bind(c)
             .bind(rid)
             .fetch_one(&mut *tx)
-            .await?
-            .into();
+            .await?;
+            out["version"] = version.into();
+            // A pending protocol upgrade must not change the bootstrap of a new replica.
+            if action == "clients" && v["summary"] != true && active != sid {
+                out["enrollment_contract"] = json!(protocol(&mut tx, active).await?.1);
+            }
         }
         let s = if matches!(action, "current" | "schema" | "compare") {
             schema(&mut tx, sid).await?.0
@@ -366,6 +370,9 @@ impl Service {
                 )
             }
             "clients" => {
+                if v["summary"] != true {
+                    out["enrollment"] = enrollment::latest(&mut tx, c).await?;
+                }
                 out["renewal"] = json!({"enabled":row.get::<Option<i64>,_>("renewal_actor").is_some(),"revision":row.get::<i64,_>("renewal_revision").to_string(),"hours":row.get::<i32,_>("renewal_hours"),"lead":row.get::<i32,_>("renewal_lead")});
                 let (mut keys, total, urgent): (Vec<V>, i64, i64) =
                     sqlx::query_as(include_str!("../sql/clients.sql"))

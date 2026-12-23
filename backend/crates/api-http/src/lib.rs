@@ -171,6 +171,7 @@ async fn admin(
                 | Member
                 | Manage
                 | Register
+                | Enrollment
                 | Rotate
                 | CancelRotation
                 | Resource
@@ -220,6 +221,7 @@ async fn admin(
                 .await
             }
             Rotate => s.request_rotation(uid, &v).await,
+            Enrollment => s.enrollment_token(uid, &v).await,
             Register => s.register_client(uid, &v).await,
             Directory => s.directory(uid).await,
             AccountActivity => s.account_activity(uid, &v).await,
@@ -347,6 +349,13 @@ async fn metrics(State(a): State<Admin>, h: HeaderMap) -> Response {
         .into_response()
 }
 
+async fn enroll(State(s): State<Service>, h: HeaderMap, Json(v): Json<Value>) -> Response {
+    let Some(token) = value(&h, "authorization").strip_prefix("Bearer ") else {
+        return response(Err(anyhow::anyhow!("unauthorized")));
+    };
+    response(s.enroll(token, &v).await)
+}
+
 async fn machine(
     State(s): State<Service>,
     Path(op): Path<String>,
@@ -408,6 +417,7 @@ pub async fn serve(
         })
         .merge(health.clone());
     let internal = Router::new()
+        .route("/internal/v1/config/enroll", post(enroll))
         .route("/internal/v1/config/{op}", post(machine))
         .layer(DefaultBodyLimit::max(16384))
         .with_state(s.clone())

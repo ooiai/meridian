@@ -1,5 +1,6 @@
 import { DeliveryFooter, PlanStatus, type Strategy } from "./delivery";
 import { EnvironmentSync } from "./environment-sync";
+import { EnrollmentDialog } from "./enrollment-dialog";
 import { RenewalPolicy } from "./alert-center";
 import { Textarea } from "@/shared/ui/textarea";
 import {
@@ -640,6 +641,15 @@ export function Panel({
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          {tab === "clients" && target.capabilities.includes("issue") && (
+            <EnrollmentDialog
+              target={target}
+              deployment={deployment}
+              zh={zh}
+              page={page}
+              refresh={() => data.refetch()}
+            />
+          )}
           {tab === "clients" &&
             page.renewal &&
             target.capabilities.includes("issue") && (

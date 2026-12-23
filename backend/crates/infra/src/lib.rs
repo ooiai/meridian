@@ -3,6 +3,7 @@ mod admin;
 mod batch;
 pub mod crypto;
 mod delivery;
+mod enrollment;
 mod incidents;
 mod inventory;
 mod machine;

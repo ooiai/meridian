@@ -14,6 +14,13 @@ DELETE FROM backup_worker;
 UPDATE backup_jobs SET state='failed',finished_at=now() WHERE state IN ('queued','running');
 UPDATE release_plans SET state='failed',updated_at=now() WHERE state IN ('scheduled','review','canary');
 DELETE FROM client_rotations;
+-- Archives made before enrollment do not have this table.
+DO $$
+BEGIN
+    IF to_regclass('enrollment_tokens') IS NOT NULL THEN
+        UPDATE enrollment_tokens SET revoked_at=now() WHERE revoked_at IS NULL;
+    END IF;
+END $$;
 UPDATE client_credentials SET revoked_at=now() WHERE revoked_at IS NULL;
 UPDATE project_grants SET revoked_at=now() WHERE revoked_at IS NULL;
 UPDATE deployment_inventory SET expires_at=now();

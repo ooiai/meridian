@@ -26,6 +26,8 @@ test("machine, raw credential, import and unknown routes stay outside the proxy"
 }) => {
   for (const path of [
     "internal/v1/config/get",
+    "internal/v1/config/enroll",
+    "config/enroll",
     "metrics",
     "ready",
     "config/credential",
