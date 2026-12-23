@@ -88,7 +88,7 @@ make server
 | backend/crates/infra | SQLx 事务、授权、密文、版本、机器状态 |
 | backend/crates/api-http | 6621 管理路由与 6622 机器路由。两端均提供 GET /ready |
 | backend/migrations/meridian | 独立数据库，按时间追加迁移 |
-| sdk/rust | [Rust SDK 版本与发布](sdk/rust/README.md)，仅发布 meridian-config-protocol 和 meridian-config-client |
+| sdk/rust | [Rust SDK 版本与发布](sdk/rust/README.md)，包含 meridian-config-protocol、meridian-config-client 和 meridian-config-client-derive |
 | frontend/apps/console | 中文和英文管理端。`/apiv1/auth/*`、`/apiv1/config/*` 同源转发 |
 | deploy | 本地引导、管理中心 Compose、业务槽位签发和回收 |
 | tests | 一次性测试环境专用，包含业务邮件、浏览器、故障与规模验证 |

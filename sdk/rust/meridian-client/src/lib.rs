@@ -1,3 +1,4 @@
+pub mod config;
 mod enrollment;
 pub use enrollment::Enrollment;
 mod error;
@@ -98,19 +99,23 @@ impl MeridianClient {
     pub fn health(&self) -> SyncHealth {
         self.health.clone()
     }
-    async fn call(&self, op: &str) -> Result<Value, SyncError> {
+    async fn call(&self, mut op: &str) -> Result<Value, SyncError> {
         let mut key = self.credential()?;
         loop {
             let error = match self.send(op, &key, "").await {
                 Err(SyncError::Unauthorized) => SyncError::Unauthorized,
                 result => return result,
             };
-            // A retried long poll can span another credential handoff.
             let current = self.credential()?;
             if current.trim() == key.trim() {
                 return Err(error);
             }
             key = current;
+            // The old wait may already have spent 30s. Recheck the version
+            // immediately with the installed key, before the 45s sync deadline.
+            if op == "wait" {
+                op = "version";
+            }
         }
     }
     fn credential(&self) -> Result<String, SyncError> {

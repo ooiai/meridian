@@ -1,0 +1,247 @@
+//! Map derived serde paths to Meridian groups without importing application types.
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+
+struct Field {
+    path: Vec<String>,
+    group: String,
+    key: String,
+}
+
+/// A reusable mapping for fields owned by this build. Construct once at startup.
+pub struct ConfigSchema {
+    fields: Vec<Field>,
+    schema: Value,
+    shape: Value,
+}
+
+impl ConfigSchema {
+    /// Supply the derived fields, any wire-only groups (or `json!({})`), and a
+    /// group selector receiving the top-level section (None for a root field)
+    /// and field rule. Nested keys use double underscores on the wire.
+    pub fn new(
+        fields: impl IntoIterator<Item = (String, Value)>,
+        mut schema: Value,
+        group_for: impl Fn(Option<&str>, &Value) -> String,
+    ) -> Result<Self> {
+        for group in schema.as_object().context("invalid schema")?.values() {
+            ensure!(group["fields"].is_object(), "invalid group");
+        }
+        let mut shape = json!({});
+        let mut mapped = Vec::new();
+        for (name, mut rule) in fields {
+            let path: Vec<_> = name.split('.').map(String::from).collect();
+            ensure!(
+                rule.is_object() && !path.iter().any(String::is_empty),
+                "invalid field"
+            );
+            let (section, keys) = match path.as_slice() {
+                [section, ..] if path.len() > 1 => (Some(section.as_str()), &path[1..]),
+                _ => (None, path.as_slice()),
+            };
+            let group = group_for(section, &rule);
+            let key = keys.join("__");
+            ensure!(
+                !group.is_empty() && schema[&group]["fields"].get(&key).is_none(),
+                "duplicate or invalid Meridian field"
+            );
+            if keys.len() > 1 {
+                qualify_dependencies(&mut rule, keys)?;
+            }
+            add_input_path(&mut shape, &path, &rule)?;
+            schema[&group]["required"] = json!(true);
+            schema[&group]["fields"][&key] = rule;
+            mapped.push(Field { path, group, key });
+        }
+        Ok(Self {
+            fields: mapped,
+            schema,
+            shape,
+        })
+    }
+
+    /// Grouped rules for provisioning.
+    pub fn schema(&self) -> &Value {
+        &self.schema
+    }
+
+    /// Reject unknown input paths, including extra columns in record arrays.
+    pub fn check_input(&self, input: &Value) -> Result<()> {
+        check(input, &self.shape)
+    }
+
+    /// Flatten application input. The caller supplies wire-only values separately.
+    pub fn to_sets(&self, input: &Value) -> Result<Value> {
+        self.check_input(input)?;
+        let mut sets = json!({});
+        for f in &self.fields {
+            let value = f.path.iter().try_fold(input, |v, k| v.get(k));
+            if value.is_none() && self.schema[&f.group]["fields"][&f.key]["optional"] == true {
+                continue;
+            }
+            sets[&f.group][&f.key] = value.cloned().unwrap_or(Value::Null);
+        }
+        Ok(sets)
+    }
+
+    /// Validate owned values and ignore dynamic additions from other consumers.
+    pub fn project(&self, sets: &Value) -> Result<Value> {
+        let mut known = json!({});
+        for (group, definition) in self.schema.as_object().unwrap() {
+            for (name, rule) in definition["fields"].as_object().unwrap() {
+                let Some(value) = sets[group].get(name) else {
+                    ensure!(
+                        rule["optional"] == true,
+                        "missing required configuration field"
+                    );
+                    continue;
+                };
+                validate_rule(rule, value, &sets[group])?;
+                known[group][name] = value.clone();
+            }
+        }
+        Ok(known)
+    }
+
+    /// Restore the serde tree from projected values. Null leaves use serde defaults.
+    pub fn assemble(&self, sets: &Value) -> Value {
+        let mut out = json!({});
+        for f in &self.fields {
+            let value = &sets[&f.group][&f.key];
+            if !value.is_null() {
+                *f.path.iter().fold(&mut out, |v, k| &mut v[k]) = value.clone();
+            }
+        }
+        out
+    }
+
+    /// Compare by reference, preserving missing vs null. Validate hot values
+    /// before applying them, even when the restart fields are unchanged.
+    pub fn same_restart_fields(&self, initial: &Value, next: &Value) -> bool {
+        self.schema
+            .as_object()
+            .unwrap()
+            .iter()
+            .all(|(group, definition)| {
+                let old = &initial[group];
+                let new = &next[group];
+                definition["fields"]
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .all(|(key, rule)| rule["mode"] == "hot" || old.get(key) == new.get(key))
+            })
+    }
+}
+
+fn qualify_dependencies(rule: &mut Value, keys: &[String]) -> Result<()> {
+    let prefix = keys[..keys.len() - 1].join("__");
+    let qualify = |list: &mut Value| -> Result<()> {
+        for field in list.as_array_mut().context("invalid dependencies")? {
+            *field = json!(format!(
+                "{prefix}__{}",
+                field.as_str().context("invalid dependency")?
+            ));
+        }
+        Ok(())
+    };
+    if let Some(required) = rule.get_mut("requires") {
+        qualify(required)?;
+    }
+    if let Some(cases) = rule.get_mut("cases") {
+        for case in cases.as_object_mut().context("invalid cases")?.values_mut() {
+            qualify(case)?;
+        }
+    }
+    Ok(())
+}
+
+fn add_input_path(shape: &mut Value, path: &[String], rule: &Value) -> Result<()> {
+    let mut leaf = shape;
+    for part in path {
+        ensure!(leaf.is_null() || leaf.is_object(), "conflicting input path");
+        leaf = &mut leaf[part];
+    }
+    ensure!(leaf.is_null(), "duplicate input field");
+    *leaf = json!(true);
+    if rule["format"] == "records" {
+        *leaf = json!([{}]);
+        for column in ["columns", "private"]
+            .iter()
+            .filter_map(|k| rule[*k].as_array())
+            .flatten()
+        {
+            leaf[0][column.as_str().context("invalid column")?] = json!(true);
+        }
+    }
+    Ok(())
+}
+
+fn check(value: &Value, shape: &Value) -> Result<()> {
+    if let Some(map) = value.as_object() {
+        for (key, v) in map {
+            check(
+                v,
+                shape
+                    .get(key)
+                    .context("unknown nested configuration field")?,
+            )?;
+        }
+    } else if let Some(items) = value.as_array()
+        && shape.is_array()
+    {
+        for item in items {
+            check(item, &shape[0])?;
+        }
+    }
+    Ok(())
+}
+
+/// Validate a single field with its sibling values for dependency checks.
+pub fn validate_rule(rule: &Value, value: &Value, group: &Value) -> Result<()> {
+    if value.is_null() {
+        ensure!(rule["nullable"] == true, "unexpected null");
+        return Ok(());
+    }
+    let valid = match rule["kind"].as_str() {
+        Some("boolean") => value.is_boolean(),
+        Some("integer") => value.is_i64(),
+        Some("string") => value.is_string(),
+        Some("array") => value.is_array(),
+        _ => false,
+    };
+    ensure!(valid, "invalid configuration field type");
+    if rule["format"] == "header" {
+        let text = value.as_str().context("invalid mail header")?;
+        ensure!(
+            !text.chars().any(char::is_control) && !text.contains(['<', '>']),
+            "invalid mail header"
+        );
+    }
+    if let Some(n) = value
+        .as_i64()
+        .or_else(|| value.as_str().map(|s| s.len() as i64))
+    {
+        ensure!(
+            rule["min"].as_i64().is_none_or(|min| n >= min)
+                && rule["max"].as_i64().is_none_or(|max| n <= max),
+            "field outside bounds"
+        );
+    }
+    ensure!(
+        rule["choices"]
+            .as_array()
+            .is_none_or(|choices| choices.contains(value)),
+        "invalid choice"
+    );
+    let case = &rule["cases"][value.as_str().unwrap_or_default()];
+    for field in [&rule["requires"], case]
+        .into_iter()
+        .filter_map(Value::as_array)
+        .flatten()
+    {
+        let other = &group[field.as_str().context("invalid dependency")?];
+        ensure!(!other.is_null() && other != "", "missing dependent field");
+    }
+    Ok(())
+}

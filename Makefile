@@ -6,7 +6,7 @@ GIT := git
 CONFIG ?= backend/config.yml
 
 MERIDIAN := $(CARGO) run --locked -p meridian --
-SDK_PACKAGES := -p meridian-config-protocol -p meridian-config-client
+SDK_PACKAGES := -p meridian-config-protocol -p meridian-config-client -p meridian-config-client-derive
 CONSOLE := $(PNPM) --filter @ooiai/meridian-console
 
 .PHONY: config-init config-prod-init config-check server web docker-images docker-logs docker-prod docker-prod-check docker-prod-init docker-prod-stop docker-prod-logs
@@ -92,9 +92,9 @@ build-ui: ## 构建前端工作区
 
 # Rust SDK
 sdk-check: ## 检查 SDK 客户端、协议、派生宏及示例
-	$(CARGO) check --locked --all-targets $(SDK_PACKAGES) -p meridian-config-client-derive
+	$(CARGO) check --locked --all-targets $(SDK_PACKAGES)
 
-sdk-dry-run: ## 模拟向 crates.io 发布两个 SDK 包，不上传
+sdk-dry-run: ## 模拟向 crates.io 发布三个 SDK 包，不上传
 	$(CARGO) publish --locked --dry-run --registry crates-io $(SDK_PACKAGES)
 
 # Git

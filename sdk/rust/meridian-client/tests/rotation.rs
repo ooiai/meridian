@@ -49,8 +49,24 @@ async fn watch_follows_two_handoffs_then_stops_on_revocation() {
     };
     let gets = Arc::new(AtomicUsize::new(0));
     let fetches = gets.clone();
+    let checks = Arc::new(AtomicUsize::new(0));
+    let verified = checks.clone();
+    let current_key = file.clone();
+    let attempts = count.clone();
     let app = Router::new()
         .route("/internal/v1/config/wait", post(wait))
+        .route(
+            "/internal/v1/config/version",
+            post(move |headers: HeaderMap, Json(req): Json<Request>| {
+                // A second blocking wait would exceed the 45s freshness budget.
+                let index = verified.fetch_add(1, Ordering::Relaxed);
+                assert_eq!(attempts.load(Ordering::Relaxed), index + 1);
+                let key = fs::read_to_string(&current_key).unwrap();
+                assert!(headers["authorization"] == format!("Bearer {key}"));
+                assert_eq!(req.observed.as_deref(), Some("1"));
+                async { Json(json!({"changed":false, "version":"1"})) }
+            }),
+        )
         .route(
             "/internal/v1/config/report",
             post(|| async { Json(json!({})) }),
@@ -92,6 +108,7 @@ async fn watch_follows_two_handoffs_then_stops_on_revocation() {
     server.abort();
     fs::remove_file(file).unwrap();
     result.expect("watch must exit on revocation");
+    assert_eq!(checks.load(Ordering::Relaxed), 2);
     assert_eq!(applied.load(Ordering::Relaxed), 1);
     assert_eq!(count.load(Ordering::Relaxed), 5);
     assert_eq!(gets.load(Ordering::Relaxed), 2); // Startup and the changed version only.

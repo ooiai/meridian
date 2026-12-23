@@ -1157,7 +1157,7 @@ dependencies = [
 
 [[package]]
 name = "meridian-config-client"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "axum",
@@ -1174,7 +1174,7 @@ dependencies = [
 
 [[package]]
 name = "meridian-config-client-derive"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1185,7 +1185,7 @@ dependencies = [
 
 [[package]]
 name = "meridian-config-protocol"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "serde",
  "serde_json",
