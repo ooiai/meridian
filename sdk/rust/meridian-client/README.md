@@ -15,12 +15,12 @@ a randomized 9–11 second interval. A status change triggers a report without
 waiting for that interval. A normal long poll that returns `changed: false`
 starts another wait without fetching or applying a snapshot.
 
-The workspace client requests inline snapshots with `X-Meridian-Wait: snapshot-v1`.
+Starting with 0.1.7, clients request inline snapshots with `X-Meridian-Wait: snapshot-v1`.
 When a version changes, the wait response can carry the complete snapshot.
 The same scope, deployment, contract and version checks apply as for `get`.
 With older servers, a change notification still triggers a separate `get`.
-No change means no snapshot download. The released 0.1.6 client continues to
-use separate requests.
+No change means no snapshot download. Clients through 0.1.6 continue to use
+separate requests.
 
 Since 0.1.6, keep a handle from `client.health()` before moving the client
 into `watch`. `health.snapshot()` reads local state, including observed and

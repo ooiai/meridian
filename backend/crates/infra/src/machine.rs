@@ -243,32 +243,62 @@ impl Service {
     ) -> Result<Option<String>> {
         let mut conn = self.commands().await?;
         let key = format!("meridian:{}:{c}:instances", self.deployment);
-        let t: (i64, i64) = redis::cmd("TIME").query_async(&mut conn).await?;
         let member = format!("{key}:{}:{}", req.instance, req.run_id);
-        let data = json!({"instance":req.instance,"key":public_id,"automatic":automatic,"run_id":req.run_id,"build":req.build,"supported":req.supported,"observed":req.observed,"applied":req.applied,"status":req.status,"time":t.0});
-        // Read and replace the heartbeat in one Redis transaction. The run ID
-        // keeps cold starts and recurring acknowledgements out of latency samples.
-        let (previous,): (Option<String>,) = redis::pipe()
-            .atomic()
-            .get(&member)
-            .set_ex(&member, data.to_string(), 90)
-            .ignore()
-            .zadd(&key, &member, t.0)
-            .ignore()
-            .cmd("ZREMRANGEBYSCORE")
-            .arg(&key)
-            .arg("-inf")
-            .arg(t.0 - 90)
-            .ignore()
-            .cmd("ZREMRANGEBYRANK")
-            .arg(&key)
-            .arg(0)
-            .arg(-10001)
-            .ignore()
-            .expire(&key, 100)
-            .ignore()
-            .query_async(&mut conn)
-            .await?;
+        let mut data = json!({"instance":req.instance,"key":public_id,"automatic":automatic,"run_id":req.run_id,"build":req.build,"supported":req.supported,"observed":req.observed,"applied":req.applied,"status":req.status});
+        // Use Redis time for both the payload and the index in one round trip.
+        // Append it to the serialized object without converting JSON arrays in Lua.
+        static HEARTBEAT: std::sync::LazyLock<redis::Script> = std::sync::LazyLock::new(|| {
+            redis::Script::new(
+                r#"
+                local now = redis.call('TIME')[1]
+                local data = string.sub(ARGV[1], 1, -2) .. ',"time":' .. now .. '}'
+                local previous = redis.call('GET', KEYS[2])
+                redis.call('SETEX', KEYS[2], 90, data)
+                redis.call('ZADD', KEYS[1], now, KEYS[2])
+                redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - 90)
+                redis.call('ZREMRANGEBYRANK', KEYS[1], 0, -10001)
+                redis.call('EXPIRE', KEYS[1], 100)
+                return previous
+            "#,
+            )
+        });
+        let previous: Option<String> = match HEARTBEAT
+            .key(&key)
+            .key(&member)
+            .arg(data.to_string())
+            .invoke_async(&mut conn)
+            .await
+        {
+            Ok(previous) => previous,
+            // Existing restricted Redis accounts may only allow the original transaction.
+            Err(err) if err.code() == Some("NOPERM") => {
+                let (now, _): (i64, i64) = redis::cmd("TIME").query_async(&mut conn).await?;
+                data["time"] = json!(now);
+                let (previous,): (Option<String>,) = redis::pipe()
+                    .atomic()
+                    .get(&member)
+                    .set_ex(&member, data.to_string(), 90)
+                    .ignore()
+                    .zadd(&key, &member, now)
+                    .ignore()
+                    .cmd("ZREMRANGEBYSCORE")
+                    .arg(&key)
+                    .arg("-inf")
+                    .arg(now - 90)
+                    .ignore()
+                    .cmd("ZREMRANGEBYRANK")
+                    .arg(&key)
+                    .arg(0)
+                    .arg(-10001)
+                    .ignore()
+                    .expire(&key, 100)
+                    .ignore()
+                    .query_async(&mut conn)
+                    .await?;
+                previous
+            }
+            Err(err) => return Err(err.into()),
+        };
         #[derive(serde::Deserialize)]
         struct Previous {
             applied: Option<String>,

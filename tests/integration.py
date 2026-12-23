@@ -152,6 +152,13 @@ def run():
 
     baseline = metrics()
     assert 0 <= baseline["long_polls"] <= baseline["long_poll_limit"]
+    # Redis adds its timestamp without changing escaped strings or empty arrays.
+    build = 'test } "测试"'
+    assert get("report", dict(req, build=build, supported=[])).ok
+    first = admin(s, "instances", dict(cluster_id=c))["items"][0]
+    assert first["build"] == build and first["supported"] == []
+    assert isinstance(first["time"], int) and first["time"] > 0
+    assert first["applied"] is None and first["observed"] is None
     assert get("report", dict(req, status="active", applied="1", observed="1")).ok
     assert metrics()["sync_delay_ms_count"] == baseline["sync_delay_ms_count"]
 

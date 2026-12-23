@@ -13,7 +13,7 @@
 ```sh
 make check
 make sdk-dry-run
-for archive in target/package/meridian-config-*.crate; do tar tf "$archive"; done
+for archive in target/package/tmp-crate/meridian-config-*.crate; do tar tf "$archive"; done
 ```
 
 核对版本、许可、README、源码、示例与 Cargo 元数据，排除业务配置、密钥及服务端内容。使用干净的工作树，确认当前版本从未发布。显式指定两个 SDK 包，禁止从根目录直接发布整个工作区。
