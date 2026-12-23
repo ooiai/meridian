@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Request } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 
@@ -30,12 +30,19 @@ test("login policy, password visibility and single-use proof", async ({
   const input = page.getByLabel("密码", { exact: true });
   const thumb = page.getByRole("slider");
   let sliders = 0;
+  let signins = 0;
   page.on("request", (req) => {
     if (req.url().endsWith("/auth/slider")) sliders++;
+    if (req.url().endsWith("/auth/signin")) signins++;
   });
   const settings = await (await post("providers", {})).json();
   expect(settings).not.toHaveProperty("legacy");
+  expect(settings.slider).toBe(enabled === "true");
   await page.goto(origin!);
+  await expect(submit).toBeEnabled();
+  await expect(thumb).toHaveCount(0);
+  await submit.click();
+  await expect(thumb).toHaveCount(0);
   await account.fill(login);
   await expect(page.getByRole("checkbox")).toHaveCount(0);
   await expect(input).toHaveAttribute("type", "password");
@@ -43,10 +50,25 @@ test("login policy, password visibility and single-use proof", async ({
   await expect(input).toHaveAttribute("type", "text");
   await page.getByRole("button", { name: "隐藏密码" }).click();
   await expect(input).toHaveAttribute("type", "password");
+  await input.fill("short");
+  await submit.click();
+  await expect(page.getByRole("alert")).toContainText("至少需要 8 位");
+  await expect(thumb).toHaveCount(0);
+  await account.fill("bad account");
   await input.fill(password);
+  await submit.click();
+  await expect(account).toHaveAttribute("aria-invalid", "true");
+  await expect(thumb).toHaveCount(0);
+  await account.fill(login);
+  await expect(thumb).toHaveCount(0);
+  expect(sliders).toBe(0);
+  expect(signins).toBe(0);
+  let sent: Promise<Request>;
   if (enabled === "true") {
+    await submit.click();
     await expect(submit).toBeDisabled();
     await expect(thumb).toBeVisible();
+    expect(signins).toBe(0);
     for (const path of ["signin", "start"]) {
       for (const data of [
         credentials,
@@ -83,33 +105,41 @@ test("login policy, password visibility and single-use proof", async ({
     await drag(0.55);
     await expect(submit).toBeDisabled();
     await expect(thumb).toHaveAttribute("aria-valuenow", "0");
-    await drag(1);
-    await expect(submit).toBeEnabled();
+    expect(signins).toBe(0);
     await account.fill("observer");
-    await expect(submit).toBeDisabled();
+    await expect(thumb).toHaveCount(0);
     await account.fill(login);
+    await submit.click();
+    await expect(thumb).toBeVisible();
+    await input.fill(randomBytes(20).toString("hex"));
+    await expect(thumb).toHaveCount(0);
+    await input.press("Enter");
+    await expect(thumb).toBeFocused();
     await thumb.press("ArrowRight");
     await thumb.press("End");
-    await expect(submit).toBeEnabled();
-    await input.fill(randomBytes(20).toString("hex"));
-    await submit.click();
     await expect(page.getByRole("alert")).toContainText("账号或密码");
-    await expect(submit).toBeDisabled();
+    await expect(thumb).toHaveCount(0);
+    await expect(submit).toBeEnabled();
+    expect(signins).toBe(1);
     await input.fill(password);
+    await submit.click();
+    await expect(thumb).toBeVisible();
+    sent = page.waitForRequest("**/apiv1/auth/signin");
     await drag(1);
   } else {
     await expect(submit).toBeEnabled();
     await expect(thumb).toHaveCount(0);
     expect((await post("slider", { login })).status()).toBe(403);
+    sent = page.waitForRequest("**/apiv1/auth/signin");
+    await submit.click();
   }
-  const sent = page.waitForRequest("**/apiv1/auth/signin");
-  await submit.click();
   const body = (await sent).postDataJSON();
   expect(body.password?.stackloom === credentials.password.stackloom).toBe(
     true,
   );
   expect(JSON.stringify(body).includes(password)).toBe(false);
   await expect(page.getByRole("heading", { name: "工作台" })).toBeVisible();
+  expect(signins).toBe(enabled === "true" ? 2 : 1);
   if (enabled === "true") {
     expect((await post("signin", body)).status()).toBe(422);
     const { challenge } = await (await post("slider", { login })).json();

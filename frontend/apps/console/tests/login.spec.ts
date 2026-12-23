@@ -100,3 +100,46 @@ test("missing slider policy blocks sign-in and can be retried", async ({
   await submit.click();
   await expect(page.getByRole("alert")).toContainText("至少需要 8 位");
 });
+
+test("slider submits only the selected sign-in method after verification", async ({
+  page,
+}) => {
+  const attempts: string[] = [];
+  await page.route("**/apiv1/auth/session", (route) =>
+    route.fulfill({ status: 401 }),
+  );
+  await page.route("**/apiv1/auth/providers", (route) =>
+    route.fulfill({ json: { sso: true, slider: true } }),
+  );
+  await page.route("**/apiv1/auth/slider", (route) =>
+    route.fulfill({
+      json: route.request().postDataJSON().challenge
+        ? { proof: "fixture-proof" }
+        : { challenge: "fixture-challenge" },
+    }),
+  );
+  await page.route(/\/apiv1\/auth\/(start|signin)$/, (route) => {
+    attempts.push(new URL(route.request().url()).pathname);
+    return route.fulfill({
+      status: 422,
+      json: { error_key: "slider_invalid" },
+    });
+  });
+  await page.goto(origin);
+  const sso = page.getByRole("button", { name: "企业单点登录" });
+  const thumb = page.getByRole("slider");
+  await sso.click();
+  await expect(thumb).toBeVisible();
+  expect(attempts).toEqual([]);
+  const start = page.waitForRequest("**/apiv1/auth/start");
+  await thumb.press("ArrowRight");
+  await thumb.press("End");
+  expect((await start).postDataJSON()).toEqual({
+    login: "",
+    proof: "fixture-proof",
+  });
+  await expect(page.getByRole("alert")).toContainText("滑块验证已失效");
+  await expect(thumb).toHaveCount(0);
+  await expect(sso).toBeEnabled();
+  expect(attempts).toEqual(["/apiv1/auth/start"]);
+});

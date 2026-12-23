@@ -50,7 +50,7 @@ import { PasswordDialog } from "./password-dialog";
 import { Directory } from "./directory";
 import { Overview } from "./overview";
 import { Notifications } from "./notifications";
-import { useState, useEffect, useRef, type FormEvent } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Orbit,
@@ -129,6 +129,7 @@ export function Workspace(props: Props) {
   });
   const [failure, setFailure] = useState<
     | "loginFailed"
+    | "accountInvalid"
     | "sliderFailed"
     | "passwordMin"
     | "wrongOrigin"
@@ -167,36 +168,15 @@ export function Workspace(props: Props) {
     retry: false,
   });
   const [busy, begin] = useState(false);
-  const [login, setLogin] = useState("");
-  const [proof, setProof] = useState("");
-  const [attempt, setAttempt] = useState(0);
-  const blocked =
-    forbidden ||
-    busy ||
-    !providers.isSuccess ||
-    (providers.data.slider && !proof);
-  function resetSlider() {
-    setProof("");
-    setAttempt((n) => n + 1);
-  }
-  async function startSso() {
-    if (blocked) return;
-    begin(true);
-    try {
-      const { url } = await api<{ url: string }>(
-        "auth/start",
-        proof ? { login, proof } : {},
-      );
-      location.assign(url);
-    } catch (error) {
-      resetSlider();
-      setFailure(
-        error instanceof ApiError && error.code === "slider_invalid"
-          ? "sliderFailed"
-          : "serviceError",
-      );
-      begin(false);
-    }
+  const loginForm = useRef<HTMLFormElement>(null);
+  const [pending, setPending] = useState<{
+    method: "signin" | "sso";
+    login: string;
+  }>();
+  const blocked = forbidden || busy || !providers.isSuccess;
+  function credentialsChanged() {
+    setPending(undefined);
+    setFailure(undefined);
   }
   const [password, setPassword] = useState<"edit" | "saved">();
   const [logoutFailed, setLogoutFailed] = useState(false);
@@ -233,6 +213,7 @@ export function Workspace(props: Props) {
       void auth.refetch({ cancelRefetch: false });
     };
     const clear = () => {
+      setPending(undefined);
       setDenied(false);
       cache.clear();
       void auth.refetch();
@@ -263,23 +244,41 @@ export function Workspace(props: Props) {
   useEffect(() => {
     setDenied(false);
   }, [props.cluster, props.tab, props.detail, auth.isError]);
-  async function enter(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (blocked) return;
-    const form = new FormData(event.currentTarget);
+  async function enter(method: "signin" | "sso", proof?: string) {
+    if (blocked || !loginForm.current) return;
+    const form = new FormData(loginForm.current);
+    const login = method === "signin" ? String(form.get("login")) : "";
     const raw = String(form.get("password"));
-    if (raw.length < 8 && new TextEncoder().encode(raw).length < 14) {
-      setFailure("passwordMin");
+    if (method === "signin") {
+      if (!/^[a-z][a-z0-9-]{0,62}$/.test(login)) {
+        setFailure("accountInvalid");
+        return;
+      }
+      if (raw.length < 8 && new TextEncoder().encode(raw).length < 14) {
+        setFailure("passwordMin");
+        return;
+      }
+    }
+    setFailure(undefined);
+    if (providers.data.slider && !proof) {
+      setPending({ method, login });
       return;
     }
     begin(true);
     try {
+      if (method === "sso") {
+        const { url } = await api<{ url: string }>(
+          "auth/start",
+          proof ? { login, proof } : {},
+        );
+        location.assign(url);
+        return;
+      }
       await api("auth/signin", {
-        login: form.get("login"),
-        password: await currentPassword(raw, providers.data?.password_key),
-        proof: proof || undefined,
+        login,
+        password: await currentPassword(raw, providers.data.password_key),
+        proof,
       });
-      setFailure(undefined);
       cache.clear();
       const session = await auth.refetch();
       if (session.isSuccess) notify();
@@ -292,12 +291,13 @@ export function Workspace(props: Props) {
       if (error instanceof ApiError && error.code === "slider_invalid") {
         setFailure("sliderFailed");
         void providers.refetch();
-      } else if (status === "401") setFailure("loginFailed");
+      } else if (status === "401" && method === "signin")
+        setFailure("loginFailed");
       else if (status === "403") setFailure("wrongOrigin");
       else if (status === "429") setFailure("tooMany");
       else setFailure("serviceError");
     } finally {
-      resetSlider();
+      setPending(undefined);
       begin(false);
     }
   }
@@ -313,7 +313,6 @@ export function Workspace(props: Props) {
         return;
       }
     }
-    setLogin("");
     cache.clear();
     notify();
     void auth.refetch();
@@ -382,7 +381,13 @@ export function Workspace(props: Props) {
           </svg>
           <p>MERIDIAN &nbsp; / &nbsp; CONFIGURATION MANAGEMENT</p>
         </div>
-        <form onSubmit={enter}>
+        <form
+          ref={loginForm}
+          onSubmit={(event) => {
+            event.preventDefault();
+            void enter("signin");
+          }}
+        >
           <Button
             type="button"
             variant="ghost"
@@ -401,19 +406,18 @@ export function Workspace(props: Props) {
             </p>
           </div>
           <FieldGroup>
-            <Field>
+            <Field data-invalid={failure === "accountInvalid" || undefined}>
               <FieldLabel htmlFor="login">{t.account}</FieldLabel>
               <InputGroup>
                 <InputGroupInput
                   id="login"
                   name="login"
+                  onChange={credentialsChanged}
                   disabled={busy}
-                  value={login}
-                  onChange={(event) => {
-                    setLogin(event.target.value);
-                    setProof("");
-                    setFailure(undefined);
-                  }}
+                  aria-invalid={failure === "accountInvalid" || undefined}
+                  aria-describedby={
+                    failure === "accountInvalid" ? "account-error" : undefined
+                  }
                   required
                   autoComplete="username"
                   placeholder={
@@ -424,6 +428,9 @@ export function Workspace(props: Props) {
                   <UserRound />
                 </InputGroupAddon>
               </InputGroup>
+              {failure === "accountInvalid" && (
+                <FieldError id="account-error">{loginError}</FieldError>
+              )}
             </Field>
             <Field data-invalid={credentialError || undefined}>
               <FieldLabel htmlFor="password">{t.password}</FieldLabel>
@@ -431,11 +438,9 @@ export function Workspace(props: Props) {
                 login
                 zh={lang === "zh"}
                 id="password"
+                onChange={credentialsChanged}
                 aria-invalid={credentialError || undefined}
                 aria-describedby={credentialError ? "signin-error" : undefined}
-                onChange={() => {
-                  if (credentialError) setFailure(undefined);
-                }}
                 placeholder={
                   lang === "zh" ? "请输入密码" : "Enter your password"
                 }
@@ -448,14 +453,13 @@ export function Workspace(props: Props) {
                 <FieldError id="signin-error">{loginError}</FieldError>
               )}
             </Field>
-            {providers.data?.slider && (
+            {pending && providers.data?.slider && (
               <LoginSlider
-                key={JSON.stringify([login, attempt])}
-                login={login}
+                key={pending.method}
+                login={pending.login}
                 zh={lang === "zh"}
-                verified={!!proof}
-                disabled={busy || (!login && !providers.data.sso)}
-                onProof={setProof}
+                verified={busy}
+                onProof={(proof) => void enter(pending.method, proof)}
               />
             )}
             {!loginError &&
@@ -468,7 +472,7 @@ export function Workspace(props: Props) {
                   </AlertDescription>
                 </Alert>
               )}
-            {loginError && !credentialError && (
+            {loginError && !credentialError && failure !== "accountInvalid" && (
               <Alert variant="destructive">
                 <AlertDescription>{loginError}</AlertDescription>
               </Alert>
@@ -484,7 +488,11 @@ export function Workspace(props: Props) {
                   : "Retry loading sign-in settings"}
               </Button>
             )}
-            <Button type="submit" size="lg" disabled={blocked}>
+            <Button
+              type="submit"
+              size="lg"
+              disabled={blocked || pending?.method === "signin"}
+            >
               {t.signin}
               {busy ? (
                 <Spinner data-icon="inline-end" />
@@ -497,8 +505,8 @@ export function Workspace(props: Props) {
                 type="button"
                 size="lg"
                 variant="outline"
-                disabled={blocked}
-                onClick={() => void startSso()}
+                disabled={blocked || pending?.method === "sso"}
+                onClick={() => void enter("sso")}
               >
                 {lang === "zh" ? "企业单点登录" : "Single sign-on"}
               </Button>

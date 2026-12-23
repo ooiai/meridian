@@ -29,7 +29,9 @@ export const labels = {
     production: "生产",
     environment: "环境",
     passwordMin: "密码至少需要 8 位",
-    sliderFailed: "滑块验证已失效，请重新滑动",
+    accountInvalid:
+      "账号须以小写字母开头，只能包含小写字母、数字和连字符，最多 63 位",
+    sliderFailed: "滑块验证已失效，请重新点击登录",
     loginFailed: "账号或密码不正确，请重新输入。",
     wrongOrigin: "当前地址未获授权，请从配置的 Meridian 控制台地址登录",
     tooMany: "登录请求过多，请稍后重试",
@@ -74,7 +76,9 @@ export const labels = {
     production: "Production",
     environment: "Environment",
     passwordMin: "Enter at least 8 characters.",
-    sliderFailed: "Verification expired. Slide again.",
+    accountInvalid:
+      "Start with a lowercase letter. Use up to 63 lowercase letters, digits or hyphens.",
+    sliderFailed: "Verification expired. Select sign in again.",
     loginFailed: "Check your username or password.",
     wrongOrigin: "Open the configured Meridian console address to sign in.",
     tooMany: "Too many sign-in requests. Try again later.",
