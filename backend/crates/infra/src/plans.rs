@@ -145,9 +145,11 @@ impl Service {
                 for sql in [
                     "DELETE FROM operator_sessions WHERE expires_at<now() OR revoked_at IS NOT NULL",
                     "DELETE FROM sso_attempts WHERE expires_at<now()",
+                    // Registered successors remain recoverable until confirmation or revocation.
+                    "DELETE FROM client_rotations WHERE NOT staged AND requested_at<=now()-interval '10 minutes'",
                 ] {
                     if sqlx::query(sql).execute(&self.db).await.is_err() {
-                        eprintln!("Session cleanup failed");
+                        eprintln!("Expired record cleanup failed");
                     }
                 }
             }

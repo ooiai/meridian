@@ -1,6 +1,8 @@
-use super::*;
+use super::{MeridianClient, SyncError};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Write, path::Path};
+
+type Result<T> = std::result::Result<T, SyncError>;
 
 impl MeridianClient {
     /// Opt in only for a private, writable credential directory owned by this instance.
@@ -23,37 +25,53 @@ impl MeridianClient {
         let Some(id) = response["rotation"].as_str() else {
             return Ok(());
         };
-        ensure!(
-            id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()),
-            "invalid rotation"
-        );
+        if !(id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return Err(SyncError::Rotation);
+        }
+        self.health.rotation("prepare");
         let pending = path.with_added_extension(format!("{id}.secret"));
         // Persist before registration. A lost response or restart reuses the same digest.
         if !pending.try_exists()? {
+            // A staged digest cannot be replaced. Never invent a different secret
+            // after a crash or a lost disk.
+            if response["rotation_staged"] == true {
+                return Err(SyncError::MissingPendingCredential);
+            }
             write_private(&pending, &hex::encode(rand::random::<[u8; 32]>()))?;
         }
-        ensure!(writable(&pending), "invalid pending credential");
+        if !writable(&pending) {
+            return Err(SyncError::Credential);
+        }
         let next = fs::read_to_string(&pending)?;
-        ensure!(
-            next.len() == 64 && next.bytes().all(|b| b.is_ascii_hexdigit()),
-            "invalid pending credential"
-        );
+        if !(next.len() == 64 && next.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return Err(SyncError::Credential);
+        }
         let proposal = format!("{id}:{}", hex::encode(Sha256::digest(next.as_bytes())));
+        self.health.rotation("register");
         let registered = self.send("rotate", &old, &proposal).await?;
-        ensure!(registered["public_id"] == id, "rotation changed");
+        if registered["public_id"] != id {
+            return Err(SyncError::Rotation);
+        }
+        self.health.rotation("verify");
         self.validate(self.send("get", &next, "").await?)?;
-        ensure!(
-            self.credential()? == old && fs::read_to_string(&pending)? == next,
-            "credential changed"
-        );
+        if !(self.credential()? == old && fs::read_to_string(&pending)? == next) {
+            return Err(SyncError::Credential);
+        }
+        self.health.rotation("install");
         fs::rename(&pending, path)?;
         sync_parent(path)?;
-        update_slot_id(path, id)?;
+        // The public ID is advisory. A failed sidecar write must not delay
+        // confirmation of a key already installed and verified on disk.
+        let sidecar = update_slot_id(path, id);
         // Only a report authenticated with the installed key retires its predecessor.
         let installed = self.credential()?;
-        ensure!(installed == next, "credential changed");
+        if installed != next {
+            return Err(SyncError::Credential);
+        }
+        self.health.rotation("confirm");
         self.send("report", &installed, "v1").await?;
-        Ok(())
+        self.health.rotation("sidecar");
+        sidecar
     }
 }
 
@@ -61,12 +79,12 @@ impl MeridianClient {
 fn update_slot_id(path: &Path, id: &str) -> Result<()> {
     let sidecar = path.with_extension("id");
     if path.extension().is_some_and(|ext| ext == "secret") && sidecar.try_exists()? {
-        ensure!(
-            sidecar.symlink_metadata()?.is_file()
-                && id.len() == 16
-                && id.bytes().all(|b| b.is_ascii_hexdigit()),
-            "invalid slot"
-        );
+        if !(sidecar.symlink_metadata()?.is_file()
+            && id.len() == 16
+            && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(SyncError::Credential);
+        }
         if fs::read_to_string(&sidecar)?.trim() != id {
             write_private(&sidecar, id)?;
         }
@@ -95,7 +113,7 @@ fn writable(path: &Path) -> bool {
 }
 
 fn sync_parent(path: &Path) -> Result<()> {
-    fs::File::open(path.parent().context("credential directory")?)?.sync_all()?;
+    fs::File::open(path.parent().ok_or(SyncError::Credential)?)?.sync_all()?;
     Ok(())
 }
 

@@ -87,8 +87,10 @@ impl Service {
         op: &str,
         dynamic: bool,
         rotation_header: &str,
+        inline: bool,
     ) -> Result<V> {
         let c = req.scope.cluster.parse::<i64>()?;
+        let deliver = op == "wait" && inline;
         let mut subscription = (op == "wait").then(|| self.wake.subscribe(c));
         loop {
             let mut conn = self.db.acquire().await?;
@@ -170,39 +172,66 @@ impl Service {
                 {
                     self.sync_stats.applied(ms);
                 }
-                return Ok(json!({"version":version,"rotation":next,"key":key}));
+                return Ok(
+                    json!({"version":version,"rotation":next.as_ref().map(|(id,_)|id),
+                    "rotation_staged":next.is_some_and(|(_,staged)|staged),"key":key}),
+                );
             }
             let changed = req.observed.as_ref() != Some(&version);
             if !changed && let Some(mut sub) = subscription.take() {
                 drop(conn);
-                let _permit = self.waits.try_acquire().context("busy")?;
+                let _permit = self.waits.try_acquire().map_err(|_| {
+                    self.sync_stats
+                        .wait_rejections
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    anyhow::anyhow!("busy")
+                })?;
                 let duration = Duration::from_secs(25 + rand::random::<u64>() % 6);
                 let _ = timeout(duration, sub.receiver.changed()).await;
                 // Always reauthenticate on wake or timeout, including after rotation.
                 continue;
             }
+            if deliver && !changed {
+                return Ok(json!({"changed":false}));
+            }
             let sid = r.get("schema_id");
-            let (root, contract) = protocol(&mut conn, sid).await?;
-            match op {
-                "get" => {
+            if op == "version" || (op == "wait" && !deliver) {
+                let (_, contract) = protocol(&mut conn, sid).await?;
+                return Ok(
+                    json!({"version":version,"release_id":current.to_string(),"contract":contract,"changed":changed}),
+                );
+            }
+            ensure!(op == "get" || deliver, "invalid");
+
+            // Do not pin a pool connection while another request loads this release.
+            drop(conn);
+            let read = self.reads.join(c, current, dynamic);
+            let snapshot = read
+                .get_or_try_init(|| async {
+                    let mut tx = self.db.begin().await?;
+                    let (root, contract) = protocol(&mut tx, sid).await?;
                     ensure!(req.supported.contains(&contract), "incompatible");
-                    let mut tx = conn.begin().await?;
                     let mut snap = self.snapshot(&mut tx, &r, current).await?;
                     if !dynamic && root != sid {
                         let (original, _) = schema(&mut tx, root).await?;
                         legacy_projection(&original, &mut snap.sets)?;
                     }
                     snap.contract = contract;
-                    self.authenticate(&mut tx, &req, secret).await?;
-                    return Ok(serde_json::to_value(snap)?);
-                }
-                "wait" | "version" => {
-                    return Ok(
-                        json!({"version":version,"release_id":current.to_string(),"contract":contract,"changed":changed}),
-                    );
-                }
-                _ => anyhow::bail!("invalid"),
+                    Ok::<_, anyhow::Error>(snap)
+                })
+                .await?;
+            ensure!(req.supported.contains(&snapshot.contract), "incompatible");
+            // Never share authorization or canary eligibility between concurrent callers.
+            let mut conn = self.db.acquire().await?;
+            let checked = self.authenticate(&mut conn, &req, secret).await?;
+            if checked.get::<Option<i64>, _>("release_id") != Some(current) {
+                continue;
             }
+            return if deliver {
+                Ok(json!({"changed":true, "snapshot":snapshot}))
+            } else {
+                Ok(serde_json::to_value(snapshot)?)
+            };
         }
     }
     async fn report(

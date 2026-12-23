@@ -81,6 +81,10 @@ fn response(result: Result<Value>) -> Response {
             (StatusCode::from_u16(status).unwrap(), Json(body)).into_response()
         }
     };
+    if res.status() == StatusCode::TOO_MANY_REQUESTS {
+        res.headers_mut()
+            .insert(header::RETRY_AFTER, "3".parse().unwrap());
+    }
     res.headers_mut()
         .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     res
@@ -359,6 +363,7 @@ async fn machine(
             &op,
             value(&h, "x-meridian-fields") == "dynamic",
             value(&h, "x-meridian-rotation"),
+            value(&h, "x-meridian-wait") == "snapshot-v1",
         )
         .await,
     )
@@ -414,4 +419,16 @@ pub async fn serve(
         axum::serve(b, internal).await
     })?;
     Ok(())
+}
+
+#[test]
+fn rate_limit_includes_retry_delay_only_when_busy() {
+    let busy = response(Err(anyhow::anyhow!("busy")));
+    assert_eq!(busy.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(busy.headers()[header::RETRY_AFTER], "3");
+    assert!(
+        !response(Err(anyhow::anyhow!("unauthorized")))
+            .headers()
+            .contains_key(header::RETRY_AFTER)
+    );
 }

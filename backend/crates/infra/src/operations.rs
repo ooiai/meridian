@@ -10,6 +10,7 @@ pub(super) struct SyncStats {
     delay_sum: AtomicU64,
     samples: AtomicU64,
     rotation_failures: AtomicU64,
+    pub wait_rejections: AtomicU64,
 }
 
 impl SyncStats {
@@ -190,6 +191,8 @@ impl Service {
         ));
         result["db_connections"] = json!(self.db.size());
         result["db_idle"] = json!(self.db.num_idle());
+        result["long_poll_rejections_total"] =
+            json!(self.sync_stats.wait_rejections.load(Ordering::Relaxed));
         result["long_poll_limit"] = json!(waiters::LIMIT);
         result["long_polls"] = json!(waiters::LIMIT - self.waits.available_permits());
         result["sync_delay_ms_sum"] = json!(self.sync_stats.delay_sum.load(Ordering::Relaxed));
@@ -210,9 +213,10 @@ impl Service {
             .iter()
             .map(|(name, value)| {
                 let kind = match name.as_str() {
-                    "sync_delay_ms_count" | "sync_delay_ms_sum" | "rotation_failures_total" => {
-                        "counter"
-                    }
+                    "sync_delay_ms_count"
+                    | "sync_delay_ms_sum"
+                    | "rotation_failures_total"
+                    | "long_poll_rejections_total" => "counter",
                     _ => "gauge",
                 };
                 format!("# TYPE meridian_{name} {kind}\nmeridian_{name} {value}\n")

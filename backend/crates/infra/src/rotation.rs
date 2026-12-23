@@ -175,7 +175,11 @@ pub(super) async fn stage(tx: &mut Tx<'_>, old: &str, run: &str, proposal: &str)
     Ok(json!({"public_id":new}))
 }
 
-pub(super) async fn heartbeat(tx: &mut Tx<'_>, req: &Request, key: &str) -> Result<Option<String>> {
+pub(super) async fn heartbeat(
+    tx: &mut Tx<'_>,
+    req: &Request,
+    key: &str,
+) -> Result<Option<(String, bool)>> {
     let row =
         sqlx::query("SELECT * FROM client_rotations WHERE old_key=$1 OR new_key=$1 FOR UPDATE")
             .bind(key)
@@ -184,8 +188,8 @@ pub(super) async fn heartbeat(tx: &mut Tx<'_>, req: &Request, key: &str) -> Resu
     let Some(row) = row else { return Ok(None) };
     let old: &str = row.get("old_key");
     if key == old {
-        return Ok(sqlx::query_scalar(
-            "SELECT new_key FROM client_rotations WHERE old_key=$1 AND
+        return Ok(sqlx::query_as(
+            "SELECT new_key,staged FROM client_rotations WHERE old_key=$1 AND
              ((NOT staged AND run_id=$2 AND requested_at>now()-interval '10 minutes')
              OR (staged AND EXISTS(SELECT FROM client_credentials k WHERE k.public_id=new_key
                 AND k.revoked_at IS NULL AND k.expires_at>now())))",

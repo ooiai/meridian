@@ -1,6 +1,7 @@
 """Run against disposable infrastructure only. No secrets printed or committed."""
 
 import os
+import time
 import uuid
 import json
 import subprocess
@@ -166,8 +167,33 @@ def run():
         return v
 
     pair = [prepare("First"), prepare("Second")]
-    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+    # Wake the same cluster with one legacy, one inline and one revoked reader.
+    retiring = cli("credential", dict(op="issue", cluster_id=c, instance="retiring"))
+
+    def inline_wait(client, instance):
+        return requests.post(
+            machine + "wait",
+            headers={
+                "Authorization": "Bearer " + client["credential"],
+                "X-Meridian-Wait": "snapshot-v1",
+                "X-Meridian-Fields": "dynamic",
+            },
+            json=dict(req, observed="1", instance=instance),
+            timeout=35,
+        )
+
+    with concurrent.futures.ThreadPoolExecutor(5) as pool:
         wait = pool.submit(get, "wait", dict(req, observed="1"))
+        inline = pool.submit(inline_wait, cred, "test")
+        denied = pool.submit(inline_wait, retiring, "retiring")
+        for _ in range(50):
+            if metrics()["long_polls"] >= baseline["long_polls"] + 3:
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("readers did not enter long poll")
+        cli("credential", dict(op="revoke", cluster_id=c, instance="retiring",
+                               public_id=retiring["public_id"]))
         results = list(
             pool.map(lambda v: s.post(base + "/config/publish", json=v), pair)
         )
@@ -176,7 +202,10 @@ def run():
         ]
         idx = next(i for i, r in enumerate(results) if r.ok)
         assert admin(s, "publish", pair[idx]) == results[idx].json()
-        assert wait.result().json()["version"] == "2"
+        metadata = wait.result().json()
+        assert metadata["version"] == "2" and "snapshot" not in metadata
+        assert denied.result().status_code == 401 and "snapshot" not in denied.result().json()
+        assert inline.result().json()["snapshot"] == get().json()
     print(
         "PASS scoped reads, auth denial, SDK mismatch, optimistic race, idempotency, long poll",
         flush=True,

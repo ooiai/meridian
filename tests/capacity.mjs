@@ -5,6 +5,10 @@ import { execFileSync } from "node:child_process";
 import { strict as assert } from "node:assert";
 import { setTimeout as sleep } from "node:timers/promises";
 const env = process.env;
+const inline = env.MERIDIAN_INLINE_WAIT === "1";
+const minutes = Number(env.MERIDIAN_HEARTBEAT_MINUTES ?? 0);
+// Leave room for warmup and the last wait before the 10-minute keys expire.
+assert(Number.isInteger(minutes) && minutes >= 0 && minutes <= 8);
 assert(env.MERIDIAN_DEPLOYMENT.startsWith("local-test"));
 assert.equal(env.MERIDIAN_MACHINE_BIND, "127.0.0.1:36622");
 assert.equal(env.MERIDIAN_ADMIN_BIND, "127.0.0.1:36621");
@@ -107,6 +111,7 @@ function post(c, op, state = {}) {
         "content-type": "application/json",
         Authorization: "Bearer " + c.secret,
         "X-Meridian-Fields": "dynamic",
+        ...(inline && op === "wait" ? { "X-Meridian-Wait": "snapshot-v1" } : {}),
         ...(op === "report" ? { "X-Meridian-Rotation": "v1" } : {}),
       },
       body: JSON.stringify({
@@ -126,7 +131,57 @@ function post(c, op, state = {}) {
     return r.json();
   });
 }
-for (const n of [100, 1000]) {
+// Keep synchronous CLI, Docker calls and percentile sorting outside the sample.
+async function steadyHeartbeats() {
+  const { version } = await post(clients[0], "get");
+  const samples = [];
+  const start = performance.now() + 40_000;
+  const end = start + minutes * 60_000;
+  let waits = 0;
+  async function listen(c) {
+    while (performance.now() < end) {
+      const reply = await post(c, "wait", { observed: version });
+      assert.equal(reply.changed, false);
+      if (performance.now() >= start && performance.now() < end) waits++;
+    }
+  }
+  async function beat(c) {
+    const state = { observed: version, applied: version, status: "active" };
+    while (performance.now() < end) {
+      const sent = performance.now();
+      const reply = await post(c, "report", state);
+      const elapsed = performance.now() - sent;
+      assert.equal(reply.version, version);
+      if (sent >= start) samples.push(elapsed);
+      await sleep(10_000);
+    }
+  }
+  await Promise.all(
+    clients.map(async (c, i) => {
+      await sleep(Math.floor(i / 20) * 200);
+      await Promise.all([listen(c), beat(c)]);
+    }),
+  );
+  assert(waits >= clients.length);
+  assert(samples.length >= clients.length * (minutes * 6 - 1));
+  samples.sort((a, b) => a - b);
+  const ms = (p) => +samples[Math.ceil(samples.length * p) - 1].toFixed(2);
+  console.log({
+    inline,
+    minutes,
+    waits,
+    reports: samples.length,
+    p50: ms(0.5),
+    p95: ms(0.95),
+    p99: ms(0.99),
+    p999: ms(0.999),
+  });
+}
+
+if (minutes) await steadyHeartbeats();
+else for (const n of [100, 1000]) await publishTo(n);
+
+async function publishTo(n) {
   const cohort = clients.slice(0, n);
   const cold = performance.now();
   const initial = await Promise.all(cohort.map((c) => post(c, "get")));
@@ -153,7 +208,10 @@ for (const n of [100, 1000]) {
       const result = await post(c, "wait", { observed: version });
       assert.equal(result.changed, true);
       const notified = performance.now() - start;
-      const snap = await post(c, "get");
+      assert.equal("snapshot" in result, inline);
+      const snap = inline ? result.snapshot : await post(c, "get");
+      assert.deepEqual(snap.scope, scope);
+      assert.equal(Number(snap.version), Number(version) + 1);
       const fetched = performance.now() - start;
       assert.equal(snap.sets.runtime.label, v.changes.runtime.label);
       await report(c, snap.version);
@@ -176,6 +234,7 @@ for (const n of [100, 1000]) {
     );
   console.log({
     n,
+    inline,
     coldMs: Math.round(coldMs),
     ok: times.length,
     notifyP95: percentile("notified", 0.95),

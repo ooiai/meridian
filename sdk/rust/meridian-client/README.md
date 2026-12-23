@@ -15,6 +15,28 @@ a randomized 9–11 second interval. A status change triggers a report without
 waiting for that interval. A normal long poll that returns `changed: false`
 starts another wait without fetching or applying a snapshot.
 
+The workspace client requests inline snapshots with `X-Meridian-Wait: snapshot-v1`.
+When a version changes, the wait response can carry the complete snapshot.
+The same scope, deployment, contract and version checks apply as for `get`.
+With older servers, a change notification still triggers a separate `get`.
+No change means no snapshot download. The released 0.1.6 client continues to
+use separate requests.
+
+Since 0.1.6, keep a handle from `client.health()` before moving the client
+into `watch`. `health.snapshot()` reads local state, including observed and
+applied versions, success ages, consecutive failures, error codes and the
+rotation step. A healthy watcher is running and active, has applied the
+observed version, and has successful sync and heartbeat ages below 45 and
+30 seconds respectively. Two consecutive failures on either channel, a
+stale status or a hard failure such as a frozen project make it unhealthy.
+Use this signal for alerting independently of business readiness.
+
+A rejected long poll (HTTP 429) retries the wait with exponential backoff
+and jitter. It does not fetch a snapshot or toggle the reported status.
+The client accepts Retry-After seconds or an HTTP date, capped at 5 minutes.
+Cold startup still has a 30 second deadline. Downcast startup errors to
+`SyncError` to distinguish machine failures without parsing messages.
+
 Starting with 0.1.1, the client requests dynamic fields with the `X-Meridian-Fields: dynamic`
 header. A bootstrap pins the application protocol, not a list of runtime keys.
 Decode only the fields your application owns. Ignore unrelated additions, use
@@ -40,6 +62,12 @@ old key on a verified new heartbeat. On each HTTP 401 or 403, the SDK retries
 the in-flight request only if the installed credential changed since that
 attempt. This also covers consecutive handoffs during long polls. Older servers
 and read-only files retain manual rotation.
+
+After an interrupted handoff, restart with the same private directory.
+When the server indicates a registered successor and its pending file is
+missing, the SDK reports `missing_pending_credential` and retains the
+current key. Recover the original pending file or have an operator
+revoke and reissue credentials for the instance.
 
 See [the worker example](https://github.com/ooiai/meridian/blob/main/sdk/rust/meridian-client/examples/worker.rs)
 for a sample contract. Use HTTPS outside loopback. Keep the credential file private

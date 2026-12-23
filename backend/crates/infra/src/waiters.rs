@@ -1,5 +1,8 @@
-use std::{collections::HashMap, sync::Mutex};
-use tokio::sync::watch;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, Weak},
+};
+use tokio::sync::{OnceCell, watch};
 
 pub(super) const LIMIT: usize = 2048;
 
@@ -54,9 +57,45 @@ impl Drop for Subscription<'_> {
     }
 }
 
+// A flight owns no authorization. Readers share only immutable release content.
+// The last reader drops the plaintext, even on cancellation.
+type ReadKey = (i64, i64, bool);
+type Read = OnceCell<super::Snapshot>;
+
+#[derive(Default)]
+pub(super) struct SnapshotReads(Mutex<HashMap<ReadKey, Weak<Read>>>);
+
+impl SnapshotReads {
+    pub fn join(&self, cluster: i64, release: i64, dynamic: bool) -> Arc<Read> {
+        let key = (cluster, release, dynamic);
+        let mut reads = self.0.lock().unwrap();
+        if let Some(current) = reads.get(&key).and_then(Weak::upgrade) {
+            return current;
+        }
+        reads.retain(|_, entry| entry.strong_count() > 0);
+        let read = Arc::new(OnceCell::new());
+        reads.insert(key, Arc::downgrade(&read));
+        read
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_reads_are_scoped_and_drop_after_the_last_reader() {
+        let reads = SnapshotReads::default();
+        let current = reads.join(1, 10, true);
+        assert!(Arc::ptr_eq(&current, &reads.join(1, 10, true)));
+        assert!(!Arc::ptr_eq(&current, &reads.join(2, 10, true)));
+        assert!(!Arc::ptr_eq(&current, &reads.join(1, 11, true)));
+        assert!(!Arc::ptr_eq(&current, &reads.join(1, 10, false)));
+        let weak = Arc::downgrade(&current);
+        drop(current);
+        assert!(weak.upgrade().is_none());
+        assert!(reads.join(1, 10, true).get().is_none());
+    }
 
     #[tokio::test]
     async fn cluster_wakes_are_scoped_and_survive_the_query_race() {

@@ -1157,11 +1157,12 @@ dependencies = [
 
 [[package]]
 name = "meridian-config-client"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "axum",
  "hex",
+ "httpdate",
  "meridian-config-protocol",
  "rand 0.8.6",
  "reqwest",
@@ -1173,7 +1174,7 @@ dependencies = [
 
 [[package]]
 name = "meridian-config-protocol"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "serde",
  "serde_json",

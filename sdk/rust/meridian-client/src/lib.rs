@@ -1,5 +1,9 @@
+mod error;
+mod health;
 mod rotation;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, ensure};
+pub use error::SyncError;
+pub use health::{SyncHealth, SyncStatus};
 use meridian_protocol::Request;
 pub use meridian_protocol::{Contract, Scope, Snapshot};
 use reqwest::{Client, Url};
@@ -25,6 +29,7 @@ pub struct MeridianClient {
     config: Bootstrap,
     request: Request,
     automatic: bool,
+    health: SyncHealth,
 }
 #[derive(PartialEq, Eq, Debug, Clone, Copy)]
 pub enum Apply {
@@ -82,13 +87,18 @@ impl MeridianClient {
             config,
             request,
             automatic: false,
+            health: SyncHealth::default(),
         })
     }
-    async fn call(&self, op: &str) -> Result<Value> {
+    /// Obtain this before passing the client to watch.
+    pub fn health(&self) -> SyncHealth {
+        self.health.clone()
+    }
+    async fn call(&self, op: &str) -> Result<Value, SyncError> {
         let mut key = self.credential()?;
         loop {
             let error = match self.send(op, &key, "").await {
-                Err(error) if error.to_string() == "unauthorized" => error,
+                Err(SyncError::Unauthorized) => SyncError::Unauthorized,
                 result => return result,
             };
             // A retried long poll can span another credential handoff.
@@ -99,10 +109,10 @@ impl MeridianClient {
             key = current;
         }
     }
-    fn credential(&self) -> Result<String> {
-        std::fs::read_to_string(&self.config.credential_file).context("credential")
+    fn credential(&self) -> Result<String, SyncError> {
+        std::fs::read_to_string(&self.config.credential_file).map_err(Into::into)
     }
-    async fn send(&self, op: &str, key: &str, rotation: &str) -> Result<Value> {
+    async fn send(&self, op: &str, key: &str, rotation: &str) -> Result<Value, SyncError> {
         let url = format!(
             "{}/internal/v1/config/{op}",
             self.config.endpoint.trim_end_matches('/')
@@ -116,49 +126,57 @@ impl MeridianClient {
             .header("X-Meridian-Fields", "dynamic")
             .bearer_auth(key.trim())
             .json(&self.request);
+        if op == "wait" {
+            request = request.header("X-Meridian-Wait", "snapshot-v1");
+        }
         if !rotation.is_empty() {
             request = request.header("X-Meridian-Rotation", rotation);
         }
-        let mut response = request
-            .send()
-            .await
-            .map_err(|_| anyhow::anyhow!("offline"))?;
+        let mut response = request.send().await.map_err(|_| SyncError::Network)?;
         match response.status().as_u16() {
             200 => (),
-            401 | 403 => bail!("unauthorized"),
-            422 => bail!("incompatible"),
-            423 => bail!("project_frozen"),
-            409 => bail!("unpublished"),
-            _ => bail!("unavailable"),
+            401 | 403 => return Err(SyncError::Unauthorized),
+            422 => return Err(SyncError::Incompatible),
+            423 => return Err(SyncError::ProjectFrozen),
+            429 => return Err(SyncError::busy(response.headers())),
+            409 if op == "rotate" => return Err(SyncError::Rotation),
+            409 => return Err(SyncError::Unpublished),
+            _ => return Err(SyncError::Unavailable),
         }
         let mut buf = vec![];
-        while let Some(chunk) = response.chunk().await? {
-            ensure!(buf.len() + chunk.len() <= 1100000, "oversize");
+        while let Some(chunk) = response.chunk().await.map_err(|_| SyncError::Network)? {
+            if buf.len() + chunk.len() > 1100000 {
+                return Err(SyncError::InvalidSnapshot);
+            }
             buf.extend_from_slice(&chunk)
         }
-        Ok(serde_json::from_slice(&buf)?)
+        serde_json::from_slice(&buf).map_err(|_| SyncError::InvalidSnapshot)
     }
-    async fn fetch(&self) -> Result<Snapshot> {
+    async fn fetch(&self) -> Result<Snapshot, SyncError> {
         self.validate(self.call("get").await?)
     }
-    fn validate(&self, value: Value) -> Result<Snapshot> {
-        let snap: Snapshot = serde_json::from_value(value)?;
-        ensure!(
-            snap.scope == self.request.scope
-                && snap.deployment == self.request.deployment
-                && self.config.supported.contains(&snap.contract),
-            "incompatible"
-        );
-        let n = snap.version.parse::<u64>()?;
-        ensure!(
-            n > 0
-                && self
-                    .request
-                    .observed
-                    .as_ref()
-                    .is_none_or(|v| v.parse::<u64>().is_ok_and(|old| n >= old)),
-            "version regression"
-        );
+    fn validate(&self, value: Value) -> Result<Snapshot, SyncError> {
+        let snap: Snapshot =
+            serde_json::from_value(value).map_err(|_| SyncError::InvalidSnapshot)?;
+        if snap.scope != self.request.scope
+            || snap.deployment != self.request.deployment
+            || !self.config.supported.contains(&snap.contract)
+        {
+            return Err(SyncError::Incompatible);
+        }
+        let n = snap
+            .version
+            .parse::<u64>()
+            .map_err(|_| SyncError::InvalidSnapshot)?;
+        if n == 0
+            || self
+                .request
+                .observed
+                .as_ref()
+                .is_some_and(|v| !v.parse::<u64>().is_ok_and(|old| n >= old))
+        {
+            return Err(SyncError::InvalidSnapshot);
+        }
         Ok(snap)
     }
     pub async fn start(&mut self) -> Result<Snapshot> {
@@ -167,11 +185,12 @@ impl MeridianClient {
             loop {
                 match self.fetch().await {
                     Ok(v) => return Ok(v),
-                    Err(e) if matches!(e.to_string().as_str(), "offline" | "unavailable") => {
-                        sleep(Duration::from_millis(
-                            delay * 1000 + rand::random::<u64>() % 400,
-                        ))
-                        .await;
+                    Err(
+                        e @ (SyncError::Network
+                        | SyncError::Unavailable
+                        | SyncError::RateLimited { .. }),
+                    ) => {
+                        sleep(e.delay(delay)).await;
                         delay = (delay * 2).min(8)
                     }
                     Err(e) => return Err(e),
@@ -179,7 +198,7 @@ impl MeridianClient {
             }
         })
         .await
-        .context("startup timeout")??;
+        .map_err(|_| SyncError::StartupTimeout)??;
         self.request.observed = Some(snap.version.clone());
         Ok(snap)
     }
@@ -187,37 +206,63 @@ impl MeridianClient {
     pub async fn watch(mut self, mut apply: impl FnMut(&Snapshot) -> Apply + Send + 'static) {
         self.request.applied = self.request.observed.clone();
         self.request.status = "active".into();
+        let _running = self.health.watching();
+        self.health.sync(&self.request, None);
         let (tx, mut rx) = tokio::sync::watch::channel(Arc::new(self.clone()));
         let heartbeat = async move {
+            let mut backoff = 10;
             loop {
                 let state = rx.borrow_and_update().clone();
-                if let Err(err) = state.heartbeat().await
-                    && err.to_string() != "project_frozen"
-                {
-                    eprintln!("Meridian heartbeat unavailable")
+                let error = state.heartbeat().await.err();
+                state.health.heartbeat(error);
+                if let Some(e @ SyncError::RateLimited { .. }) = error {
+                    // A status change must not override the server's quiet period.
+                    sleep(e.delay(backoff)).await;
+                    backoff = (backoff * 2).min(30);
+                    continue;
                 }
-                match timeout(heartbeat_interval(rand::random()), rx.changed()).await {
-                    Ok(Err(_)) => return,
-                    _ => continue,
+                backoff = 10;
+                if matches!(
+                    timeout(heartbeat_interval(rand::random()), rx.changed()).await,
+                    Ok(Err(_))
+                ) {
+                    return;
                 }
             }
         };
         let poll = async move {
             let mut backoff = 1;
             let mut retries = 0;
-            let mut retry = false;
+            let mut fetch = false;
+            let mut applied_status = "active";
             loop {
                 let next = async {
-                    if !retry && self.call("wait").await?["changed"] == false {
-                        return Ok::<_, anyhow::Error>(None);
+                    if !fetch {
+                        let mut reply = self.call("wait").await?;
+                        match reply["changed"].as_bool() {
+                            Some(false) => return Ok(None),
+                            Some(true) => {
+                                if let Some(value) = reply.get_mut("snapshot") {
+                                    return self.validate(value.take()).map(Some);
+                                }
+                                // A server without inline delivery returns metadata only.
+                                fetch = true;
+                            }
+                            None => return Err(SyncError::InvalidSnapshot),
+                        }
                     }
-                    Ok(Some(self.fetch().await?))
+                    self.fetch().await.map(Some)
                 }
                 .await;
                 match next {
                     Ok(None) => {
                         backoff = 1;
-                        continue;
+                        let recovered = self.request.status != applied_status;
+                        self.request.status = applied_status.into();
+                        self.health.sync(&self.request, None);
+                        if recovered {
+                            tx.send_replace(Arc::new(self.clone()));
+                        }
                     }
                     Ok(Some(snap)) => {
                         if self.request.observed.as_ref() != Some(&snap.version) {
@@ -229,7 +274,7 @@ impl MeridianClient {
                         } else {
                             apply(&snap)
                         };
-                        self.request.status = match state {
+                        applied_status = match state {
                             Apply::Active => {
                                 self.request.applied = self.request.observed.clone();
                                 "active"
@@ -237,42 +282,42 @@ impl MeridianClient {
                             Apply::Restart => "pending_restart",
                             Apply::Invalid => "validation_failed",
                             Apply::Failed => "apply_failed",
-                        }
-                        .into();
+                        };
+                        self.request.status = applied_status.into();
+                        self.health.sync(&self.request, None);
                         tx.send_replace(Arc::new(self.clone()));
-                        retry = state == Apply::Failed && retries < 3;
-                        if retry {
+                        fetch = state == Apply::Failed && retries < 3;
+                        if fetch {
                             retries += 1;
                             sleep(Duration::from_secs(1 << retries)).await;
                         }
                         backoff = 1;
                     }
                     Err(e) => {
-                        // A frozen project denies all reads. Keep the loaded snapshot and
-                        // fetch again after thaw, even when the version has not changed.
-                        if e.to_string() == "project_frozen" {
-                            retry = true;
-                            sleep(Duration::from_millis(5000 + rand::random::<u64>() % 1000)).await;
-                            continue;
-                        }
-                        let status = match e.to_string().as_str() {
-                            "unauthorized" => "unauthorized",
-                            "incompatible" => "incompatible",
+                        // Retry the failed operation. In particular, a rejected wait
+                        // must never trigger a full snapshot or reset wait backoff.
+                        let status = match e {
+                            SyncError::Unauthorized => "unauthorized",
+                            SyncError::Incompatible => "incompatible",
+                            SyncError::ProjectFrozen => {
+                                fetch = true;
+                                "stale"
+                            }
+                            SyncError::RateLimited { .. } => self.request.status.as_str(),
                             _ => "stale",
                         };
-                        eprintln!("Meridian {status}");
-                        if status == "unauthorized" {
+                        let changed = self.request.status != status;
+                        if changed {
+                            self.request.status = status.into();
+                        }
+                        self.health.sync(&self.request, Some(e));
+                        if e == SyncError::Unauthorized {
                             return;
                         }
-                        if status == "incompatible" || status == "stale" {
-                            retry = true;
-                            self.request.status = status.into();
+                        if changed && e != SyncError::ProjectFrozen {
                             tx.send_replace(Arc::new(self.clone()));
                         }
-                        sleep(Duration::from_millis(
-                            backoff * 1000 + rand::random::<u64>() % 500,
-                        ))
-                        .await;
+                        sleep(e.delay(backoff)).await;
                         backoff = (backoff * 2).min(30);
                     }
                 }

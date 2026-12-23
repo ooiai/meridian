@@ -1,8 +1,8 @@
-"""Two SDK 0.1.1 replicas. Set MERIDIAN_LEGACY_DEV2=1 for a 0.1.0 second replica."""
+"""Two SDK replicas. Set MERIDIAN_PROBE_PORTS to test 0.1.6+ readiness. Set MERIDIAN_LEGACY_DEV2=1 for a 0.1.0 second replica."""
 
 import os
 import time
-from integration import admin, request, session
+from integration import admin, request, requests, session
 
 assert os.environ["MERIDIAN_DEPLOYMENT"] == "local-test"
 assert os.environ["MERIDIAN_ADMIN_BIND"] == "127.0.0.1:36621"
@@ -34,6 +34,12 @@ def wait_for(expected):
         items = admin(s, "instances", scope)["items"]
         state = {item["instance"]: (item["status"], item["applied"]) for item in items}
         if state == expected:
+            for index, port in enumerate(os.getenv("MERIDIAN_PROBE_PORTS", "").split(), 1):
+                base = f"http://127.0.0.1:{int(port)}/ready"
+                assert requests.get(base, timeout=2).status_code == 200
+                active = expected[f"dev-{index}"][0] == "active"
+                probe = requests.get(base + "/config-watch", timeout=2)
+                assert probe.status_code == (200 if active else 503)
             print("PASS", state, flush=True)
             return
         time.sleep(0.25)

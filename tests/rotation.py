@@ -8,7 +8,8 @@ from integration import admin, base, bootstrap, cli, machine, request, requests,
 
 def run():
     s = session("developer")
-    scope = bootstrap(s, "rotation-" + request()[:8])
+    project = "rotation-" + request()[:8]
+    scope = bootstrap(s, project)
     cluster = scope["cluster"]
     instance = "worker"
     old = cli("credential", dict(op="issue", instance=instance, cluster_id=cluster))
@@ -69,12 +70,24 @@ def run():
     assert sorted(r.status_code for r in results) == [200, 409]
     target = next(r.json()["public_id"] for r in results if r.ok)
     admin(s, "cancelrotation", cancel, 409)
-    assert call("report").json()["rotation"] == target
+    offer = call("report").json()
+    assert offer["rotation"] == target and not offer["rotation_staged"]
     candidate = secrets.token_hex(32)
     proposal = target + ":" + hashlib.sha256(candidate.encode()).hexdigest()
     assert call("rotate", header=proposal, run_id=request()).status_code == 409
     assert call("rotate", header=proposal, instance="other").status_code == 401
     assert call("rotate", header=proposal).ok
+    # Freezing an in-progress handoff must not acknowledge or revoke either key.
+    cli("provision", dict(op="freeze", project=project, login="developer"))
+    try:
+        assert call("report", candidate).status_code == 423
+        assert call("rotate", header=proposal).status_code == 423
+    finally:
+        cli("provision", dict(op="unfreeze", project=project, login="developer"))
+    # A crash after registration may replace the run ID but not the staged digest.
+    resumed = call("report").json()
+    assert resumed["rotation"] == target and resumed["rotation_staged"]
+    assert call("rotate", header=proposal, run_id=request()).ok
     admin(s, "cancelrotation", dict(command, next=target), 409)
     assert call("rotate", header=proposal).ok
     assert (

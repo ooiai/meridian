@@ -93,6 +93,25 @@ def run():
 
     legacy, dynamic = fetch(""), fetch("dynamic")
     assert "count" not in legacy and dynamic.pop("count") == 4 and dynamic == legacy
+    # Inline delivery must apply exactly the same scope, protocol and projection as get.
+    wait = dict(body, observed="1")
+
+    def changed(fields="", inline=True, **overrides):
+        h = {**headers, "X-Meridian-Fields": fields}
+        if inline:
+            h["X-Meridian-Wait"] = "snapshot-v1"
+        return requests.post(machine + "wait", headers=h, json={**wait, **overrides}, timeout=5)
+
+    metadata = changed(inline=False).json()
+    assert metadata["changed"] and "snapshot" not in metadata
+    for fields in ("", "dynamic"):
+        result = changed(fields).json()
+        assert result["changed"] and result["snapshot"]["scope"] == identity
+        assert result["snapshot"]["version"] == after["version"]
+        assert result["snapshot"]["sets"]["mail"] == fetch(fields)
+    assert changed("dynamic", supported=[]).status_code == 422
+    assert changed("dynamic", scope=dict(identity, cluster=second)).status_code == 401
+    assert changed("dynamic", scope=dict(identity, project="0")).status_code == 403
     remove = dict(
         change,
         request_id=request(),
