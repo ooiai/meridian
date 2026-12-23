@@ -2,11 +2,15 @@
 
 ## 版本管理
 
-- 两个包共用根 `Cargo.toml` 的 `workspace.package.version`。同时改 `workspace.dependencies.meridian-protocol.version` 为同版本的精确约束（例如 `=0.1.1`）。Cargo 会校验本地路径依赖的版本是否匹配。服务端版本单独维护。
+- 客户端和协议两个包共用根 `Cargo.toml` 的 `workspace.package.version`。同时改 `workspace.dependencies.meridian-protocol.version` 为同版本的精确约束（例如 `=0.1.1`）。Cargo 会校验本地路径依赖的版本是否匹配。服务端版本单独维护。
 - 两包一起发。0.1.x 的兼容修复递增补丁号，破坏现有 API 的变更进入 0.2.0。SDK 版本、业务配置契约、配置发布序号分别管理。改变线上协议前，先验证新旧客户端与服务端的兼容性。
 - 项目内使用路径构建。Cargo 打包后把客户端依赖转换为 crates.io 上的 `meridian-config-protocol`。应用只依赖 `meridian-config-client`，按需用 Cargo 的 `package` 字段保留原导入名。
 
-## 从仓库根发布
+## 独立的配置派生宏
+
+[meridian-config-client-derive](meridian-derive/README.md) 是编译期可选包，独立维护版本。应用用 `#[derive(MeridianConfig)]` 生成字段规则，仍由应用完成业务分组和运行时更新。仅发布宏时执行 `cargo publish --locked --dry-run --registry crates-io -p meridian-config-client-derive`，通过检查并获授权后去掉 `--dry-run`。无需重新发布客户端或协议。
+
+## 从仓库根发布客户端和协议
 
 先用 `cargo check --workspace` 同步锁文件，检查只包含预期差异。使用支持同时发布多个包的 Cargo（已用 1.93.1 验证）。在终端用 `cargo login --registry crates-io` 配置有权发布这两个包的凭据，网页登录不等于命令行认证。不要将令牌写入文件、命令参数或日志。
 

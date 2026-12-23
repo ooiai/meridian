@@ -10,7 +10,22 @@ fn input() -> Result<Value> {
     anyhow::ensure!(text.len() <= 1200000, "input limit");
     let doc: serde_yaml::Value =
         serde_yaml::from_str(&text).map_err(|_| anyhow::anyhow!("invalid document"))?;
-    Ok(serde_json::to_value(doc)?)
+    let mut value = serde_json::to_value(&doc)?;
+    // Preserve mapping order before schema deserialization sorts the keys.
+    if let Some(schema) = doc.get("schema").and_then(serde_yaml::Value::as_mapping) {
+        let mut paths = Vec::new();
+        for (group, def) in schema {
+            let group = group.as_str().context("invalid")?;
+            paths.push(group.to_owned());
+            if let Some(fields) = def.get("fields").and_then(serde_yaml::Value::as_mapping) {
+                for name in fields.keys() {
+                    paths.push(format!("{group}.{}", name.as_str().context("invalid")?));
+                }
+            }
+        }
+        value["field_order"] = serde_json::json!(paths);
+    }
+    Ok(value)
 }
 #[tokio::main]
 async fn main() -> Result<()> {

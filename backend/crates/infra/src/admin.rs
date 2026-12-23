@@ -246,6 +246,17 @@ impl Service {
                     .await?
                 };
                 attach_sets(&mut tx, c, sid).await?;
+                let rules = schema(&mut tx, sid).await?.0;
+                let source = if op == "create" && v.get("template_cluster").is_some() {
+                    id(v, "template_cluster")?
+                } else {
+                    c
+                };
+                let mut order = field_order::stored(&mut tx, source).await?;
+                if let Some(hints) = v["field_order"].as_array() {
+                    order.extend(hints.iter().filter_map(V::as_str).map(str::to_owned));
+                }
+                field_order::save(&mut tx, c, &field_order(&rules, &order), false).await?;
                 if op == "create" {
                     let capabilities = if prod {
                         vec!["read", "audit"]

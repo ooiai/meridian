@@ -35,8 +35,9 @@ import {
   SelectValue,
 } from "@/shared/ui/select";
 import { Textarea } from "@/shared/ui/textarea";
+import { FieldOrder, type Reorder } from "./field-order";
 import { labels } from "./messages";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { FieldValue, Fields, Page, Row, Rule } from "../../shared/api";
 
 const policies: Record<string, { icon: LucideIcon; zh: string }> = {
@@ -143,41 +144,49 @@ function Records({
 export function ConfigurationFields({
   page,
   changes,
+  reorder,
   disabled,
   change,
   zh,
 }: {
   page: Page;
   changes: Fields;
+  reorder?: Reorder;
   disabled: boolean;
   change: (set: string, key: string, v?: FieldValue) => void;
   zh: boolean;
 }) {
   const [search, filter] = useState("");
   const [selected, select] = useState("");
-  const groups = Object.keys({
-    ...page.values,
-    ...page.secrets,
-    ...page.rules,
-  }).sort();
+  const definitions = useMemo(() => {
+    const ranks = new Map(page.field_order?.map((path, i) => [path, i]));
+    const rank = (path: string) => ranks.get(path) ?? ranks.size;
+    const groups = Object.keys({
+      ...page.values,
+      ...page.secrets,
+      ...page.rules,
+    }).sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+    return groups
+      .map((group) => {
+        const names = Array.from(
+          new Set([
+            ...Object.keys(page.values[group] ?? {}),
+            ...Object.keys(page.secrets?.[group] ?? {}),
+            ...Object.entries(page.rules?.[group]?.fields ?? {})
+              .filter(([, f]) => f.editable || f.access === "managed")
+              .map(([key]) => key),
+          ]),
+        );
+        return {
+          group,
+          names: names.sort(
+            (a, b) => rank(group + "." + a) - rank(group + "." + b),
+          ),
+        };
+      })
+      .filter((entry) => entry.names.length);
+  }, [page]);
   const needle = search.trim().toLowerCase();
-  const definitions = groups
-    .map((group) => {
-      const names = Array.from(
-        new Set([
-          ...Object.keys(page.values[group] ?? {}),
-          ...Object.keys(page.secrets?.[group] ?? {}),
-          ...Object.entries(page.rules?.[group]?.fields ?? {})
-            .filter(([, f]) => f.editable || f.access === "managed")
-            .map(([key]) => key),
-        ]),
-      );
-      return {
-        group,
-        names,
-      };
-    })
-    .filter((entry) => entry.names.length);
   const sets = definitions
     .filter(({ group }) => !selected || group === selected)
     .map(({ group, names }) => ({
@@ -241,6 +250,16 @@ export function ConfigurationFields({
             {sets.length} / {definitions.length} {zh ? "配置集" : "groups"}
           </Badge>
         )}
+        {reorder &&
+          page.field_order &&
+          (definitions.length > 1 || definitions[0].names.length > 1) && (
+            <FieldOrder
+              groups={definitions}
+              paths={page.field_order}
+              save={reorder}
+              zh={zh}
+            />
+          )}
         <FieldDescription className="flex items-center gap-1.5">
           <LockKeyhole aria-hidden size={14} />
           {zh

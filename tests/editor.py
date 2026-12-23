@@ -62,6 +62,23 @@ def run():
     assert after["pending"] is None
     assert after["contract"] == active["contract"] == preview["contract"]
     assert after["values"] == edit["document"]
+    order = ["mail", "mail.title", "mail.count"]
+    assert after["field_order"] == order
+    reorder = dict(
+        deployment="local-test",
+        scope=identity,
+        cluster_id=c,
+        expected_order=order,
+        field_order=["mail", "mail.count", "mail.title"],
+    )
+    admin(other, "reorder", reorder, 403)
+    admin(s, "reorder", dict(reorder, cluster_id=second), 403)
+    admin(s, "reorder", dict(reorder, field_order=["mail", "mail.title", "mail.title"]), 422)
+    admin(s, "reorder", reorder)
+    admin(s, "reorder", reorder, 409)
+    shared = admin(other, "current", dict(cluster_id=c))
+    assert shared["field_order"] == reorder["field_order"]
+    assert shared["current"] == after["current"] and shared["values"] == after["values"]
     diff = admin(
         other, "compare", dict(**scope, from_version="2", to_version=after["version"])
     )
@@ -123,6 +140,7 @@ def run():
     admin(s, "publish", dict(remove, preview_token=preview["preview_token"]))
     final = admin(s, "current", scope)
     assert final["values"] == change["document"]
+    assert final["field_order"] == reorder["field_order"]
     assert "count" in final["rules"]["mail"]["fields"]
     revert = dict(
         **scope,
@@ -142,6 +160,7 @@ def run():
         restored["contract"] == active["contract"]
         and restored["values"] == change["document"]
     )
+    assert restored["field_order"] == ["mail", "mail.title"]
     # An explicit coordination policy still gets a cancellable candidate.
     rules["mail"]["fields"]["count"]["mode"] = "coordinated"
     for action in ["cancel", "activate"]:
@@ -151,6 +170,7 @@ def run():
         pending = admin(s, "publish", dict(edit, preview_token=check["preview_token"]))
         assert pending["event"] == "prepared"
         current = admin(s, "current", scope)
+        assert current["field_order"] == restored["field_order"]
         assert current["proposed"]["structure"] == check["structure"]
         assert current["contract"] == active["contract"]
         admin(
@@ -165,6 +185,7 @@ def run():
             ),
         )
     assert admin(s, "current", scope)["values"] == edit["document"]
+    assert admin(s, "current", scope)["field_order"] == order
     print(
         "PASS dynamic and legacy reads, protected values, scope, rollback, cancel and coordination"
     )

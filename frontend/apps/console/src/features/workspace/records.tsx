@@ -64,6 +64,7 @@ const names: Record<string, [string, string]> = {
   rejected: ["已驳回", "Rejected"],
   withdrawn: ["已撤回", "Withdrawn"],
   incident: ["告警处置", "Incident action"],
+  reorder: ["调整配置顺序", "Reorder configuration"],
   resource: ["资源管理", "Resource change"],
   "issue-enrollment": ["签发注册令牌", "Enrollment token issued"],
   "revoke-enrollment": ["撤销注册令牌", "Enrollment token revoked"],

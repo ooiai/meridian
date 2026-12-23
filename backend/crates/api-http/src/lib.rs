@@ -164,6 +164,7 @@ async fn admin(
             op,
             Backup
                 | Publish
+                | Reorder
                 | Activate
                 | Cancel
                 | Provision
@@ -257,6 +258,7 @@ async fn admin(
             Schema | Current | History | Compare | Audit | Instances | Clients => {
                 s.read(uid, &v, action).await
             }
+            Reorder => s.reorder(uid, &v).await,
             Preview | Publish | Activate | Cancel => s.change(uid, &v, action, false).await,
             Session | Providers | Slider | Start | SignIn => {
                 unreachable!("handled before CSRF check")

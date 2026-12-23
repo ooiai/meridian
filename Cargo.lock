@@ -1173,6 +1173,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "meridian-config-client-derive"
+version = "0.1.8"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "serde",
+ "serde_json",
+ "syn 2.0.117",
+]
+
+[[package]]
 name = "meridian-config-protocol"
 version = "0.1.8"
 dependencies = [

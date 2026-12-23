@@ -186,4 +186,53 @@ test("isolated visual structure, dynamic releases, imports, downloads and delete
   await button("配置管理").click();
   await page.getByRole("tab", { name: "字段管理" }).click();
   await expect(field).toBeVisible();
+  await page.getByRole("tab", { name: "表单视图" }).click();
+  await upload(
+    "yaml",
+    'zeta:\n  second: 2\n  first: 1\nalpha:\n  title: text\n  "9": 9\n  "2": 2',
+  );
+  await review();
+  await release();
+  const fields = page.locator("[data-field]");
+  const order = () =>
+    fields.evaluateAll((rows) =>
+      rows.map((row) => row.getAttribute("data-field")),
+    );
+  const initial = [
+    "runtime.label",
+    "runtime.timeout",
+    "runtime.enabled",
+    "worker.name",
+    "zeta.second",
+    "zeta.first",
+    "alpha.title",
+    "alpha.9",
+    "alpha.2",
+  ];
+  await expect.poll(order).toEqual(initial);
+  await button("调整顺序").click();
+  await expect(button("上移 runtime")).toBeDisabled();
+  await expect(button("下移 zeta.first")).toBeDisabled();
+  await button("上移 zeta").click();
+  await button("取消").click();
+  await expect.poll(order).toEqual(initial);
+  await button("调整顺序").click();
+  await button("上移 zeta").click();
+  await button("下移 zeta.second").click();
+  await button("保存顺序").click();
+  await expect(dialog).toHaveCount(0);
+  await page.reload();
+  await expect
+    .poll(order)
+    .toEqual([
+      "runtime.label",
+      "runtime.timeout",
+      "runtime.enabled",
+      "zeta.first",
+      "zeta.second",
+      "worker.name",
+      "alpha.title",
+      "alpha.9",
+      "alpha.2",
+    ]);
 });

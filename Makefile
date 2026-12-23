@@ -91,8 +91,8 @@ build-ui: ## 构建前端工作区
 	cd frontend && $(PNPM) build
 
 # Rust SDK
-sdk-check: ## 仅检查 SDK 两个包及示例
-	$(CARGO) check --locked --all-targets $(SDK_PACKAGES)
+sdk-check: ## 检查 SDK 客户端、协议、派生宏及示例
+	$(CARGO) check --locked --all-targets $(SDK_PACKAGES) -p meridian-config-client-derive
 
 sdk-dry-run: ## 模拟向 crates.io 发布两个 SDK 包，不上传
 	$(CARGO) publish --locked --dry-run --registry crates-io $(SDK_PACKAGES)

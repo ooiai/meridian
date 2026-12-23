@@ -1,11 +1,11 @@
-import { parseDocument, stringify } from "yaml";
+import { isMap, parseDocument, stringify } from "yaml";
 import type { Fields, Rules, Rule } from "@/shared/api";
 
 export type Format = "json" | "yaml" | "yml";
 export type DocumentEdit = {
   document: Fields;
   strategy: "merge" | "replace";
-  structure?: { rules: Rules };
+  structure?: { rules: Rules; added_paths?: string[] };
 };
 export function encode(values: Fields, format: Format) {
   return format === "json"
@@ -13,7 +13,7 @@ export function encode(values: Fields, format: Format) {
     : stringify(values, { lineWidth: 0 });
 }
 
-export function decode(text: string, format: Format): Fields {
+function parse(text: string, format: Format) {
   if (new TextEncoder().encode(text).length > 1048576) throw Error("size");
   if (format === "json") JSON.parse(text);
   const doc = parseDocument(text, {
@@ -41,7 +41,11 @@ export function decode(text: string, format: Format): Fields {
         throw Error("invalid");
     }
   }
-  return data;
+  return { document: data as Fields, doc };
+}
+
+export function decode(text: string, format: Format): Fields {
+  return parse(text, format).document;
 }
 
 export function inferredRule(value: unknown): Rule {
@@ -63,18 +67,24 @@ export function importEdit(
   schema: Rules,
   detect: boolean,
 ): DocumentEdit {
-  const document = decode(text, format);
+  const { document, doc } = parse(text, format);
   const rules = structuredClone(schema);
-  let added = false;
+  const added: string[] = [];
   for (const [group, values] of Object.entries(document)) {
-    if (!Object.hasOwn(rules, group))
+    if (!Object.hasOwn(rules, group)) {
       rules[group] = { required: true, fields: {} };
+      added.push(group);
+    }
     const fields = rules[group].fields;
-    for (const [key, value] of Object.entries(values)) {
+    // Object.keys enumerates integer-like field names in numeric order.
+    const entries = doc.get(group, true);
+    if (!isMap(entries)) throw Error("invalid");
+    for (const entry of entries.items) {
+      const key = String(entry.key);
       if (!Object.hasOwn(fields, key)) {
         if (!detect) throw Error("unknown");
-        fields[key] = inferredRule(value);
-        added = true;
+        fields[key] = inferredRule(values[key]);
+        added.push(group + "." + key);
       } else if (!fields[key].editable && fields[key].access !== "managed")
         throw Error("protected");
     }
@@ -82,7 +92,7 @@ export function importEdit(
   return {
     document,
     strategy,
-    ...(added ? { structure: { rules } } : {}),
+    ...(added.length ? { structure: { rules, added_paths: added } } : {}),
   };
 }
 

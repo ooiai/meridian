@@ -1140,6 +1140,22 @@ export function Panel({
             page={page}
             changes={changes}
             disabled={!canWrite || !!candidate || busy}
+            reorder={
+              admin && tooling && !editing && !candidate && page.field_order
+                ? async (expected_order, field_order) => {
+                    await write("config/reorder", {
+                      deployment,
+                      scope: target.scope,
+                      cluster_id: cid,
+                      expected_order,
+                      field_order,
+                    });
+                    await cache.invalidateQueries({
+                      queryKey: ["config", scopeKey],
+                    });
+                  }
+                : undefined
+            }
             zh={lang === "zh"}
             change={(group, name, value) => {
               const next = { ...changes };

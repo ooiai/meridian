@@ -73,6 +73,7 @@ export type Plan = {
   at: number | null;
 };
 export type Page = {
+  field_order?: string[];
   plan?: Plan;
   next?: string;
   stats?: { active: number; total: number; alerts: number; urgent: number };

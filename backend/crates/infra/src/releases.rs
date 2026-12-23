@@ -478,6 +478,14 @@ impl Service {
                     baseline_schema = Some(original);
                     active = snap.sets;
                 }
+                let mut order = field_order::load(&mut tx, c, &s).await?;
+                if out.get("rules").is_none() {
+                    order.retain(|path| match path.split_once('.') {
+                        Some((group, name)) => out["values"][group].get(name).is_some(),
+                        None => out["values"].get(path).is_some(),
+                    });
+                }
+                out["field_order"] = json!(order);
                 if let Some(next) = pending
                     && v.get("release_id").is_none()
                 {
@@ -923,6 +931,19 @@ impl Service {
                 sid
             };
             let rid = self.store(&mut tx, &row, uid, (sid, &new), mode, v).await?;
+            if rules.is_some() {
+                let mut order = field_order::load(&mut tx, c, &previous).await?;
+                if let Some(hints) = v.pointer("/structure/added_paths").and_then(V::as_array) {
+                    order.extend(hints.iter().filter_map(V::as_str).map(str::to_owned));
+                }
+                field_order::save(
+                    &mut tx,
+                    c,
+                    &field_order(s, &order),
+                    mode == Mode::Coordinated || review,
+                )
+                .await?;
+            }
             if let Some(plan) = &delivery {
                 let (at, targets, state) = match plan {
                     Delivery::Schedule { at } => (Some(*at), vec![], "scheduled"),
@@ -968,6 +989,17 @@ impl Service {
             .bind(uid)
             .execute(&mut *tx)
             .await?;
+            if pending.is_some() {
+                sqlx::query(
+                    "UPDATE cluster_field_orders
+                    SET paths=CASE WHEN $2 THEN pending_paths ELSE paths END, pending_paths=NULL
+                    WHERE cluster_id=$1 AND pending_paths IS NOT NULL",
+                )
+                .bind(c)
+                .bind(event == "activated")
+                .execute(&mut *tx)
+                .await?;
+            }
             sqlx::query("UPDATE clusters
             SET target_schema_id=CASE WHEN $3='activated' THEN
                 (SELECT schema_id FROM config_releases WHERE cluster_id=$1 AND id=$4) ELSE target_schema_id END,
