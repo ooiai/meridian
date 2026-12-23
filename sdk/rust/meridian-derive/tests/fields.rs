@@ -72,3 +72,23 @@ fn integer_bounds_keep_wire_precision() {
     }
     assert_eq!(Limits::meridian_fields()[0].1["max"], 9007199254740991_i64);
 }
+
+#[test]
+fn generated_hot_type_contains_only_live_fields_and_preserves_serde_names() {
+    #[allow(dead_code)]
+    #[derive(MeridianConfig, Deserialize)]
+    #[meridian(hot_type = Live)]
+    struct Service {
+        #[meridian(secret)]
+        password: String,
+        #[meridian(restart, overridable)]
+        port: u16,
+        #[serde(rename = "display-name")]
+        #[meridian(hot, group = "labels")]
+        name: Option<String>,
+    }
+    let live: Live = serde_json::from_value(json!({"display-name":"new"})).unwrap();
+    assert_eq!(live.name.as_deref(), Some("new"));
+    assert!(serde_json::from_value::<Live>(json!({"password":"x"})).is_err());
+    assert!(serde_json::from_value::<Live>(json!({"display-name":42})).is_err());
+}

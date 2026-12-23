@@ -8,12 +8,13 @@ use meridian_config_client_derive::MeridianConfig;
 use serde::Deserialize;
 
 #[derive(Deserialize, MeridianConfig)]
+#[meridian(hot_type = WorkerUpdates)]
 struct Worker {
-    #[meridian(restart, min = 1, max = 1024)]
+    #[meridian(restart, overridable, min = 1, max = 1024)]
     concurrency: usize,
 
     #[serde(default, rename = "label")]
-    #[meridian(hot, optional, max = 64)]
+    #[meridian(hot, group = "labels", optional, max = 64)]
     display_name: Option<String>,
 }
 
@@ -26,11 +27,20 @@ struct Config {
 let fields = Config::meridian_fields();
 assert_eq!(fields[1].0, "worker.label");
 assert_eq!(fields[1].1["mode"], "hot");
+let update: WorkerUpdates = serde_json::from_value(serde_json::json!({"label":"new"})).unwrap();
+assert_eq!(update.display_name.as_deref(), Some("new"));
 ```
 
 The generated function returns a vector of dotted Serde paths and JSON rules. It never
-reads instance values. The application maps paths to wire groups, validates incoming
-snapshots and supplies handlers for hot fields. Generating rules does not publish changes.
+reads instance values. With client 0.1.10, pass these pairs to `ConfigSchema::managed`.
+The SDK consumes local directives before provisioning. Generating rules does not publish changes.
+
+Use `root_group = "access"` on a struct for its ungrouped root leaves or `group` on
+individual leaves to preserve existing wire groups. Only restart fields directly
+under a top-level section can be `overridable`. On strings, `instance_id` also
+fills the override from the enrolled identity. Overrides cannot enable absent services.
+`hot_type` generates a Serde type containing only the struct's direct hot fields.
+Deserialize the matching section of the update in your business callback.
 
 Each leaf needs an explicit policy. Use `secret` for sensitive values, `managed` for
 coordinated changes, `restart` for restart-only managed settings, or `hot` for editable

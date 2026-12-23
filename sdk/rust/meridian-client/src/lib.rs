@@ -1,5 +1,6 @@
 pub mod config;
 mod enrollment;
+pub mod managed;
 pub use enrollment::Enrollment;
 mod error;
 mod health;

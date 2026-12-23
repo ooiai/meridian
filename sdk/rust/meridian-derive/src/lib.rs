@@ -32,13 +32,59 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
             }
         })?;
     }
-    let rules = fields.named.iter().map(field).collect::<Result<Vec<_>>>()?;
+    let mut hot_type = None;
+    let mut root_group = None;
+    for attr in input.attrs.iter().filter(|a| a.path().is_ident("meridian")) {
+        attr.parse_nested_meta(|m| {
+            if m.path.is_ident("hot_type") && hot_type.is_none() {
+                hot_type = Some(m.value()?.parse::<syn::Ident>()?);
+            } else if m.path.is_ident("root_group") && root_group.is_none() {
+                root_group = Some(m.value()?.parse::<LitStr>()?);
+            } else {
+                return Err(m.error("unknown or duplicate Meridian container option"));
+            }
+            Ok(())
+        })?;
+    }
+    let mut live = Vec::new();
+    let rules = fields
+        .named
+        .iter()
+        .map(|f| field(f, &mut live))
+        .collect::<Result<Vec<_>>>()?;
+    let hot = if let Some(ty) = hot_type {
+        if live.is_empty() || !input.generics.params.is_empty() {
+            return Err(Error::new_spanned(
+                name,
+                "hot_type requires hot fields on a concrete struct",
+            ));
+        }
+        let vis = &input.vis;
+        quote! {
+            #[derive(::serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            #vis struct #ty { #(#live,)* }
+        }
+    } else {
+        quote!()
+    };
+    let root = root_group.map(|group| {
+        quote! {
+            for (path, rule) in &mut fields {
+                if !path.contains('.') && rule.get("$group").is_none() {
+                    rule["$group"] = ::serde_json::json!(#group);
+                }
+            }
+        }
+    });
     let (impl_g, ty_g, where_c) = input.generics.split_for_impl();
     Ok(quote! {
+        #hot
         impl #impl_g #name #ty_g #where_c {
             pub fn meridian_fields() -> ::std::vec::Vec<(::std::string::String, ::serde_json::Value)> {
-                let mut fields = ::std::vec::Vec::new();
+                let mut fields: ::std::vec::Vec<(::std::string::String, ::serde_json::Value)> = ::std::vec::Vec::new();
                 #(#rules)*
+                #root
                 fields
             }
         }
@@ -67,7 +113,7 @@ fn names(input: syn::parse::ParseStream) -> Result<Tokens> {
     Ok(quote!([#names]))
 }
 
-fn field(f: &Field) -> Result<Tokens> {
+fn field(f: &Field, live: &mut Vec<Tokens>) -> Result<Tokens> {
     let mut name = syn::ext::IdentExt::unraw(f.ident.as_ref().unwrap()).to_string();
     let mut flatten = false;
     for attr in f.attrs.iter().filter(|a| a.path().is_ident("serde")) {
@@ -117,6 +163,11 @@ fn field(f: &Field) -> Result<Tokens> {
                         return Err(m.error("conflicting field policies"));
                     }
                 }
+                "group" => {
+                    let group: LitStr = m.value()?.parse()?;
+                    options.push(quote!("$group": #group));
+                }
+                "overridable" | "instance_id" => options.push(quote!("$override": #key)),
                 "nullable" => nullable = true,
                 "optional" => options.push(quote!( "optional": true )),
                 "min" | "max" | "format" | "choices" | "requires" => {
@@ -206,6 +257,17 @@ fn field(f: &Field) -> Result<Tokens> {
             ));
         }
     };
+    if (seen.contains("overridable") || seen.contains("instance_id"))
+        && policy.as_deref() != Some("restart")
+    {
+        return Err(Error::new_spanned(f, "instance overrides require restart"));
+    }
+    if seen.contains("instance_id") && (seen.contains("overridable") || kind != "String") {
+        return Err(Error::new_spanned(
+            f,
+            "instance_id requires a string and implies overridable",
+        ));
+    }
     let mode = match policy.as_deref() {
         Some("secret") => {
             options.push(quote!("access":"secret"));
@@ -220,6 +282,10 @@ fn field(f: &Field) -> Result<Tokens> {
             "restart"
         }
         Some("hot") if wire != "array" => {
+            let ident = &f.ident;
+            let ty = &f.ty;
+            let attrs = f.attrs.iter().filter(|a| a.path().is_ident("serde"));
+            live.push(quote!(#(#attrs)* pub #ident: #ty));
             options.push(quote!("editable":true));
             "hot"
         }
@@ -248,6 +314,25 @@ mod tests {
     #[test]
     fn rejects_ambiguous_or_unclassified_fields() {
         for input in [
+            parse_quote!(
+                struct A {
+                    #[meridian(secret, overridable)]
+                    value: String,
+                }
+            ),
+            parse_quote!(
+                struct A {
+                    #[meridian(restart, instance_id)]
+                    value: u64,
+                }
+            ),
+            parse_quote!(
+                #[meridian(hot_type=Empty)]
+                struct A {
+                    #[meridian(restart)]
+                    value: u64,
+                }
+            ),
             parse_quote!(
                 struct A {
                     value: String,

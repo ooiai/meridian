@@ -6,6 +6,9 @@ struct Field {
     path: Vec<String>,
     group: String,
     key: String,
+    local: bool,
+    instance_id: bool,
+    hot: bool,
 }
 
 /// A reusable mapping for fields owned by this build. Construct once at startup.
@@ -16,6 +19,17 @@ pub struct ConfigSchema {
 }
 
 impl ConfigSchema {
+    /// Standard v2 profile mapping with a pinned deployment binding.
+    pub fn managed(fields: impl IntoIterator<Item = (String, Value)>) -> Result<Self> {
+        Self::new(
+            fields,
+            json!({"binding":{"required":true,"fields":{
+                "anchor":{"kind":"string","mode":"coordinated","min":64,"max":64}
+            }}}),
+            |section, _| section.unwrap_or("root").replace('_', "-"),
+        )
+    }
+
     /// Supply the derived fields, any wire-only groups (or `json!({})`), and a
     /// group selector receiving the top-level section (None for a root field)
     /// and field rule. Nested keys use double underscores on the wire.
@@ -39,7 +53,25 @@ impl ConfigSchema {
                 [section, ..] if path.len() > 1 => (Some(section.as_str()), &path[1..]),
                 _ => (None, path.as_slice()),
             };
-            let group = group_for(section, &rule);
+            // Local directives must never affect the provisioned wire rules.
+            let metadata = rule.as_object_mut().unwrap();
+            let group = metadata.remove("$group");
+            let local = metadata.remove("$override");
+            let instance_id = local.as_ref().is_some_and(|v| v == "instance_id");
+            if let Some(ref kind) = local {
+                ensure!(
+                    path.len() == 2
+                        && rule["mode"] == "restart"
+                        && rule["access"] != "secret"
+                        && (kind == "overridable" || (instance_id && rule["kind"] == "string")),
+                    "invalid instance override rule"
+                );
+            }
+            let local = local.is_some();
+            let group = match group {
+                Some(name) => name.as_str().context("invalid group")?.to_owned(),
+                None => group_for(section, &rule),
+            };
             let key = keys.join("__");
             ensure!(
                 !group.is_empty() && schema[&group]["fields"].get(&key).is_none(),
@@ -49,9 +81,17 @@ impl ConfigSchema {
                 qualify_dependencies(&mut rule, keys)?;
             }
             add_input_path(&mut shape, &path, &rule)?;
+            let hot = rule["mode"] == "hot";
             schema[&group]["required"] = json!(true);
             schema[&group]["fields"][&key] = rule;
-            mapped.push(Field { path, group, key });
+            mapped.push(Field {
+                path,
+                group,
+                key,
+                local,
+                instance_id,
+                hot,
+            });
         }
         Ok(Self {
             fields: mapped,
@@ -113,6 +153,61 @@ impl ConfigSchema {
             }
         }
         out
+    }
+
+    /// Apply only declared slot overrides. Absent optional services stay disabled.
+    pub fn with_overrides(
+        &self,
+        sets: &Value,
+        overrides: &Value,
+        enrolled: Option<&str>,
+    ) -> Result<Value> {
+        let mut out = self.assemble(sets);
+        let mut overrides = overrides.clone();
+        ensure!(overrides.is_object(), "invalid overrides");
+        if let Some(instance) = enrolled {
+            for f in self.fields.iter().filter(|f| f.instance_id) {
+                ensure!(
+                    overrides.get(&f.path[0]).is_none_or(Value::is_object),
+                    "invalid override"
+                );
+                overrides[&f.path[0]][&f.path[1]] = json!(instance);
+            }
+        }
+        for (section, fields) in overrides.as_object().unwrap() {
+            for (key, value) in fields.as_object().context("invalid override")? {
+                let field = self
+                    .fields
+                    .iter()
+                    .find(|f| f.local && f.path[0] == *section && f.path[1] == *key)
+                    .context("invalid instance override")?;
+                if out[section][key].is_null() {
+                    continue;
+                }
+                validate_rule(
+                    &self.schema[&field.group]["fields"][&field.key],
+                    value,
+                    &sets[&field.group],
+                )?;
+                out[section][key] = value.clone();
+            }
+        }
+        Ok(out)
+    }
+
+    /// Validate and project only live values, including explicit nulls.
+    pub fn hot_values(&self, sets: &Value) -> Result<Value> {
+        let mut hot = json!({});
+        for f in self.fields.iter().filter(|f| f.hot) {
+            let rule = &self.schema[&f.group]["fields"][&f.key];
+            let Some(value) = sets[&f.group].get(&f.key) else {
+                ensure!(rule["optional"] == true, "missing hot field");
+                continue;
+            };
+            validate_rule(rule, value, &sets[&f.group])?;
+            *f.path.iter().fold(&mut hot, |v, k| &mut v[k]) = value.clone();
+        }
+        Ok(hot)
     }
 
     /// Compare by reference, preserving missing vs null. Validate hot values
