@@ -2,8 +2,16 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwind from "@tailwindcss/vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
+import { renderToStaticMarkup } from "react-dom/server";
+import { brandIcon } from "./src/shared/brand";
 import { canProxy } from "./scripts/proxy.ts";
+const favicon = renderToStaticMarkup(brandIcon("#a1b6f7"));
 export default defineConfig({
+  define: {
+    __FAVICON__: JSON.stringify(
+      "data:image/svg+xml," + encodeURIComponent(favicon),
+    ),
+  },
   resolve: { tsconfigPaths: true },
   server: {
     host: "127.0.0.1",

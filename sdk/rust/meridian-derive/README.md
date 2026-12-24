@@ -27,14 +27,14 @@ struct Config {
 let fields = Config::meridian_fields();
 assert_eq!(fields[1].0, "worker.label");
 assert_eq!(fields[1].1["mode"], "hot");
-assert_eq!(fields[2].1["mode"], "restart");
+assert_eq!(fields[2].1["mode"], "hot");
 assert_eq!(fields[2].1["optional"], true);
 let update: WorkerUpdates = serde_json::from_value(serde_json::json!({"label":"new"})).unwrap();
 assert_eq!(update.display_name.as_deref(), Some("new"));
 ```
 
 The generated function returns a vector of dotted Serde paths and JSON rules. It never
-reads instance values. With client 0.1.12 use `application!(Config)` or pass these pairs to `ConfigSchema::managed`.
+reads instance values. With client 0.1.12 or later use `application!(Config)` or pass these pairs to `ConfigSchema::managed`.
 The SDK consumes local directives before provisioning. Generating rules does not publish changes.
 
 Use `root_group = "access"` on a struct for its ungrouped root leaves or `group` on
@@ -45,7 +45,13 @@ fills the override from the enrolled identity. Overrides cannot enable absent se
 Deserialize the matching section of the update in your business callback.
 
 Since 0.1.11, child structs deriving `MeridianConfig` are nested automatically.
-Plain scalars and string vectors default to restart with managed access. Supported
+Since 0.1.13 plain string, integer and boolean fields default to hot and editable.
+Use `#[meridian(restart)]` for values consumed only at startup. Deployment fields,
+overrides, socket addresses and string vectors still default to managed restart.
+Explicit policies keep their previous behavior. Existing clusters retain their
+published rules. Add new editable fields in the console using the Serde name,
+matching type and hot mode. Use the client's `spawn_config` to consume multiple
+hot sections as one validated application snapshot. Supported
 scalars include strings, socket addresses, booleans and integers up to 64 bits
 within the signed 64-bit wire range. `Option<T>` allows null. Without an explicit
 policy, `Option<T>` and fields marked `#[serde(default)]` also allow missing keys.

@@ -52,8 +52,8 @@ import { Overview } from "./overview";
 import { Notifications } from "./notifications";
 import { useState, useEffect, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { brandIcon } from "@/shared/brand";
 import {
-  Orbit,
   type LucideIcon,
   LogOut,
   ArrowRight,
@@ -79,7 +79,7 @@ export type Props = {
 function Brand() {
   return (
     <div className="brand">
-      <Orbit size={32} strokeWidth={1.8} />
+      {brandIcon()}
       <span className="group-data-[collapsible=icon]:hidden">Meridian</span>
     </div>
   );

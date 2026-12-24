@@ -27,6 +27,17 @@ The bundle can contain secrets. Keep it out of logs and version control.
 Upgrade reads the current release and preserves its ID for optimistic concurrency.
 Only applications declaring the historical layout can load or upgrade v1 this way.
 
+## Typed live snapshots (0.1.13)
+
+After installing the initial configuration, call
+`watch.spawn_config(move |next| { sender.send_replace(Arc::new(next)); Ok(()) })`
+with a Tokio watch sender. Read the latest snapshot at the point of use.
+Already cloned snapshots remain stable. The callback receives the decoded
+application config after validation and instance overrides. Unknown fields and
+unchanged values do not trigger it. A conflicting restart field defers the
+whole release. Returning an error retains the last accepted version. Keep
+validation ahead of side effects and never log the full configuration.
+
 ## Profile discovery and typed updates (0.1.11+)
 
 `managed::Profile::discover(source, bootstrap, ".meridian/local-1.json")`

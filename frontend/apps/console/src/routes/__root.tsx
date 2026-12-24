@@ -7,8 +7,11 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import "../shared/styles.css";
+declare const __FAVICON__: string;
+
 export const Route = createRootRoute({
   head: () => ({
+    links: [{ rel: "icon", href: __FAVICON__, type: "image/svg+xml" }],
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },

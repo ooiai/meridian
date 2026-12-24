@@ -71,6 +71,11 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
                     Self { #(#members: input.#members.clone(),)* }
                 }
             }
+            impl From<&#name> for #ty {
+                fn from(input: &#name) -> Self {
+                    Self { #(#updates: input.#updates.clone(),)* }
+                }
+            }
             impl #ty {
                 pub fn apply(self, current: &mut ::std::sync::Arc<#target>) -> bool {
                     if true #(&& current.#updates == self.#updates)* { return false; }
@@ -290,6 +295,9 @@ fn field(f: &Field, live: &mut Vec<(syn::Ident, Tokens)>) -> Result<Tokens> {
             "a secret cannot be a deployment field",
         ));
     }
+    let startup_only = ["deployment", "overridable", "instance_id", "v1_key"]
+        .iter()
+        .any(|key| seen.contains(*key));
     for key in ["deployment", "v1_group", "v1_key", "v1_flat"] {
         seen.remove(key);
     }
@@ -410,7 +418,7 @@ fn field(f: &Field, live: &mut Vec<(syn::Ident, Tokens)>) -> Result<Tokens> {
     };
     // Explicit policies retain the previous distinction between nullable and optional.
     if policy.is_none() {
-        if kind == "String" && (sensitive(&name) || sensitive(&rust_name)) {
+        if sensitive(&name) || sensitive(&rust_name) {
             return Err(Error::new_spanned(
                 f,
                 "declare an explicit Meridian policy for a potentially sensitive field",
@@ -419,7 +427,15 @@ fn field(f: &Field, live: &mut Vec<(syn::Ident, Tokens)>) -> Result<Tokens> {
         if (outer == "Option" || defaulted) && !seen.contains("optional") {
             options.push(quote!("optional":true));
         }
-        policy = Some("restart".into());
+        // Only console-editable scalars can be refreshed without reconstructing resources.
+        policy = Some(
+            if startup_only || wire == "array" || kind == "SocketAddr" {
+                "restart"
+            } else {
+                "hot"
+            }
+            .into(),
+        );
     }
     if (seen.contains("overridable") || seen.contains("instance_id"))
         && policy.as_deref() != Some("restart")

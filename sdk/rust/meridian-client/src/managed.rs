@@ -124,6 +124,31 @@ struct State<T> {
 }
 
 impl<T> State<T> {
+    fn apply_config(
+        &mut self,
+        next: &Snapshot,
+        update: &mut impl FnMut(T) -> Result<()>,
+    ) -> Result<Apply> {
+        // Decode the complete snapshot, including slot overrides and application
+        // validation. The v1 adapter already removes hot values from its restart key.
+        let (config, known, hot) = self.binding.read(next)?;
+        let unchanged = if self.contract.version == "2" {
+            self.binding
+                .schema
+                .same_restart_fields(&self.initial, &known)
+        } else {
+            self.initial == known
+        };
+        if self.contract != next.contract || !unchanged {
+            return Ok(Apply::Restart);
+        }
+        if self.active != hot {
+            update(config)?;
+            self.active = hot;
+        }
+        Ok(Apply::Active)
+    }
+
     fn apply(
         &mut self,
         next: &Snapshot,
@@ -159,6 +184,29 @@ pub struct Watch<T> {
 impl<T> Watch<T> {
     pub fn health(&self) -> SyncHealth {
         self.client.health()
+    }
+
+    /// Deliver a fully validated replacement when any owned hot value changes.
+    /// Reject mixed restart changes as a unit. Install the initial config before calling.
+    pub fn spawn_config(
+        self,
+        mut update: impl FnMut(T) -> Result<()> + Send + 'static,
+    ) -> (tokio::task::JoinHandle<()>, SyncHealth)
+    where
+        T: 'static,
+    {
+        let health = self.health();
+        let mut state = self.state;
+        let task = tokio::spawn(async move {
+            self.client
+                .watch(move |next| {
+                    state
+                        .apply_config(next, &mut update)
+                        .unwrap_or(Apply::Invalid)
+                })
+                .await;
+        });
+        (task, health)
     }
 
     /// Start a watcher for applications with one hot section. The handler
@@ -467,6 +515,61 @@ mod tests {
                 json!({"worker":{"label":"first"}})
             ]
         );
+    }
+
+    #[test]
+    fn live_snapshots_validate_before_replacing_and_keep_instance_overrides() {
+        let (mut state, mut next) = fixture();
+        state.binding.decode = |value| {
+            ensure!(value["worker"]["label"] != "invalid", "business rule");
+            Ok(value)
+        };
+        let mut seen = Vec::new();
+        let mut install = |cfg: Value| {
+            assert_eq!(cfg["worker"]["port"], 2);
+            seen.push(cfg["worker"]["label"].clone());
+            Ok(())
+        };
+        next.sets["custom"] = json!({"unknown":42});
+        assert_eq!(
+            state.apply_config(&next, &mut install).unwrap(),
+            Apply::Active
+        );
+        next.sets["live"]["label"] = json!("invalid");
+        assert!(state.apply_config(&next, &mut install).is_err());
+        next.sets["live"]["label"] = json!("second");
+        next.sets["worker"]["port"] = json!(3);
+        assert_eq!(
+            state.apply_config(&next, &mut install).unwrap(),
+            Apply::Restart
+        );
+        next.sets["worker"]["port"] = json!(1);
+        assert!(
+            state
+                .apply_config(&next, &mut |_| anyhow::bail!("rejected"))
+                .is_err()
+        );
+        assert_eq!(
+            state.apply_config(&next, &mut install).unwrap(),
+            Apply::Active
+        );
+        assert_eq!(
+            state.apply_config(&next, &mut install).unwrap(),
+            Apply::Active
+        );
+        next.sets["live"]["label"] = Value::Null;
+        assert_eq!(
+            state.apply_config(&next, &mut install).unwrap(),
+            Apply::Active
+        );
+        next.sets["live"]["label"] = json!("first");
+        assert_eq!(
+            state.apply_config(&next, &mut install).unwrap(),
+            Apply::Active
+        );
+        next.sets["binding"]["anchor"] = json!("b".repeat(64));
+        assert!(state.apply_config(&next, &mut install).is_err());
+        assert_eq!(seen, [json!("second"), Value::Null, json!("first")]);
     }
 
     #[test]

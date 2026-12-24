@@ -115,12 +115,44 @@ fn ordinary_fields_and_groups_need_no_annotations() {
     }
     let rules = App::meridian_fields();
     assert_eq!(rules[0].0, "query-limits.request_timeout");
-    assert_eq!(rules[0].1["mode"], "restart");
-    assert_eq!(rules[0].1["access"], "managed");
+    for (_, rule) in &rules[..4] {
+        assert_eq!(rule["mode"], "hot");
+        assert_eq!(rule["editable"], true);
+        assert!(rule.get("access").is_none());
+    }
     assert_eq!(rules[1].1["optional"], true);
     assert_eq!(rules[1].1["nullable"], true);
     assert_eq!(rules[2].1["optional"], true);
     assert_eq!(rules[3].1["min"], 1);
-    assert_eq!(rules[3].1["mode"], "restart");
     assert_eq!(rules[4].1["access"], "secret");
+}
+
+#[test]
+fn startup_resources_and_explicit_policies_stay_protected() {
+    #[allow(dead_code)]
+    #[derive(MeridianConfig)]
+    struct Resources {
+        #[meridian(deployment)]
+        concurrency: usize,
+        #[meridian(overridable)]
+        port: u16,
+        #[meridian(instance_id)]
+        instance: String,
+        endpoints: Vec<String>,
+        listen: std::net::SocketAddr,
+        #[meridian(restart)]
+        workers: u32,
+        #[meridian(managed)]
+        enabled: bool,
+        #[meridian(secret)]
+        password: String,
+    }
+    let rules = Resources::meridian_fields();
+    for (_, rule) in &rules[..6] {
+        assert_eq!(rule["mode"], "restart");
+        assert_eq!(rule["access"], "managed");
+        assert_ne!(rule["editable"], true);
+    }
+    assert_eq!(rules[6].1["mode"], "coordinated");
+    assert_eq!(rules[7].1["access"], "secret");
 }
