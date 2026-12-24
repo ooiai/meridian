@@ -93,6 +93,11 @@ export function DockerPanel({
   const [editing, edit] = useState<Host | null>();
   const [selected, select] = useState("");
   const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("all");
+  function resetFilters() {
+    setSearch("");
+    setStatus("all");
+  }
   const [busy, setBusy] = useState("");
   const [notice, setNotice] = useState<{ error: boolean; text: string }>();
   const deployment = session.deployment;
@@ -155,7 +160,7 @@ export function DockerPanel({
         await list.refetch();
       } else {
         await write("config/dockerhost", { ...context, op });
-        setSearch("");
+        resetFilters();
         select("");
         await hosts.refetch();
       }
@@ -235,10 +240,14 @@ export function DockerPanel({
     );
   }
   const rows = list.data?.containers ?? [];
-  const visible = rows.filter((r) =>
-    [r.name, r.image, r.id].some((v) =>
-      v.toLowerCase().includes(search.trim().toLowerCase()),
-    ),
+  const term = search.trim().toLowerCase();
+  const filtered = status !== "all" || term !== "";
+  const visible = rows.filter(
+    (row) =>
+      (status === "all" || row.state === status) &&
+      [row.name, row.image, row.id].some((value) =>
+        value.toLowerCase().includes(term),
+      ),
   );
   const disabled = !!busy || list.isFetching || hosts.isFetching;
   const filter = t("搜索容器、镜像或 ID", "Search containers, images or IDs");
@@ -255,7 +264,7 @@ export function DockerPanel({
           saved={async (id) => {
             await hosts.refetch();
             select(id);
-            setSearch("");
+            resetFilters();
             setNotice(undefined);
             edit(undefined);
           }}
@@ -332,7 +341,7 @@ export function DockerPanel({
                 disabled={!!busy}
                 onValueChange={(value) => {
                   select(value);
-                  setSearch("");
+                  resetFilters();
                   setNotice(undefined);
                 }}
               >
@@ -404,11 +413,33 @@ export function DockerPanel({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
+              <Select value={status} onValueChange={setStatus}>
+                <SelectTrigger
+                  aria-label={t("容器状态", "Container status")}
+                  className="w-36"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem value="all">
+                      {t("全部状态", "All states")}
+                    </SelectItem>
+                    {Object.entries(states).map(([value, label]) => (
+                      <SelectItem key={value} value={value}>
+                        {t(label, value)}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
               {list.isSuccess && (
                 <Badge variant="secondary">
-                  {t("运行中", "Running")}{" "}
-                  {rows.filter((r) => r.state === "running").length} /{" "}
-                  {rows.length}
+                  {filtered ? t("匹配", "Matches") : t("运行中", "Running")}{" "}
+                  {filtered
+                    ? visible.length
+                    : rows.filter((r) => r.state === "running").length}{" "}
+                  / {rows.length}
                 </Badge>
               )}
             </div>
@@ -432,11 +463,11 @@ export function DockerPanel({
               <Empty>
                 <EmptyHeader>
                   <EmptyTitle>
-                    {search
+                    {filtered
                       ? t("没有匹配的容器", "No matches")
                       : t("暂无受管容器", "No managed containers")}
                   </EmptyTitle>
-                  {!search && (
+                  {!filtered && (
                     <EmptyDescription>
                       {t("容器需带有标签 ", "Required container label: ")}
                       tech.digidoug.meridian.deployment={deployment}

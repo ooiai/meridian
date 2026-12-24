@@ -667,3 +667,52 @@ test("project list separates archived projects from frozen projects before pagin
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(390);
 });
+
+test("Docker state filter combines with search without fetching", async ({
+  page,
+}) => {
+  const hosts = ["alpha", "beta"].map((name) => ({
+    name,
+    id: name,
+    revision: "1",
+    profile: "default",
+    address: "10.0.0.1:2376",
+  }));
+  const containers = ["running", "exited"].map((state, i) => ({
+    state,
+    id: String(i).repeat(64),
+    name: "worker-" + i,
+    image: "sample",
+    actions: [],
+  }));
+  let reads = 0;
+  await page.route("**/apiv1/config/docker", (route) => {
+    reads++;
+    return route.fulfill({
+      json: route.request().postDataJSON().host
+        ? { containers }
+        : { hosts, profiles: [] },
+    });
+  });
+  await page.getByRole("button", { name: "Docker 管理" }).click();
+  const status = page.getByRole("combobox", { name: "容器状态" });
+  const search = page.getByPlaceholder("搜索容器、镜像或 ID");
+  const rows = page.locator("tbody tr");
+  await expect(status).toHaveText("全部状态");
+  await expect(rows).toHaveCount(2);
+  const initial = reads;
+  await choose(page, "容器状态", "已停止");
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("worker-1");
+  await search.fill("worker-0");
+  await expect(page.getByText("没有匹配的容器")).toBeVisible();
+  await expect(page.getByText(/容器需带有标签/)).toHaveCount(0);
+  await choose(page, "容器状态", "全部状态");
+  await expect(rows).toContainText("worker-0");
+  await choose(page, "容器状态", "运行中");
+  expect(reads).toBe(initial);
+  await choose(page, "Docker 服务器", "beta");
+  await expect(status).toHaveText("全部状态");
+  await expect(search).toHaveValue("");
+  await expect(rows).toHaveCount(2);
+});
