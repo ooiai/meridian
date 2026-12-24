@@ -4,9 +4,13 @@ use crate::{
     config::ConfigSchema,
 };
 use anyhow::{Context, Result, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{fs, path::Path};
+use std::{
+    ffi::OsString,
+    fs,
+    path::{Path, PathBuf},
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,8 +23,42 @@ pub struct Profile {
 }
 
 impl Profile {
+    /// Resolve the application's existing source and bootstrap variables. With
+    /// neither set, a mounted profile or local binding selects Meridian.
+    /// An incomplete or ambiguous binding must not silently select another DB.
+    pub fn discover(
+        source: Option<OsString>,
+        bootstrap: Option<OsString>,
+        local: impl AsRef<Path>,
+    ) -> Result<Option<PathBuf>> {
+        let mounted = Path::new("/run/meridian/profile.json");
+        match (source, bootstrap) {
+            (Some(s), _) if s == "file" => Ok(None),
+            (Some(s), Some(path)) if s == "meridian" => Ok(Some(path.into())),
+            (None, None) => discover_binding(local.as_ref(), mounted),
+            _ => anyhow::bail!("invalid configuration source or bootstrap"),
+        }
+    }
+
     pub fn read(path: &Path) -> Result<Self> {
         serde_json::from_slice(&fs::read(path)?).map_err(|_| anyhow::anyhow!("invalid profile"))
+    }
+}
+
+fn discover_binding(local: &Path, mounted: &Path) -> Result<Option<PathBuf>> {
+    let binding = |profile: &Path| -> Result<bool> {
+        let dir = profile.parent().context("missing profile directory")?;
+        match fs::symlink_metadata(dir) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    };
+    match (binding(local)?, binding(mounted)?) {
+        (false, false) => Ok(None),
+        (true, false) => Ok(Some(local.into())),
+        (false, true) => Ok(Some(mounted.into())),
+        (true, true) => anyhow::bail!("multiple Meridian bindings, select a profile explicitly"),
     }
 }
 
@@ -47,9 +85,12 @@ impl<T> Binding<T> {
     fn read(&self, snap: &Snapshot) -> Result<(T, Value, Value)> {
         let schema = self.schema;
         let p = &self.profile;
-        let (input, known, hot) = match snap.contract.version.as_str() {
+        let (mut input, known, hot) = match snap.contract.version.as_str() {
             "1" if !self.enrolled => {
-                let (input, known) = self.legacy.context("unsupported legacy contract")?(p, snap)?;
+                let (input, known) = match self.legacy {
+                    Some(adapter) => adapter(p, snap)?,
+                    None => schema.legacy(p, snap)?,
+                };
                 let hot = schema.hot_values(&schema.to_sets(&input)?)?;
                 (input, known, hot)
             }
@@ -70,6 +111,7 @@ impl<T> Binding<T> {
             }
             _ => anyhow::bail!("unsupported contract"),
         };
+        schema.layout.defaults(&mut input);
         Ok(((self.decode)(input)?, known, hot))
     }
 }
@@ -119,6 +161,21 @@ impl<T> Watch<T> {
         self.client.health()
     }
 
+    /// Start a watcher for applications with one hot section. The handler
+    /// receives only its typed live fields. Use on_change for multiple sections.
+    pub fn spawn_section<U: DeserializeOwned>(
+        self,
+        section: &'static str,
+        mut update: impl FnMut(U) -> Result<()> + Send + 'static,
+    ) -> (tokio::task::JoinHandle<()>, SyncHealth)
+    where
+        T: 'static,
+    {
+        let health = self.health();
+        let task = tokio::spawn(self.on_change(move |hot| update(decode_section(hot, section)?)));
+        (task, health)
+    }
+
     /// The callback receives the complete hot subtree in serde names. Returning
     /// an error rejects the update and retains the last accepted values.
     pub async fn on_change(self, mut update: impl FnMut(&Value) -> Result<()> + Send + 'static)
@@ -130,6 +187,15 @@ impl<T> Watch<T> {
             .watch(move |next| state.apply(next, &mut update).unwrap_or(Apply::Invalid))
             .await
     }
+}
+
+fn decode_section<U: DeserializeOwned>(hot: &Value, section: &str) -> Result<U> {
+    let live = hot.as_object().context("invalid hot configuration")?;
+    ensure!(live.keys().all(|k| k == section), "unhandled hot section");
+    // An absent section can clear the last optional field.
+    let empty = json!({});
+    U::deserialize(live.get(section).unwrap_or(&empty))
+        .map_err(|_| anyhow::anyhow!("invalid hot section"))
 }
 
 impl ConfigSchema {
@@ -208,11 +274,12 @@ impl ConfigSchema {
         let mut sets = self.to_sets(&input)?;
         sets["binding"]["anchor"] = json!(pin);
         self.project(&sets)?;
-        let roundtrip = self.assemble(&sets);
+        let mut roundtrip = self.assemble(&sets);
         ensure!(
             strip_nulls(input) == strip_nulls(roundtrip.clone()),
             "managed roundtrip"
         );
+        self.layout.defaults(&mut roundtrip);
         decode(roundtrip)?;
         Ok(
             json!({"sets":sets,"schema":self.schema(),"deployment":deployment,"resources_sha256":pin}),
@@ -250,6 +317,53 @@ fn pin_anchor(dir: &Path, anchor: &str) -> Result<()> {
 mod tests {
     use super::*;
     use std::sync::LazyLock;
+
+    #[test]
+    fn default_mount_and_legacy_binding_never_fall_back_on_missing_profiles() {
+        let root = std::env::temp_dir().join(format!("meridian-discovery-{}", std::process::id()));
+        let local = root.join(".meridian/local-1.json");
+        let mounted = root.join("run/meridian/profile.json");
+        assert_eq!(discover_binding(&local, &mounted).unwrap(), None);
+        fs::create_dir_all(mounted.parent().unwrap()).unwrap();
+        assert_eq!(
+            discover_binding(&local, &mounted).unwrap(),
+            Some(mounted.clone())
+        );
+        assert!(Profile::read(&mounted).is_err());
+        fs::create_dir(local.parent().unwrap()).unwrap();
+        assert!(discover_binding(&local, &mounted).is_err());
+        fs::remove_dir(mounted.parent().unwrap()).unwrap();
+        assert_eq!(discover_binding(&local, &mounted).unwrap(), Some(local));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn typed_section_clears_optional_values_and_rejects_unhandled_updates() {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Live {
+            label: Option<String>,
+        }
+        let read = |hot| decode_section::<Live>(&hot, "worker");
+        assert_eq!(
+            read(json!({"worker":{"label":"x"}}))
+                .unwrap()
+                .label
+                .as_deref(),
+            Some("x")
+        );
+        assert!(read(json!({})).unwrap().label.is_none());
+        assert!(
+            read(json!({"worker":{"label":null}}))
+                .unwrap()
+                .label
+                .is_none()
+        );
+        assert!(read(json!({"worker":{"label":4}})).is_err());
+        assert!(read(json!({"worker":{"secret":"x"}})).is_err());
+        assert!(read(json!({"worker":{}, "other":{"name":"changed"}})).is_err());
+    }
+
     #[test]
     fn registered_instance_pins_first_anchor_across_restarts() {
         let dir = std::env::temp_dir().join(format!("meridian-pin-{}", std::process::id()));

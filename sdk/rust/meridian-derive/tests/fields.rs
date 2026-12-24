@@ -92,3 +92,35 @@ fn generated_hot_type_contains_only_live_fields_and_preserves_serde_names() {
     assert!(serde_json::from_value::<Live>(json!({"password":"x"})).is_err());
     assert!(serde_json::from_value::<Live>(json!({"display-name":42})).is_err());
 }
+
+#[test]
+fn ordinary_fields_and_groups_need_no_annotations() {
+    #[allow(dead_code)]
+    #[derive(Deserialize, MeridianConfig)]
+    struct Limits {
+        request_timeout: u64,
+        label: Option<String>,
+        #[serde(default)]
+        enabled: bool,
+        #[meridian(min = 1)]
+        retries: u16,
+        #[meridian(secret)]
+        password: String,
+    }
+    #[allow(dead_code)]
+    #[derive(Deserialize, MeridianConfig)]
+    struct App {
+        #[serde(rename = "query-limits")]
+        limits: Limits,
+    }
+    let rules = App::meridian_fields();
+    assert_eq!(rules[0].0, "query-limits.request_timeout");
+    assert_eq!(rules[0].1["mode"], "restart");
+    assert_eq!(rules[0].1["access"], "managed");
+    assert_eq!(rules[1].1["optional"], true);
+    assert_eq!(rules[1].1["nullable"], true);
+    assert_eq!(rules[2].1["optional"], true);
+    assert_eq!(rules[3].1["min"], 1);
+    assert_eq!(rules[3].1["mode"], "restart");
+    assert_eq!(rules[4].1["access"], "secret");
+}

@@ -16,6 +16,7 @@ pub struct ConfigSchema {
     fields: Vec<Field>,
     schema: Value,
     shape: Value,
+    pub(crate) layout: crate::layout::Layout,
 }
 
 impl ConfigSchema {
@@ -43,6 +44,7 @@ impl ConfigSchema {
         }
         let mut shape = json!({});
         let mut mapped = Vec::new();
+        let mut layout = crate::layout::Layout::default();
         for (name, mut rule) in fields {
             let path: Vec<_> = name.split('.').map(String::from).collect();
             ensure!(
@@ -54,6 +56,7 @@ impl ConfigSchema {
                 _ => (None, path.as_slice()),
             };
             // Local directives must never affect the provisioned wire rules.
+            layout.record(&path, &mut rule)?;
             let metadata = rule.as_object_mut().unwrap();
             let group = metadata.remove("$group");
             let local = metadata.remove("$override");
@@ -97,6 +100,7 @@ impl ConfigSchema {
             fields: mapped,
             schema,
             shape,
+            layout,
         })
     }
 
