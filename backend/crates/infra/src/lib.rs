@@ -3,6 +3,7 @@ mod admin;
 mod batch;
 pub mod crypto;
 mod delivery;
+mod docker;
 mod enrollment;
 mod field_order;
 mod incidents;
@@ -31,6 +32,7 @@ use std::{
 type Tx<'a> = Transaction<'a, Postgres>;
 #[derive(Clone)]
 pub struct Service {
+    docker: Option<std::path::PathBuf>,
     ops: Arc<operations::Operations>,
     db: PgPool,
     root: [u8; 32],
@@ -150,6 +152,7 @@ impl Service {
     ) -> Result<Self> {
         ensure!(code(&deployment), "deployment");
         Ok(Self {
+            docker: Default::default(),
             ops: Default::default(),
             db: sqlx::postgres::PgPoolOptions::new()
                 .min_connections(min_connections)

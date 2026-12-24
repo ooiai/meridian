@@ -4,6 +4,7 @@ export type Tab =
   | PanelTab
   | "source"
   | "overview"
+  | "docker"
   | "operations"
   | "alerts"
   | "notifications"

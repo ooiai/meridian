@@ -1,3 +1,4 @@
+import { DockerPanel } from "./docker-panel";
 import { Operations } from "./operations";
 import { AlertCenter } from "./alert-center";
 import { Alert, AlertDescription } from "@/shared/ui/alert";
@@ -320,7 +321,10 @@ export function Workspace(props: Props) {
   const active =
     props.tab === "schema" || props.tab === "source" ? "current" : props.tab;
   const global =
-    active === "projects" || active === "members" || active === "operations";
+    active === "projects" ||
+    active === "members" ||
+    active === "operations" ||
+    active === "docker";
   const switchTo = (id: string, tab: Tab) => {
     if (tab === props.tab && !props.detail && id === target?.scope.cluster)
       return;
@@ -553,6 +557,7 @@ export function Workspace(props: Props) {
                                 (id === "members" || id === "projects")) ||
                               (id !== "projects" &&
                                 id !== "members" &&
+                                id !== "docker" &&
                                 id !== "operations" &&
                                 id !== "notifications")),
                         )
@@ -564,6 +569,7 @@ export function Workspace(props: Props) {
                             active={id === active}
                             disabled={
                               id !== "overview" &&
+                              id !== "docker" &&
                               id !== "operations" &&
                               id !== "projects" &&
                               id !== "members" &&
@@ -743,9 +749,13 @@ export function Workspace(props: Props) {
                 {lang === "zh" ? "重试" : "Retry"}
               </Button>
             </Empty>
-          ) : props.tab === "operations" ? (
+          ) : props.tab === "operations" || props.tab === "docker" ? (
             s.admin ? (
-              <Operations session={s} scopeKey={key} zh={lang === "zh"} />
+              props.tab === "docker" ? (
+                <DockerPanel session={s} scopeKey={key} zh={lang === "zh"} />
+              ) : (
+                <Operations session={s} scopeKey={key} zh={lang === "zh"} />
+              )
             ) : (
               <Empty>
                 <EmptyTitle>

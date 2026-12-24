@@ -117,6 +117,13 @@ async fn run() -> Result<()> {
             .await
             .context("check deployment and master key")?;
     }
+    let s = match env::var_os("MERIDIAN_DOCKER_DIR") {
+        Some(dir) if matches!(op.as_str(), "check" | "serve") => s
+            .with_docker(std::path::Path::new(&dir), op == "serve")
+            .await
+            .context("invalid Docker host configuration")?,
+        _ => s,
+    };
     if op == "check" {
         s.check_redis()
             .await

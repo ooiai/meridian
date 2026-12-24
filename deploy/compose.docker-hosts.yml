@@ -1,0 +1,11 @@
+services:
+  server:
+    environment:
+      MERIDIAN_DOCKER_DIR: /run/meridian-docker
+    volumes:
+      - type: bind
+        source: ${MERIDIAN_DOCKER_DIR:?set Docker host directory}
+        target: /run/meridian-docker
+        read_only: true
+        bind:
+          create_host_path: false

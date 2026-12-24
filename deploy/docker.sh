@@ -33,6 +33,9 @@ else
     fi
 fi
 compose() {
+    if [ -n "${MERIDIAN_DOCKER_DIR:-}" ]; then
+        set -- -f deploy/compose.docker-hosts.yml "$@"
+    fi
     if [ -n "${MERIDIAN_OPERATIONS_FILE:-}" ]; then
         set -- -f deploy/compose.operations.yml "$@"
     fi
@@ -51,6 +54,10 @@ case "$action" in
 esac
 if [ "$mode" = local ]; then
     sh deploy/local.sh --docker
+    export MERIDIAN_DOCKER_DIR="${MERIDIAN_DOCKER_DIR:-$PWD/.lab/docker-hosts}"
+    if [ "$MERIDIAN_DOCKER_DIR" = "$PWD/.lab/docker-hosts" ]; then
+        mkdir -p -m 700 "$MERIDIAN_DOCKER_DIR"
+    fi
 fi
 for file in "$MERIDIAN_CONFIG_FILE" "$MERIDIAN_MASTER_FILE"; do
     test -f "$file" && test -s "$file" || { echo "Missing or empty $file" >&2; exit 1; }
@@ -60,6 +67,9 @@ done
 set -- "$MERIDIAN_CONFIG_FILE" "$MERIDIAN_MASTER_FILE"
 if [ -n "${MERIDIAN_OPERATIONS_FILE:-}" ]; then
     set -- "$@" "$MERIDIAN_OPERATIONS_FILE"
+fi
+if [ -n "${MERIDIAN_DOCKER_DIR:-}" ]; then
+    test -d "$MERIDIAN_DOCKER_DIR" || { echo "Docker certificate directory missing" >&2; exit 1; }
 fi
 MERIDIAN_BIND_REVISION=$(stat -Lc '%d:%i:%s:%y:%z' "$@" 2>/dev/null || stat -Lf '%d:%i:%z:%Fm:%Fc' "$@")
 export MERIDIAN_BIND_REVISION

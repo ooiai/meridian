@@ -1,3 +1,5 @@
+mod docker;
+pub use docker::{DockerAction, DockerHost};
 mod field_order;
 pub use field_order::field_order;
 mod delivery;

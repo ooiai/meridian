@@ -68,6 +68,9 @@ fn response(result: Result<Value>) -> Response {
                 "unpublished" => (409, "unpublished"),
                 "incompatible" => (422, "incompatible"),
                 "busy" => (429, "busy"),
+                "docker_profile" => (422, "docker_profile"),
+                "docker_duplicate" => (409, "docker_duplicate"),
+                "docker_unavailable" => (502, "docker_unavailable"),
                 "unchanged" => (422, "unchanged"),
                 _ if meridian_infra::unavailable(&err) => (503, "unavailable"),
                 _ => (422, "invalid"),
@@ -164,6 +167,8 @@ async fn admin(
         if matches!(
             op,
             Backup
+                | DockerHost
+                | DockerAction
                 | Reorder
                 | Cancel
                 | Provision
@@ -199,6 +204,8 @@ async fn admin(
                 s.manage_member(uid, &v).await
             }
             Operations | Backup => s.operations(uid, &v, op == Backup).await,
+            DockerHost => s.docker_host(uid, &v).await,
+            Docker | DockerAction => s.docker(uid, &v, op == DockerAction).await,
             Notifications => s.notifications(uid, &v, false).await,
             Resource => s.resource(uid, &v).await,
             Template => s.access_template(uid, &v).await,
