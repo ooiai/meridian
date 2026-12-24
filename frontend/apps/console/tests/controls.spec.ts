@@ -164,6 +164,67 @@ test("an expired session hides the workspace and returns to sign-in", async ({
   await expect(page.getByRole("tab", { name: "表单视图" })).toHaveCount(0);
 });
 
+test("showing a secret is scoped to one field and never creates a draft", async ({
+  page,
+}) => {
+  const item = {
+    ...session.items[0],
+    capabilities: ["read", "import", "publish"],
+  };
+  await page.route("**/apiv1/auth/session", (route) =>
+    route.fulfill({ json: { ...session, items: [item] } }),
+  );
+  const rule = { kind: "string", mode: "coordinated", access: "secret" };
+  let reads = 0;
+  await page.route("**/apiv1/config/current", (route) => {
+    const body = route.request().postDataJSON();
+    if (body.reveal) {
+      expect(body).toMatchObject({
+        cluster_id: "11",
+        scope: item.scope,
+        deployment: session.deployment,
+        expected_release_id: "1",
+        reveal: { group: "app", key: "first" },
+      });
+      reads++;
+      return route.fulfill({ json: { value: "sample" } });
+    }
+    return route.fulfill({
+      json: {
+        ...config,
+        rules: {
+          app: {
+            fields: { first: { ...rule, revealable: true }, second: rule },
+          },
+        },
+        secrets: {
+          app: { first: { configured: true }, second: { configured: true } },
+        },
+      },
+    });
+  });
+  await page.reload();
+  const first = page.locator('[data-field="app.first"] input');
+  const toggle = page.locator('button[aria-controls="app.first"]');
+  await expect(first).toHaveAttribute("type", "password");
+  await expect(first).toHaveValue("");
+  await expect(page.locator('button[aria-controls="app.second"]')).toHaveCount(
+    0,
+  );
+  expect(reads).toBe(0);
+  await toggle.click();
+  await expect(first).toHaveValue("sample");
+  await expect(first).toHaveAttribute("type", "text");
+  await expect(page.locator('[data-edited="true"]')).toHaveCount(0);
+  await toggle.click();
+  await expect(first).toHaveValue("");
+  await first.fill("replacement");
+  await toggle.click();
+  await expect(first).toHaveValue("replacement");
+  await expect(first).toHaveAttribute("type", "text");
+  expect(reads).toBe(1);
+});
+
 test("group filter, typed edits, draft cancellation and read-only project", async ({
   page,
 }) => {

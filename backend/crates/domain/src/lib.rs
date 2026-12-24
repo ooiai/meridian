@@ -7,7 +7,9 @@ pub mod notifications;
 pub use comparison::compare_versions;
 mod editor;
 use anyhow::{Result, ensure};
-pub use editor::{document, legacy_projection, restructure, structure_changes};
+pub use editor::{
+    document, legacy_projection, restructure, structure_changes, validate_secret_revision,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -32,6 +34,8 @@ pub struct Field {
     pub access: Option<Access>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub revealable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -53,6 +57,16 @@ pub struct Field {
     pub min: Option<i64>,
     pub max: Option<i64>,
 }
+
+impl Field {
+    fn plaintext_url(&self) -> bool {
+        matches!(
+            self.format.as_deref(),
+            Some("postgres_plaintext" | "redis_plaintext")
+        )
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Definition {
@@ -147,13 +161,17 @@ fn validate_field(f: &Field, v: &Value) -> bool {
             "records" => valid_records(f, v),
             "strings" => v.as_array().is_some_and(|a| a.iter().all(Value::is_string)),
             "header" => !text.chars().any(char::is_control) && !text.contains(['<', '>']),
-            "postgres" | "redis" => url::Url::parse(text).is_ok_and(|url| {
-                url.host().is_some()
-                    && match format.as_str() {
-                        "postgres" => matches!(url.scheme(), "postgres" | "postgresql"),
-                        _ => matches!(url.scheme(), "redis" | "rediss"),
-                    }
-            }),
+            "postgres" | "postgres_plaintext" | "redis" | "redis_plaintext" => {
+                url::Url::parse(text).is_ok_and(|url| {
+                    url.host().is_some()
+                        && match format.as_str() {
+                            "postgres" | "postgres_plaintext" => {
+                                matches!(url.scheme(), "postgres" | "postgresql")
+                            }
+                            _ => matches!(url.scheme(), "redis" | "rediss"),
+                        }
+                })
+            }
             "endpoint" => !text.contains(['@', '?', '#']) && !text.chars().any(char::is_control),
             "http" => url::Url::parse(text).is_ok_and(|u| {
                 matches!(u.scheme(), "http" | "https")
@@ -211,6 +229,23 @@ pub fn validate_schema(s: &Schema) -> Result<()> {
                 !f.editable || matches!(f.kind.as_str(), "string" | "boolean" | "integer"),
                 "scalar edits only"
             );
+            if f.revealable {
+                ensure!(
+                    f.access == Some(Access::Secret)
+                        && f.mode == Mode::Coordinated
+                        && ((f.kind == "string" && f.format.is_none())
+                            || (f.format.as_deref() == Some("records") && !f.private.is_empty())),
+                    "protected"
+                );
+            }
+            if f.plaintext_url() {
+                ensure!(
+                    f.kind == "string"
+                        && f.access == Some(Access::Secret)
+                        && f.mode == Mode::Coordinated,
+                    "protected"
+                );
+            }
             if f.format.as_deref() == Some("records") {
                 ensure!(
                     f.kind == "array"
@@ -372,6 +407,52 @@ pub fn patch(s: &Schema, current: &Value, changes: &Value, managed: bool) -> Res
     validate(s, &out)?;
     Ok(out)
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretSelection {
+    pub group: String,
+    pub key: String,
+    identity: Option<String>,
+    column: Option<String>,
+}
+
+impl SecretSelection {
+    /// A record is addressed by its persistent identity, never by its display index.
+    pub fn read<'a>(&self, schema: &Schema, sets: &'a Value) -> Result<&'a Value> {
+        let field = schema
+            .get(&self.group)
+            .and_then(|d| d.fields.get(&self.key))
+            .filter(|f| f.revealable && f.access == Some(Access::Secret))
+            .ok_or_else(|| anyhow::anyhow!("forbidden"))?;
+        let value = &sets[&self.group][&self.key];
+        match (&self.identity, &self.column, field.identity.as_deref()) {
+            (None, None, None) if field.kind == "string" => Ok(value),
+            (Some(id), Some(col), Some(key)) if field.private.contains(col) => value
+                .as_array()
+                .and_then(|rows| rows.iter().find(|r| r[key] == *id))
+                .and_then(|row| row.get(col))
+                .ok_or_else(|| anyhow::anyhow!("conflict")),
+            _ => anyhow::bail!("forbidden"),
+        }
+    }
+}
+
+/// Separate from portable values, history, secret metadata and release previews.
+pub fn form_values(schema: &Schema, sets: &Value) -> Value {
+    let mut out = json!({});
+    for (group, definition) in schema {
+        for (key, field) in &definition.fields {
+            if field.access == Some(Access::Secret)
+                && field.plaintext_url()
+                && let Some(url) = sets[group][key].as_str()
+            {
+                out[group][key] = json!(url);
+            }
+        }
+    }
+    out
+}
+
 // Return presence and a credential-free destination, never userinfo or URL parameters.
 pub fn secrets(s: &Schema, sets: &Value) -> Value {
     let mut out = json!({});
@@ -525,6 +606,41 @@ mod tests {
         annotate_instances(&mut recovered, &["absent".into()], Some("2"));
         assert_eq!(recovered.len(), 1);
         assert!(recovered[0].get("alert").is_none());
+    }
+
+    #[test]
+    fn full_postgres_url_is_only_in_the_opted_in_form() {
+        let mut schema: Schema = serde_json::from_value(json!({"db":{"required":true,"fields":{
+            "url":{"kind":"string","mode":"coordinated","access":"secret","format":"postgres_plaintext"},
+            "other":{"kind":"string","mode":"coordinated","access":"secret","format":"postgres"}
+        }}})).unwrap();
+        let value = "postgresql://localhost/test";
+        let sets = json!({"db":{"url":value,"other":value}});
+        validate_schema(&schema).unwrap();
+        validate(&schema, &sets).unwrap();
+        assert_eq!(form_values(&schema, &sets), json!({"db":{"url":value}}));
+        assert_eq!(project(&schema, &sets, true), json!({}));
+        assert_eq!(
+            secrets(&schema, &sets)["db"]["url"],
+            json!({"configured":true})
+        );
+        assert!(
+            patch(
+                &schema,
+                &sets,
+                &json!({"db":{"url":"redis://localhost"}}),
+                true
+            )
+            .is_err()
+        );
+        schema
+            .get_mut("db")
+            .unwrap()
+            .fields
+            .get_mut("url")
+            .unwrap()
+            .access = Some(Access::Managed);
+        assert!(validate_schema(&schema).is_err());
     }
 
     #[test]

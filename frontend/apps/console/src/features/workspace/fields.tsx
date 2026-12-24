@@ -1,5 +1,7 @@
 import {
   type LucideIcon,
+  Eye,
+  EyeOff,
   Folder,
   LockKeyhole,
   Network,
@@ -10,6 +12,7 @@ import {
 import {
   InputGroup,
   InputGroupAddon,
+  InputGroupButton,
   InputGroupInput,
 } from "@/shared/ui/input-group";
 import { Badge } from "@/shared/ui/badge";
@@ -35,7 +38,6 @@ import {
   SelectValue,
 } from "@/shared/ui/select";
 import { Textarea } from "@/shared/ui/textarea";
-import { FieldOrder, type Reorder } from "./field-order";
 import { labels } from "./messages";
 import { useMemo, useState } from "react";
 import type { FieldValue, Fields, Page, Row, Rule } from "../../shared/api";
@@ -63,22 +65,109 @@ export function PolicyBadge({ mode, zh }: { mode?: string; zh: boolean }) {
   );
 }
 
+function SecretInput({
+  id,
+  draft,
+  configured,
+  read,
+  change,
+  zh,
+}: {
+  id: string;
+  draft?: string | null;
+  configured: boolean;
+  read: () => Promise<string | null>;
+  change: (value: string) => void;
+  zh: boolean;
+}) {
+  // Keep the original out of the draft. Hiding discards the fetched value.
+  const [shown, show] = useState<string>();
+  const [pending, loading] = useState(false);
+  const [failed, fail] = useState(false);
+  const visible = shown !== undefined;
+  const action = visible
+    ? zh
+      ? "隐藏密码"
+      : "Hide password"
+    : zh
+      ? "显示密码"
+      : "Show password";
+  async function toggle() {
+    if (visible) return show(undefined);
+    fail(false);
+    if (draft !== undefined || !configured) return show("");
+    loading(true);
+    try {
+      show((await read()) ?? "");
+    } catch {
+      fail(true);
+    } finally {
+      loading(false);
+    }
+  }
+  return (
+    <InputGroup>
+      <InputGroupInput
+        id={id}
+        type={visible ? "text" : "password"}
+        autoComplete="off"
+        spellCheck={false}
+        readOnly={pending}
+        placeholder={
+          configured && draft !== null
+            ? !visible
+              ? "••••••••"
+              : zh
+                ? "留空保留原值"
+                : "Blank keeps the original"
+            : zh
+              ? "未设置"
+              : "Not set"
+        }
+        value={draft === undefined ? (shown ?? "") : (draft ?? "")}
+        onChange={(e) => {
+          if (visible) show("");
+          change(e.target.value);
+        }}
+      />
+      <InputGroupAddon align="inline-end">
+        {failed && <span role="alert">{zh ? "读取失败" : "Read failed"}</span>}
+        <InputGroupButton
+          size="icon-sm"
+          aria-controls={id}
+          aria-label={action}
+          title={action}
+          disabled={pending}
+          onClick={toggle}
+        >
+          {visible ? <EyeOff /> : <Eye />}
+        </InputGroupButton>
+      </InputGroupAddon>
+    </InputGroup>
+  );
+}
+
 function Records({
   id,
   rule,
   rows,
+  original,
+  reveal,
   update,
   zh,
 }: {
   id: string;
   rule: Rule;
   rows: Row[];
+  original: Row[];
+  reveal?: (identity: string, column: string) => Promise<string | null>;
   update: (v: Row[]) => void;
   zh: boolean;
 }) {
   return (
     <>
       {rows.map((row, i) => {
+        const identity = rule.identity && row[rule.identity];
         function set(key: string, value: string | string[]) {
           const next = { ...row, [key]: value };
           if (value === "" && rule.private?.includes(key)) delete next[key];
@@ -99,6 +188,19 @@ function Records({
                       rows={3}
                       value={Array.isArray(value) ? value.join("\n") : ""}
                       onChange={(e) => set(key, e.target.value.split("\n"))}
+                    />
+                  ) : secret && reveal ? (
+                    <SecretInput
+                      key={String(identity)}
+                      id={column}
+                      draft={typeof value === "string" ? value : undefined}
+                      configured={
+                        typeof identity === "string" &&
+                        original.some((r) => r[rule.identity!] === identity)
+                      }
+                      read={() => reveal(String(identity), key)}
+                      change={(v) => set(key, v)}
+                      zh={zh}
                     />
                   ) : (
                     <Input
@@ -141,24 +243,9 @@ function Records({
   );
 }
 
-export function ConfigurationFields({
-  page,
-  changes,
-  reorder,
-  disabled,
-  change,
-  zh,
-}: {
-  page: Page;
-  changes: Fields;
-  reorder?: Reorder;
-  disabled: boolean;
-  change: (set: string, key: string, v?: FieldValue) => void;
-  zh: boolean;
-}) {
-  const [search, filter] = useState("");
-  const [selected, select] = useState("");
-  const definitions = useMemo(() => {
+export function useConfigurationGroups(page?: Page) {
+  return useMemo(() => {
+    if (!page) return [];
     const ranks = new Map(page.field_order?.map((path, i) => [path, i]));
     const rank = (path: string) => ranks.get(path) ?? ranks.size;
     const groups = Object.keys({
@@ -186,6 +273,32 @@ export function ConfigurationFields({
       })
       .filter((entry) => entry.names.length);
   }, [page]);
+}
+
+export function ConfigurationFields({
+  page,
+  reveal,
+  changes,
+  definitions,
+  disabled,
+  change,
+  zh,
+}: {
+  page: Page;
+  reveal?: (
+    group: string,
+    key: string,
+    identity?: string,
+    column?: string,
+  ) => Promise<string | null>;
+  changes: Fields;
+  definitions: ReturnType<typeof useConfigurationGroups>;
+  disabled: boolean;
+  change: (set: string, key: string, v?: FieldValue) => void;
+  zh: boolean;
+}) {
+  const [search, filter] = useState("");
+  const [selected, select] = useState("");
   const needle = search.trim().toLowerCase();
   const sets = definitions
     .filter(({ group }) => !selected || group === selected)
@@ -250,21 +363,11 @@ export function ConfigurationFields({
             {sets.length} / {definitions.length} {zh ? "配置集" : "groups"}
           </Badge>
         )}
-        {reorder &&
-          page.field_order &&
-          (definitions.length > 1 || definitions[0].names.length > 1) && (
-            <FieldOrder
-              groups={definitions}
-              paths={page.field_order}
-              save={reorder}
-              zh={zh}
-            />
-          )}
         <FieldDescription className="flex items-center gap-1.5">
           <LockKeyhole aria-hidden size={14} />
           {zh
-            ? "密钥只写，留空保留原值"
-            : "Secrets are write-only. Leave blank to keep."}
+            ? "密钥留空保留原值，有眼睛图标的可点击查看"
+            : "Leave secrets blank to keep them. Click the eye where available to view."}
         </FieldDescription>
       </FieldGroup>
       {!sets.length && (
@@ -288,8 +391,12 @@ export function ConfigurationFields({
               <FieldGroup>
                 {names.map((name) => {
                   const rule = page.rules?.[group]?.fields[name];
-                  const secret = page.secrets?.[group]?.[name];
-                  const initial = page.values[group]?.[name];
+                  const plain = page.form_values?.[group]?.[name];
+                  const secret =
+                    plain === undefined
+                      ? page.secrets?.[group]?.[name]
+                      : undefined;
+                  const initial = plain ?? page.values[group]?.[name];
                   const draft = changes[group]?.[name];
                   const value = draft === undefined ? initial : draft;
                   const set = (v?: FieldValue) => change(group, name, v);
@@ -378,6 +485,16 @@ export function ConfigurationFields({
                           set(e.target.value ? e.target.value.split("\n") : [])
                         }
                       />
+                    ) : secret && rule?.revealable && reveal ? (
+                      <SecretInput
+                        key={page.current}
+                        id={id}
+                        configured={secret.configured}
+                        draft={draft as string | null | undefined}
+                        read={() => reveal(group, name)}
+                        change={(v) => set(v || undefined)}
+                        zh={zh}
+                      />
                     ) : (
                       <Input
                         id={id}
@@ -423,8 +540,16 @@ export function ConfigurationFields({
                         <FieldSet>
                           <FieldLegend>{label}</FieldLegend>
                           <Records
+                            key={page.current}
                             id={id}
                             rule={rule!}
+                            original={secret.rows}
+                            reveal={
+                              rule?.revealable && reveal
+                                ? (identity, column) =>
+                                    reveal(group, name, identity, column)
+                                : undefined
+                            }
                             rows={(draft as Row[] | undefined) ?? secret.rows}
                             update={set}
                             zh={zh}

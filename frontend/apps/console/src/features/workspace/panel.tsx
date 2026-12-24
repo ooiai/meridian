@@ -54,7 +54,12 @@ import { Monitoring } from "./monitoring";
 import { VersionComparison } from "./version-comparison";
 import { AuditFilters, type Filters } from "./audit-filters";
 import { useConfirmation } from "./confirmation";
-import { ConfigurationFields, PolicyBadge } from "./fields";
+import {
+  ConfigurationFields,
+  PolicyBadge,
+  useConfigurationGroups,
+} from "./fields";
+import { FieldOrder } from "./field-order";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -182,6 +187,11 @@ export function Panel({
     tab === "audit" ? "audit" : "read",
   );
   const managed = target.capabilities.includes("import");
+  const form =
+    view === "current" &&
+    admin &&
+    managed &&
+    target.capabilities.includes("publish");
   const [tool, setTool] = useState<Tool>();
   const data = useQuery({
     queryKey: [
@@ -191,7 +201,9 @@ export function Panel({
       before.at(-1),
       filters,
       (tab === "clients" || tab === "instances") && attention,
+      form,
     ],
+    gcTime: form ? 0 : undefined,
     enabled: access,
     queryFn: ({ signal }) =>
       api<Page>(
@@ -200,6 +212,7 @@ export function Panel({
           cluster_id: cid,
           before: before.at(-1),
           managed,
+          ...(form && { form, scope: target.scope, deployment }),
           filters: tab === "audit" ? filters : undefined,
           attention:
             tab === "clients" || tab === "instances" ? attention : undefined,
@@ -210,6 +223,7 @@ export function Panel({
       ),
   });
   const page = data.data;
+  const groups = useConfigurationGroups(view === "current" ? page : undefined);
   const drain = !!page?.pending && drainedId === page.pending;
   const affected = useQuery({
     queryKey: ["config", scopeKey, "instances", "review", page?.pending],
@@ -857,6 +871,28 @@ export function Panel({
                 <FolderPlus data-icon="inline-start" />
                 {zh ? "新增配置集" : "Add group"}
               </Button>
+              {view === "current" &&
+                page.field_order &&
+                (groups.length > 1 || groups[0]?.names.length > 1) && (
+                  <FieldOrder
+                    groups={groups}
+                    paths={page.field_order}
+                    zh={zh}
+                    disabled={editing || !!candidate}
+                    save={async (expected_order, field_order) => {
+                      await write("config/reorder", {
+                        deployment,
+                        scope: target.scope,
+                        cluster_id: cid,
+                        expected_order,
+                        field_order,
+                      });
+                      await cache.invalidateQueries({
+                        queryKey: ["config", scopeKey],
+                      });
+                    }}
+                  />
+                )}
             </>
           )}
           {tab === "current" && (
@@ -1138,24 +1174,28 @@ export function Panel({
         <>
           <ConfigurationFields
             page={page}
-            changes={changes}
-            disabled={!canWrite || !!candidate || busy}
-            reorder={
-              admin && tooling && !editing && !candidate && page.field_order
-                ? async (expected_order, field_order) => {
-                    await write("config/reorder", {
-                      deployment,
-                      scope: target.scope,
-                      cluster_id: cid,
-                      expected_order,
-                      field_order,
-                    });
-                    await cache.invalidateQueries({
-                      queryKey: ["config", scopeKey],
-                    });
+            reveal={
+              form && page.current
+                ? async (group, key, identity, column) => {
+                    const result = await write<{ value: string | null }>(
+                      "config/current",
+                      {
+                        cluster_id: cid,
+                        scope: target.scope,
+                        deployment,
+                        managed: true,
+                        form: true,
+                        expected_release_id: page.current,
+                        reveal: { group, key, identity, column },
+                      },
+                    );
+                    return result.value;
                   }
                 : undefined
             }
+            changes={changes}
+            disabled={!canWrite || !!candidate || busy}
+            definitions={groups}
             zh={lang === "zh"}
             change={(group, name, value) => {
               const next = { ...changes };

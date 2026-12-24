@@ -180,7 +180,8 @@ async fn admin(
                 | Renewal
                 | Incident
                 | Notify
-        ) {
+        ) || (op == Current && v.get("reveal").is_some())
+        {
             ensure!(s.recent_login(session).await?, "recent_login");
         }
         let action = op.path().rsplit('/').next().unwrap();

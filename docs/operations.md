@@ -162,6 +162,20 @@ python3 deploy/backup.py worker --database-file /etc/meridian/backup-db.secret \
 - 本仓库新版 Rust SDK 在机器请求中声明支持动态字段，读取完整快照。应用只读取自己使用的字段，并校验类型和必填项。运行中校验失败会报告 validation_failed，applied 保持原值。新进程首次拉取失败或配置无效会阻止启动。发生此类错误应及时修正或恢复历史版本，避免重启和扩容失败。
 - 热更新取决于应用实现。StackLoom 保留邮件展示名称及主题前缀热更新，忽略未知字段，其他已使用值发生变化可能需要重启。确认 observed 与 applied 一致后再判断实例是否已应用新版本。
 
+### v2 受保护字段拆分与合并
+
+应用显式声明 `access: secret`，并使用 `postgres_plaintext` 或 `redis_plaintext` 格式时，当前配置表单会显示完整连接串和密码。仅限同时具备集群 read、import、publish 权限的平台管理员。表单读取校验部署与完整作用域，响应禁止缓存。源码、普通导出、预览响应和历史仍隐藏该值。共享屏幕或截图前请关闭表单。原有 `postgres` 和 `redis` 类型继续只写。
+
+应用可对协调切换的字符串密钥或私有记录显式声明 `revealable: true`。已有集群通过下述 CLI 流程仅变更该标记，保持所有配置值不变。默认遮挡。具备上述权限的管理员点击眼睛时需通过近期身份验证，按当前发布、字段及记录标识读取单个值。审计记录发布和字段路径，不记录原值。隐藏后清除读取的原值，输入的新值作为草稿保留。未声明的密钥仍只写。
+
+已有 Redis 地址可通过下述 CLI 流程在 `redis` 与 `redis_plaintext` 之间切换。同组字段名、配置值和其他规则必须全部保持不变。
+
+仅限受信主机上的平台管理员。操作者需具备目标集群的 read、import、publish 权限，激活另需 activate。先确认所有运行实例、扩容和回退构建均支持动态字段及新旧两种写法。此操作保留原协议摘要，中心无法仅凭摘要判断应用是否支持新字段。
+
+1. 备份当前发布，用受信机器快照生成完整 `sets` 和 `structure.rules`。在同一组内移除和新增的字段只能是协调切换的 managed 或 secret 字段，移除和新增两边都要有 secret。保留的字段必须维持原规则和原值，不能将原密钥字段改为明文。核对新明文字段不含凭据。
+2. 通过 CLI 执行 `preview`、`publish`，传入 `deployment`、完整 `scope`、`cluster_id`、`base_contract`、`expected_release_id`、`request_id`、`reason` 和上述完整数据。可用 `structure.added_paths` 指定新增字段顺序。发布需带回预览令牌。禁止将完整输入写入日志或发送到浏览器。
+3. 核对候选，排空后激活，重启并检查机器读回、就绪状态和实际应用版本。激活前可取消候选。激活后需回退时，用当前快照保留未变更路径，按照备份反向合并字段，再次走同一 CLI 发布流程。
+
 CLI 形式为 `meridian <action> <操作者登录名> < request.json`，支持 JSON 或 YAML 标准输入。操作者口令从文件读。provision 输入中的 login 是授权目标，和 CLI 的操作者分开。模板见 [project.json](../examples/project.json)，初次发布脚本见 [sample.py](../deploy/sample.py)。ID 为十进制字符串，request_id 为调用方生成的唯一字符串。
 
 | 操作 | 输入要点 |

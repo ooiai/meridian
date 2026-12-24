@@ -49,6 +49,8 @@ export type Rule = {
   nullable: boolean;
   format?: string;
   access?: "managed" | "secret";
+  revealable?: boolean;
+  identity?: string;
   choices?: string[];
   min?: number;
   max?: number;
@@ -109,6 +111,7 @@ export type Page = {
     }[];
   };
   values: Fields;
+  form_values?: Record<string, Record<string, string>>;
   rules?: Rules;
   secrets?: Secrets;
   contract: Contract;

@@ -92,6 +92,70 @@ pub fn restructure(old: &Schema, new: &Schema, current: &Value) -> Result<Value>
     Ok(retained)
 }
 
+/// A trusted import can split a secret into new managed and secret fields,
+/// or reverse that split. A form visibility change must preserve the
+/// entire value and every other rule, including its secret access policy.
+pub fn validate_secret_revision(
+    old: &Schema,
+    new: &Schema,
+    current: &Value,
+    next: &Value,
+) -> Result<()> {
+    validate_schema(new)?;
+    ensure!(old != new && old.keys().eq(new.keys()), "invalid");
+    for (group, before) in old {
+        let after = &new[group];
+        ensure!(before.required == after.required, "protected");
+        if before == after {
+            ensure!(current.get(group) == next.get(group), "conflict");
+            continue;
+        }
+        if before.fields.keys().eq(after.fields.keys()) {
+            ensure!(current.get(group) == next.get(group), "conflict");
+            for (key, field) in &before.fields {
+                let other = &after.fields[key];
+                if field == other {
+                    continue;
+                }
+                let mut expected = field.clone();
+                if field.revealable != other.revealable {
+                    expected.revealable = other.revealable;
+                } else {
+                    ensure!(
+                        field.access == Some(Access::Secret)
+                            && matches!(
+                                (field.format.as_deref(), other.format.as_deref()),
+                                (Some("redis"), Some("redis_plaintext"))
+                                    | (Some("redis_plaintext"), Some("redis"))
+                            ),
+                        "protected"
+                    );
+                    expected.format.clone_from(&other.format);
+                }
+                ensure!(&expected == other, "protected");
+            }
+            continue;
+        }
+        for (from, to) in [(before, after), (after, before)] {
+            let mut secret = false;
+            for (key, field) in &from.fields {
+                if let Some(other) = to.fields.get(key) {
+                    ensure!(field == other, "protected");
+                    ensure!(current[group].get(key) == next[group].get(key), "conflict");
+                } else {
+                    ensure!(
+                        field.mode == Mode::Coordinated && field.access.is_some(),
+                        "protected"
+                    );
+                    secret |= field.access == Some(Access::Secret);
+                }
+            }
+            ensure!(secret, "protected");
+        }
+    }
+    Ok(())
+}
+
 pub fn structure_changes(old: &Schema, new: &Schema) -> Vec<Value> {
     let mut changes = Vec::new();
     for group in old.keys().chain(new.keys()).collect::<BTreeSet<_>>() {
@@ -125,6 +189,119 @@ pub fn structure_changes(old: &Schema, new: &Schema) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reveal_is_opt_in_and_only_reads_one_current_value() {
+        let old: Schema = serde_json::from_value(json!({"app":{"required":true,"fields":{
+            "key":{"kind":"string","mode":"coordinated","access":"secret","nullable":true},
+            "clients":{"kind":"array","mode":"coordinated","access":"secret","format":"records",
+                "identity":"id","columns":["id"],"private":["token"]}
+        }}}))
+        .unwrap();
+        let mut new = old.clone();
+        for field in new.get_mut("app").unwrap().fields.values_mut() {
+            field.revealable = true;
+        }
+        let sets = json!({"app":{"key":"sample","clients":[
+            {"id":"one","token":"first"},{"id":"two","token":"second"}
+        ]}});
+        validate(&new, &sets).unwrap();
+        validate_secret_revision(&old, &new, &sets, &sets).unwrap();
+        validate_secret_revision(&new, &old, &sets, &sets).unwrap();
+        assert!(validate_secret_revision(&old, &new, &sets, &json!({})).is_err());
+        assert_eq!(form_values(&new, &sets), json!({}));
+        assert_eq!(project(&new, &sets, true), json!({}));
+        let mut selection = SecretSelection {
+            group: "app".into(),
+            key: "key".into(),
+            identity: None,
+            column: None,
+        };
+        assert!(selection.read(&old, &sets).is_err());
+        assert_eq!(selection.read(&new, &sets).unwrap(), "sample");
+        assert!(
+            selection
+                .read(&new, &json!({"app":{"key":null}}))
+                .unwrap()
+                .is_null()
+        );
+        selection.key = "clients".into();
+        assert!(selection.read(&new, &sets).is_err());
+        selection.identity = Some("two".into());
+        selection.column = Some("id".into());
+        assert!(selection.read(&new, &sets).is_err());
+        selection.column = Some("token".into());
+        assert_eq!(selection.read(&new, &sets).unwrap(), "second");
+        selection.identity = Some("missing".into());
+        assert!(selection.read(&new, &sets).is_err());
+        let key = new.get_mut("app").unwrap().fields.get_mut("key").unwrap();
+        key.access = Some(Access::Managed);
+        assert!(validate_schema(&new).is_err());
+    }
+
+    #[test]
+    fn redis_form_visibility_preserves_connection_and_secret_policy() {
+        let rules = |format: &str| -> Schema {
+            serde_json::from_value(json!({"cache":{"required":true,"fields":{
+                "url":{"kind":"string","mode":"coordinated","access":"secret","format":format}
+            }}}))
+            .unwrap()
+        };
+        let old = rules("redis");
+        let new = rules("redis_plaintext");
+        let sets = json!({"cache":{"url":"rediss://localhost/1"}});
+        validate(&new, &sets).unwrap();
+        assert_eq!(form_values(&new, &sets), sets);
+        assert_eq!(form_values(&old, &sets), json!({}));
+        assert_eq!(project(&new, &sets, true), json!({}));
+        assert_eq!(
+            secrets(&new, &sets)["cache"]["url"],
+            json!({"configured":true})
+        );
+        assert!(validate_secret_revision(&old, &new, &sets, &sets).is_ok());
+        assert!(validate_secret_revision(&new, &old, &sets, &sets).is_ok());
+        assert!(restructure(&old, &new, &sets).is_err());
+        let changed = json!({"cache":{"url":"redis://localhost/2"}});
+        assert!(patch(&new, &sets, &changed, true).is_ok());
+        assert!(validate_secret_revision(&old, &new, &sets, &changed).is_err());
+        assert!(validate_secret_revision(&rules("postgres"), &new, &sets, &sets).is_err());
+        assert!(validate(&new, &json!({"cache":{"url":"postgres://localhost/test"}})).is_err());
+        let mut invalid = new.clone();
+        invalid
+            .get_mut("cache")
+            .unwrap()
+            .fields
+            .get_mut("url")
+            .unwrap()
+            .nullable = true;
+        assert!(validate_secret_revision(&old, &invalid, &sets, &sets).is_err());
+    }
+
+    #[test]
+    fn secret_revision_is_reversible_and_preserves_shared_fields() {
+        let secret = json!({"kind":"string","mode":"coordinated","access":"secret"});
+        let address = json!({"kind":"string","mode":"coordinated","access":"managed"});
+        let schema = |fields: Value| -> Schema {
+            serde_json::from_value(json!({"service":{"required":true,"fields":fields}})).unwrap()
+        };
+        let old = schema(json!({"connection":secret,"name":address}));
+        let new = schema(json!({"token":secret,"endpoint":address,"name":address}));
+        let a = json!({"service":{"name":"test"}});
+        let b = json!({"service":{"name":"test","endpoint":"localhost"}});
+        assert!(validate_secret_revision(&old, &new, &a, &b).is_ok());
+        assert!(validate_secret_revision(&new, &old, &b, &a).is_ok());
+        assert!(restructure(&old, &new, &a).is_err());
+        assert!(validate_secret_revision(&old, &new, &a, &json!({})).is_err());
+        for invalid in [
+            schema(json!({"name":address,"endpoint":address})),
+            schema(json!({"name":address,"token":secret,"connection":address})),
+            schema(json!({"name":address,"token":secret,
+                "extra":{"kind":"string","mode":"hot","editable":true}})),
+        ] {
+            assert!(validate_secret_revision(&old, &invalid, &a, &b).is_err());
+        }
+    }
+
     fn rules() -> Schema {
         serde_json::from_value(json!({"runtime":{"required":true,"fields":{
             "label":{"kind":"string","editable":true,"mode":"hot"},

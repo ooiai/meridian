@@ -448,6 +448,14 @@ impl Service {
                 return Ok(out);
             }
             "current" => {
+                let reveal = v.get("reveal");
+                if reveal.is_some() {
+                    ensure!(
+                        managed && v["form"] == true && v.get("release_id").is_none(),
+                        "forbidden"
+                    );
+                    ensure!(Some(id(v, "expected_release_id")?) == current, "conflict");
+                }
                 out["values"] = json!({});
                 let mut active = json!({});
                 let mut baseline_schema = None;
@@ -468,12 +476,40 @@ impl Service {
                     .bind(rid)
                     .fetch_one(&mut *tx)
                     .await?;
+                    ensure!(reveal.is_none() || sid == old_sid, "conflict");
                     out["version"] = json!(snap.version);
                     let original = schema(&mut tx, old_sid).await?.0;
                     out["values"] = project(&s, &project(&original, &snap.sets, managed), managed);
                     if managed && sid == old_sid {
                         out["rules"] = serde_json::to_value(&s)?;
                         out["secrets"] = secrets(&s, &snap.sets);
+                        if v["form"] == true && v.get("release_id").is_none() {
+                            ensure!(
+                                v["scope"] == json!(scope(&row))
+                                    && v["deployment"] == self.deployment,
+                                "forbidden"
+                            );
+                            require_admin(&mut tx, uid).await?;
+                            authorize(&mut tx, uid, c, "publish").await?;
+                            if let Some(request) = reveal {
+                                let selected: SecretSelection =
+                                    serde_json::from_value(request.clone()).context("invalid")?;
+                                let value = selected.read(&s, &snap.sets)?;
+                                let path = format!("{}.{}", selected.group, selected.key);
+                                audit(
+                                    &mut tx,
+                                    Some(row.get("project_id")),
+                                    Some(c),
+                                    uid,
+                                    "reveal",
+                                    json!({"release_id":rid.to_string(), "path":path}),
+                                )
+                                .await?;
+                                tx.commit().await?;
+                                return Ok(json!({"value":value}));
+                            }
+                            out["form_values"] = form_values(&s, &snap.sets);
+                        }
                     }
                     baseline_schema = Some(original);
                     active = snap.sets;
@@ -625,7 +661,21 @@ impl Service {
         };
         let file = v.get("document");
         let structure = v.get("structure");
-        if file.is_some() || structure.is_some() {
+        let secret_revision = ops && structure.is_some();
+        if secret_revision {
+            ensure!(
+                cap == "import"
+                    && file.is_none()
+                    && current.is_some()
+                    && v["sets"].is_object()
+                    && v.get("changes").is_none()
+                    && v["scope"] == json!(scope(&row))
+                    && v["deployment"] == self.deployment,
+                "forbidden"
+            );
+            require_admin(&mut tx, uid).await?;
+            authorize(&mut tx, uid, c, "publish").await?;
+        } else if file.is_some() || structure.is_some() {
             ensure!(
                 managed && cap == "publish" && file.is_some() && v.get("changes").is_none(),
                 "forbidden"
@@ -790,7 +840,7 @@ impl Service {
             ensure!(pending.is_none(), "conflict");
             let (previous, revision) = schema(&mut tx, sid).await?;
             let (root, contract) = protocol(&mut tx, sid).await?;
-            if file.is_some() {
+            if file.is_some() || secret_revision {
                 ensure!(v["base_contract"] == json!(contract), "conflict");
                 ensure!(
                     (1..=240).contains(&string(v, "reason")?.trim().chars().count()),
@@ -839,9 +889,15 @@ impl Service {
             let mut definitions = vec![];
             let retained;
             let baseline = if let Some(new) = &rules {
-                retained = restructure(&previous, new, &old)?;
                 definitions = structure_changes(&previous, new);
-                &retained
+                if secret_revision {
+                    ensure!(!migration && contract.version == "2", "incompatible");
+                    validate_secret_revision(&previous, new, &old, &v["sets"])?;
+                    &old
+                } else {
+                    retained = restructure(&previous, new, &old)?;
+                    &retained
+                }
             } else {
                 &old
             };
@@ -867,7 +923,7 @@ impl Service {
                 mode = mode.max(difference(&previous, &old, &new).0);
                 include_definitions(&mut paths, &definitions);
             }
-            if migration || (current.is_none() && ops) {
+            if migration || secret_revision || (current.is_none() && ops) {
                 mode = Mode::Coordinated;
             }
             let delivery = if let Some(spec) = v.get("delivery") {

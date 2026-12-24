@@ -217,8 +217,12 @@ test("isolated visual structure, dynamic releases, imports, downloads and delete
   await button("取消").click();
   await expect.poll(order).toEqual(initial);
   await button("调整顺序").click();
-  await button("上移 zeta").click();
-  await button("下移 zeta.second").click();
+  const handle = (path: string) =>
+    dialog.getByTitle("拖动 " + path, { exact: true });
+  await handle("zeta.second").dragTo(handle("runtime.enabled"));
+  await expect(button("保存顺序")).toBeDisabled();
+  await handle("zeta").dragTo(handle("worker"));
+  await handle("zeta.second").dragTo(handle("zeta.first"));
   await button("保存顺序").click();
   await expect(dialog).toHaveCount(0);
   await page.reload();
