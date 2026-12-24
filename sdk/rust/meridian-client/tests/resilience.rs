@@ -261,7 +261,6 @@ async fn outage_recovers_without_losing_pending_restart_or_fetching_again() {
             match attempt {
                 0 => Ok(Json(json!({"changed":true}))),
                 1 => Err(StatusCode::SERVICE_UNAVAILABLE),
-                2 => Ok(Json(json!({"changed":false}))),
                 _ => std::future::pending().await,
             }
         }
@@ -277,6 +276,10 @@ async fn outage_recovers_without_losing_pending_restart_or_fetching_again() {
                 post(|| async { Json(json!({})) }),
             )
             .route("/internal/v1/config/wait", post(wait))
+            .route(
+                "/internal/v1/config/version",
+                post(|| async { Json(json!({"changed":false})) }),
+            )
             .route("/internal/v1/config/get", post(get)),
     )
     .await;
@@ -341,6 +344,118 @@ async fn negotiated_wait_validates_inline_snapshot_and_skips_get() {
     assert_eq!(denied.applied.as_deref(), Some("1"));
     until(|| health.snapshot().applied.as_deref() == Some("2")).await;
     assert!(health.snapshot().healthy);
+    assert_eq!(reads.load(Ordering::Relaxed), 1);
+    task.abort();
+}
+
+#[tokio::test]
+async fn first_transient_error_keeps_health_and_checks_version_before_waiting_again() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let waits = Arc::new(AtomicUsize::new(0));
+    let count = waits.clone();
+    let wait = move || {
+        let first = count.fetch_add(1, Ordering::Relaxed) == 0;
+        async move {
+            if first {
+                StatusCode::SERVICE_UNAVAILABLE
+            } else {
+                std::future::pending().await
+            }
+        }
+    };
+    let fixture = Fixture::serve(
+        Router::new()
+            .route(
+                "/internal/v1/config/report",
+                post(|| async { Json(json!({})) }),
+            )
+            .route("/internal/v1/config/wait", post(wait))
+            .route(
+                "/internal/v1/config/version",
+                post(|| async { Json(json!({"changed":true})) }),
+            )
+            .route(
+                "/internal/v1/config/get",
+                post(|Json(req): Json<Request>| async move {
+                    let version = if req.observed.is_none() { "1" } else { "2" };
+                    snapshot(req, version)
+                }),
+            ),
+    )
+    .await;
+    let (health, task) = fixture.start().await;
+    until(|| {
+        let s = health.snapshot();
+        s.sync_failures == 1 && s.last_heartbeat_secs_ago.is_some()
+    })
+    .await;
+    let first = health.snapshot();
+    assert_eq!(first.sync_error, Some("unavailable"));
+    assert_eq!(first.status, "active");
+    assert!(first.healthy);
+    until(|| waits.load(Ordering::Relaxed) == 2).await;
+    let recovered = health.snapshot();
+    assert_eq!(recovered.applied.as_deref(), Some("2"));
+    assert_eq!(recovered.sync_failures, 0);
+    assert!(recovered.healthy);
+    task.abort();
+}
+
+#[tokio::test]
+async fn consecutive_failures_mark_stale_then_recover_without_another_snapshot() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let reads = Arc::new(AtomicUsize::new(0));
+    let gets = reads.clone();
+    let versions = Arc::new(AtomicUsize::new(0));
+    let probes = versions.clone();
+    let fixture = Fixture::serve(
+        Router::new()
+            .route(
+                "/internal/v1/config/get",
+                post(move |Json(req)| {
+                    gets.fetch_add(1, Ordering::Relaxed);
+                    async move { snapshot(req, "1") }
+                }),
+            )
+            .route(
+                "/internal/v1/config/report",
+                post(|| async { Json(json!({})) }),
+            )
+            .route(
+                "/internal/v1/config/wait",
+                post(move || {
+                    let first = versions.load(Ordering::Relaxed) == 0;
+                    async move {
+                        if first {
+                            StatusCode::SERVICE_UNAVAILABLE
+                        } else {
+                            std::future::pending().await
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/internal/v1/config/version",
+                post(move || {
+                    let first = probes.fetch_add(1, Ordering::Relaxed) == 0;
+                    async move {
+                        if first {
+                            Err(StatusCode::SERVICE_UNAVAILABLE)
+                        } else {
+                            Ok(Json(json!({"changed":false})))
+                        }
+                    }
+                }),
+            ),
+    )
+    .await;
+    let (health, task) = fixture.start().await;
+    until(|| health.snapshot().sync_failures >= 2).await;
+    let outage = health.snapshot();
+    assert_eq!(outage.status, "stale");
+    assert!(!outage.healthy);
+    until(|| health.snapshot().healthy).await;
+    assert_eq!(health.snapshot().status, "active");
     assert_eq!(reads.load(Ordering::Relaxed), 1);
     task.abort();
 }

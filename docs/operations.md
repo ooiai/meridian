@@ -42,7 +42,7 @@
 
 平台使用独立 PostgreSQL 数据库、Redis 和专用密钥。设置 `MERIDIAN_DEPLOYMENT` 为稳定的小写标识，`MERIDIAN_DATABASE_FILE` 和 `MERIDIAN_REDIS_FILE` 指向各自 URL 文件，`MERIDIAN_KEY_FILE` 指向单独保管的 32 字节随机根密钥的十六进制文件。初始登录口令文件为 `MERIDIAN_PASSWORD_FILE`，8 至 72 个字符。秘密文件由运行账号读取，权限 0600，不传入浏览器、命令参数、Git 或镜像。迁移用 DDL 角色，日常运行角色按表和序列授予所需最小权限。不要让业务进程持有运维文件。正式环境管理和机器入口均由受信网关终止 TLS，应用到网关走受保护网络。禁止把 6621、6622 直接暴露给公网。
 
-在受信主机按顺序执行 `meridian migrate`、`meridian init-admin <login>`、`meridian serve`。init-admin 仅空平台可用。`meridian add-user <login>` 读取该用户独立口令文件。控制台部署时设置精确 `MERIDIAN_ORIGIN`，例如 `https://meridian.example.org`，不带结尾斜线。管理会话 8 小时，创建成员、授权、签发或轮换凭据、撤销、发布和激活等敏感操作要求最近 15 分钟内验证过身份。超时后控制台弹窗要求输入当前密码，验证成功继续原操作，取消保留已填内容。验证不会延长 8 小时会话，到期后须重新登录。首次创建项目显式指定首个集群的负责人，生产集群默认仅授予 read 和 audit。项目管理权另行指定。成员授权整体替换，传空数组立即撤权。管理身份、业务登录、机器凭据分别验证。
+在受信主机按顺序执行 `meridian migrate`、`meridian init-admin <login>`、`meridian serve`。init-admin 仅空平台可用。`meridian add-user <login>` 读取该用户独立口令文件。控制台部署时设置精确 `MERIDIAN_ORIGIN`，例如 `https://meridian.example.org`，不带结尾斜线。管理会话有效期为 8 小时。会话有效时，具备对应权限的用户可直接发布和激活配置，无需再次输入密码。预览、审批和排空要求保持不变。创建成员、授权、签发或轮换凭据、撤销和取消发布等操作仍要求最近 15 分钟内验证过身份。超时后控制台弹窗要求输入当前密码，验证成功继续原操作，取消保留已填内容。验证不会延长 8 小时会话，到期后须重新登录。首次创建项目显式指定首个集群的负责人，生产集群默认仅授予 read 和 audit。项目管理权另行指定。成员授权整体替换，传空数组立即撤权。管理身份、业务登录、机器凭据分别验证。
 
 Compose 文件在 `deploy/compose.yml`。先在外部创建可从容器访问的 PostgreSQL、Redis，配置上述三个运行秘密路径，设置可读文件的非 root MERIDIAN_UID、MERIDIAN_GID。`docker compose -f deploy/compose.yml config -q` 检查后执行 build，再用 `docker compose -f deploy/compose.yml run --rm server migrate` 和已初始化的管理员启动 `up -d`。初次建管理员可在受信主机单独执行 CLI，使用相同部署、密钥和数据库。容器内 localhost 指向自身，不能照搬宿主机 URL。控制台只代理管理路由。机器访问需要独立 HTTPS 网关，长轮询超时建议超过 36 秒。
 
@@ -166,7 +166,7 @@ python3 deploy/backup.py worker --database-file /etc/meridian/backup-db.secret \
 
 应用显式声明 `access: secret`，并使用 `postgres_plaintext` 或 `redis_plaintext` 格式时，当前配置表单会显示完整连接串和密码。仅限同时具备集群 read、import、publish 权限的平台管理员。表单读取校验部署与完整作用域，响应禁止缓存。源码、普通导出、预览响应和历史仍隐藏该值。共享屏幕或截图前请关闭表单。原有 `postgres` 和 `redis` 类型继续只写。
 
-应用可对协调切换的字符串密钥或私有记录显式声明 `revealable: true`。已有集群通过下述 CLI 流程仅变更该标记，保持所有配置值不变。默认遮挡。具备上述权限的管理员点击眼睛时需通过近期身份验证，按当前发布、字段及记录标识读取单个值。审计记录发布和字段路径，不记录原值。隐藏后清除读取的原值，输入的新值作为草稿保留。未声明的密钥仍只写。
+应用可对协调切换的字符串密钥或私有记录显式声明 `revealable: true`。已有集群通过下述 CLI 流程仅变更该标记，保持所有配置值不变。默认遮挡。登录会话有效时，具备上述权限的管理员点击眼睛即可按当前发布、字段及记录标识查看单个原值，无需二次验证。查看、发布和激活均不会刷新其他操作的 15 分钟验证窗口。审计记录发布和字段路径，不记录原值。隐藏后清除读取的原值，输入的新值作为草稿保留。未声明的密钥仍只写。
 
 已有 Redis 地址可通过下述 CLI 流程在 `redis` 与 `redis_plaintext` 之间切换。同组字段名、配置值和其他规则必须全部保持不变。
 

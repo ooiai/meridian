@@ -125,6 +125,13 @@ observed version, and has successful sync and heartbeat ages below 45 and
 stale status or a hard failure such as a frozen project make it unhealthy.
 Use this signal for alerting independently of business readiness.
 
+Starting with 0.1.14, a network or service outage during a long poll
+triggers a version check after backoff. If the version is unchanged, the
+client resumes long polling without downloading the snapshot. A single
+transient failure preserves the current status while both channels are
+fresh. A second consecutive sync failure marks the instance stale.
+Authorization, freeze and validation failures remain immediately visible.
+
 A rejected long poll (HTTP 429) retries the wait with exponential backoff
 and jitter. It does not fetch a snapshot or toggle the reported status.
 The client accepts Retry-After seconds or an HTTP date, capped at 5 minutes.
@@ -185,3 +192,12 @@ private volume at `state_dir` (0700, writable by the service UID, with file
 locking and atomic rename support). Never clone that volume into another
 replica. An installed key takes precedence over the token even if revoked.
 After a lost registration response, restart with the same volume to recover.
+
+## Legacy input sections (0.1.15)
+
+The application macro registers sections marked `#[meridian(legacy = OldFields)]`
+with the matching derive crate. Import and v1 upgrade check the binding against
+the original input before canonicalizing the section through Serde. A v2
+snapshot can still contain the old fields. Only the current rules and values
+are published. Use a separate flat group without custom field routing for
+each converted section. Keep the conversion and validation in the owning type.

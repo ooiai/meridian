@@ -80,7 +80,7 @@ check-backend: ## 检查 Rust 格式、Clippy 并运行测试（含 SDK）
 
 check-ui: build-ui ## 构建控制台后检查 TypeScript 类型
 	cd frontend && $(CONSOLE) typecheck
-	cd frontend/apps/console && node --test tests/routes.mjs
+	cd frontend/apps/console && node --test tests/routes.mjs tests/shutdown.mjs
 
 build: build-backend build-ui ## 构建发布版服务端和控制台
 

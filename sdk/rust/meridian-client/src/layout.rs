@@ -215,6 +215,8 @@ impl ConfigSchema {
             deployment == p.deployment && pin == p.resources_sha256,
             "v1 field ownership"
         );
+        // The stored binding hashes the original input, before any conversion.
+        self.normalize(&mut input)?;
         let mut projected = self.to_sets(&input)?;
         projected["binding"]["anchor"] = json!(pin);
         self.project(&projected)?;
@@ -233,6 +235,43 @@ impl ConfigSchema {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v1_checks_original_binding_before_canonicalizing_legacy_keys() {
+        let mut schema = ConfigSchema::managed([(
+            "worker.port".into(),
+            json!({"kind":"integer","mode":"restart","$v1_group":"old"}),
+        )])
+        .unwrap();
+        schema.layout.hash = &["old.worker"];
+        schema.add_legacy(
+            "worker",
+            vec![("number".into(), json!({"kind":"integer"}))],
+            |v| Ok(json!({"port":v["number"]})),
+        );
+        let input = json!({"worker":{"number":42}});
+        let (deployment, pin) = schema.binding_parts(&input).unwrap();
+        let profile: Profile = serde_json::from_value(json!({
+            "client":{"endpoint":"http://localhost:1234","deployment":"test","instance":"one",
+            "scope":{"project":"1","environment":"1","application":"1","cluster":"1"},
+            "supported":[{"version":"1","digest":"test"}],"credential_file":"unused"},
+            "deployment":deployment,"resources_sha256":pin
+        }))
+        .unwrap();
+        let mut snap = Snapshot {
+            scope: profile.client.scope.clone(),
+            deployment: "test".into(),
+            contract: profile.client.supported[0].clone(),
+            version: "1".into(),
+            release_id: "1".into(),
+            mode: "hot".into(),
+            sets: json!({"old":input}),
+        };
+        let (current, _) = schema.legacy(&profile, &snap).unwrap();
+        assert_eq!(current, json!({"worker":{"port":42}}));
+        snap.sets["old"] = current;
+        assert!(schema.legacy(&profile, &snap).is_err());
+    }
 
     #[test]
     fn v1_uses_only_owned_fields_active_alias_and_pinned_resources() {

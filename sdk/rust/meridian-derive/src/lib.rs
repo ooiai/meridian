@@ -25,7 +25,12 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
     };
     for attr in input.attrs.iter().filter(|a| a.path().is_ident("serde")) {
         attr.parse_nested_meta(|m| {
-            if m.path.is_ident("default") {
+            if m.path.is_ident("default") || m.path.is_ident("deny_unknown_fields") {
+                Ok(())
+            } else if m.path.is_ident("remote") {
+                if m.value()?.parse::<LitStr>()?.value() != "Self" {
+                    return Err(m.error("only remote Self is supported"));
+                }
                 Ok(())
             } else {
                 Err(m.error("use explicit serde field names for Meridian"))
@@ -54,34 +59,54 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
     }
     let v1_hash = v1_hash.unwrap_or_else(|| quote!([]));
     let mut live = Vec::new();
+    let mut conversions = Vec::new();
+    let mut members = Vec::new();
     let rules = fields
         .named
         .iter()
-        .map(|f| field(f, &mut live))
+        .map(|f| {
+            let mut skip = false;
+            let tokens = field(f, &mut live, &mut conversions, &mut skip)?;
+            if !skip {
+                members.push(&f.ident);
+            } else if target.is_none() || hot_type.is_some() {
+                return Err(Error::new_spanned(
+                    f,
+                    "skip_target requires a static target",
+                ));
+            }
+            Ok(tokens)
+        })
         .collect::<Result<Vec<_>>>()?;
     let adapter = if let Some(target) = target {
-        let ty = hot_type
-            .as_ref()
-            .ok_or_else(|| Error::new_spanned(name, "target requires hot_type"))?;
-        let members = fields.named.iter().map(|f| &f.ident);
-        let updates: Vec<_> = live.iter().map(|(id, _)| id).collect();
-        quote! {
-            impl From<&#name> for #target {
-                fn from(input: &#name) -> Self {
-                    Self { #(#members: input.#members.clone(),)* }
+        if let Some(ty) = &hot_type {
+            let updates: Vec<_> = live.iter().map(|(id, _)| id).collect();
+            quote! {
+                impl From<&#name> for #target {
+                    fn from(input: &#name) -> Self {
+                        Self { #(#members: input.#members.clone(),)* }
+                    }
+                }
+                impl From<&#name> for #ty {
+                    fn from(input: &#name) -> Self {
+                        Self { #(#updates: input.#updates.clone(),)* }
+                    }
+                }
+                impl #ty {
+                    pub fn apply(self, current: &mut ::std::sync::Arc<#target>) -> bool {
+                        if true #(&& current.#updates == self.#updates)* { return false; }
+                        let next = ::std::sync::Arc::make_mut(current);
+                        #(next.#updates = self.#updates;)*
+                        true
+                    }
                 }
             }
-            impl From<&#name> for #ty {
-                fn from(input: &#name) -> Self {
-                    Self { #(#updates: input.#updates.clone(),)* }
-                }
-            }
-            impl #ty {
-                pub fn apply(self, current: &mut ::std::sync::Arc<#target>) -> bool {
-                    if true #(&& current.#updates == self.#updates)* { return false; }
-                    let next = ::std::sync::Arc::make_mut(current);
-                    #(next.#updates = self.#updates;)*
-                    true
+        } else {
+            quote! {
+                impl From<#name> for #target {
+                    fn from(input: #name) -> Self {
+                        Self { #(#members: input.#members,)* }
+                    }
                 }
             }
         }
@@ -120,6 +145,13 @@ fn expand(input: DeriveInput) -> Result<Tokens> {
         #adapter
         impl #impl_g #name #ty_g #where_c {
             pub const MERIDIAN_V1_HASH: &'static [&'static str] = &#v1_hash;
+            #[doc(hidden)]
+            pub fn meridian_conversions(mut _register: impl FnMut(
+                &'static str, ::std::vec::Vec<(::std::string::String, ::serde_json::Value)>,
+                fn(::serde_json::Value) -> ::serde_json::Result<::serde_json::Value>
+            )) {
+                #(#conversions)*
+            }
             pub fn meridian_fields() -> ::std::vec::Vec<(::std::string::String, ::serde_json::Value)> {
                 let mut fields: ::std::vec::Vec<(::std::string::String, ::serde_json::Value)> = ::std::vec::Vec::new();
                 #(#rules)*
@@ -180,7 +212,12 @@ fn sensitive(name: &str) -> bool {
     })
 }
 
-fn field(f: &Field, live: &mut Vec<(syn::Ident, Tokens)>) -> Result<Tokens> {
+fn field(
+    f: &Field,
+    live: &mut Vec<(syn::Ident, Tokens)>,
+    conversions: &mut Vec<Tokens>,
+    skip: &mut bool,
+) -> Result<Tokens> {
     let rust_name = syn::ext::IdentExt::unraw(f.ident.as_ref().unwrap()).to_string();
     let mut name = rust_name.clone();
     let mut flatten = false;
@@ -191,6 +228,8 @@ fn field(f: &Field, live: &mut Vec<(syn::Ident, Tokens)>) -> Result<Tokens> {
                 name = m.value()?.parse::<LitStr>()?.value();
             } else if m.path.is_ident("flatten") {
                 flatten = true;
+            } else if m.path.is_ident("alias") {
+                m.value()?.parse::<LitStr>()?;
             } else if m.path.is_ident("default") {
                 defaulted = true;
                 if m.input.peek(syn::Token![=]) {
@@ -216,6 +255,7 @@ fn field(f: &Field, live: &mut Vec<(syn::Ident, Tokens)>) -> Result<Tokens> {
     let mut policy = None;
     let mut custom = None;
     let mut records = None;
+    let mut legacy = None;
     let mut layout = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for attr in f.attrs.iter().filter(|a| a.path().is_ident("meridian")) {
@@ -236,6 +276,9 @@ fn field(f: &Field, live: &mut Vec<(syn::Ident, Tokens)>) -> Result<Tokens> {
                 }
                 "deployment" => layout.push(quote!(rule["$deployment"] = ::serde_json::json!(if _path.contains('.') {"root"} else {"leaf"});)),
                 "v1_flat" => layout.push(quote!(rule["$v1_key"] = ::serde_json::json!(_path);)),
+                "skip_target" => *skip = true,
+                "legacy" => legacy = Some(m.value()?.parse::<syn::Path>()?),
+                "revealable" => options.push(quote!("revealable": true)),
                 "records" => records = Some(m.value()?.parse::<syn::Path>()?),
                 "defaults" | "identity" => (),
                 "with" => custom = Some(m.value()?.parse::<syn::Path>()?),
@@ -295,6 +338,34 @@ fn field(f: &Field, live: &mut Vec<(syn::Ident, Tokens)>) -> Result<Tokens> {
             "a secret cannot be a deployment field",
         ));
     }
+    seen.remove("skip_target");
+    if seen.contains("revealable")
+        && (policy.as_deref() != Some("secret")
+            || seen.contains("format")
+            || type_parts(base)?.0 != "String")
+    {
+        return Err(Error::new_spanned(
+            f,
+            "revealable requires a plain secret string",
+        ));
+    }
+    if let Some(old) = legacy {
+        if flatten
+            || nullable
+            || seen
+                .iter()
+                .any(|key| !matches!(key.as_str(), "legacy" | "v1_group"))
+        {
+            return Err(Error::new_spanned(f, "legacy requires a required section"));
+        }
+        conversions.push(quote! {
+            _register(#name, #old::meridian_fields(), |value| {
+                ::serde_json::to_value(::serde_json::from_value::<#base>(value)?)
+            });
+        });
+        seen.remove("legacy");
+        policy = Some("section".into());
+    }
     let startup_only = ["deployment", "overridable", "instance_id", "v1_key"]
         .iter()
         .any(|key| seen.contains(*key));
@@ -342,22 +413,30 @@ fn field(f: &Field, live: &mut Vec<(syn::Ident, Tokens)>) -> Result<Tokens> {
         return emit(quote! {
             let mut columns = Vec::new();
             let mut private = Vec::new();
+            let mut revealable = true;
             let mut lists = Vec::new();
             let mut identity = None;
             for (key, rule) in <#row>::meridian_fields() {
                 if rule["$identity"] == true {
                     assert!(identity.replace(key.clone()).is_none(), "duplicate record identity");
                 }
-                if rule["access"] == "secret" { private.push(key); }
+                if rule["access"] == "secret" {
+                    revealable &= rule["revealable"] == true;
+                    private.push(key);
+                }
                 else {
                     if rule["kind"] == "array" {lists.push(key.clone());}
                     columns.push(key);
                 }
             }
-            fields.push((::std::string::String::from(#name), ::serde_json::json!({
+            let mut record = ::serde_json::json!({
                 "kind":"array","mode":"coordinated","format":"records","identity":identity.expect("missing record identity"),
                 "access":"secret","columns":columns,"private":private,"lists":lists
-            })));
+            });
+            if revealable && !private.is_empty() {
+                record["revealable"] = ::serde_json::json!(true);
+            }
+            fields.push((::std::string::String::from(#name), record));
         });
     }
     if seen.contains("identity") {
@@ -494,6 +573,42 @@ mod tests {
     #[test]
     fn rejects_conflicting_policies_and_implicit_credentials() {
         for input in [
+            parse_quote!(
+                struct A {
+                    #[meridian(secret, revealable)]
+                    value: usize,
+                }
+            ),
+            parse_quote!(
+                struct A {
+                    #[meridian(secret, revealable, format = "redis_plaintext")]
+                    value: String,
+                }
+            ),
+            parse_quote!(
+                struct A {
+                    #[meridian(managed, revealable)]
+                    value: String,
+                }
+            ),
+            parse_quote!(
+                struct A {
+                    #[meridian(revealable)]
+                    value: String,
+                }
+            ),
+            parse_quote!(
+                struct A {
+                    #[meridian(skip_target)]
+                    value: String,
+                }
+            ),
+            parse_quote!(
+                struct A {
+                    #[meridian(legacy = Old)]
+                    value: Option<Section>,
+                }
+            ),
             parse_quote!(
                 struct A {
                     #[meridian(secret, deployment)]

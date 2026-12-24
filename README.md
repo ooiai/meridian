@@ -47,7 +47,7 @@ make docker-prod
 
 ## 本机 Docker 启动
 
-在 Meridian 根目录运行 `make docker`。需要 Docker Compose v2 或更高版本、系统 Python 3 和 PyYAML、OpenSSL 和支持 `--retry-all-errors` 的 curl。每次启动都会增量构建 API 和控制台镜像，复用未变更的 Docker 构建层。构建成功后使用新镜像检查配置、执行迁移并重建两个应用容器。首次启动按配置创建所需的内置服务，并在空库初始化管理员。已有 `deploy/local.sh` 环境复用原来的容器、数据卷和 `.lab`。请先停掉占用 6621、6622、8608 的原生 Meridian 服务。命令不会停止其他进程。
+在 Meridian 根目录运行 `make docker`。需要 Docker Compose v2 或更高版本、系统 Python 3 和 PyYAML、OpenSSL 和支持 `--retry-all-errors` 的 curl。每次启动都会增量构建 API 和控制台镜像，复用未变更的 Docker 构建层。构建成功后使用新镜像检查配置、执行迁移。Compose 只替换镜像或运行参数有变化的容器。服务端跟踪挂载的 YAML、根密钥和可选运维文件的文件标识、大小及时间戳，支持原地修改和原子替换。仅更新时间戳也可能触发服务端重建。首次启动按配置创建所需的内置服务，并在空库初始化管理员。已有 `deploy/local.sh` 环境复用原来的容器、数据卷和 `.lab`。请先停掉占用 6621、6622、8608 的原生 Meridian 服务。命令不会停止其他进程。
 
 打开 [Meridian 控制台](http://meridian.localhost:8608/)，本机初始账号为 `developer`，密码在仓库根目录的 `.lab/password`，不含末尾换行。管理员账号独立于 StackLoom 和 PostgreSQL。重复启动不会重置口令，修改口令文件也不能更改数据库中已有的密码。本机 HTTP 预览地址遇到来源校验拒绝时会跳转到专用控制台，并保留集群和页签。若预览工具拦截跳转，请在浏览器直接打开上面的地址。
 
@@ -56,6 +56,7 @@ make docker-prod
 StackLoom 契约 v2 在“配置管理”中管理数据库、Redis、Apalis、对象存储、通知、身份、监听和监控等。选择正确的项目、环境和集群，确认有 read、import 和 publish 权限。敏感字段仅支持替换。发布、排空及回滚见[运维手册](docs/operations.md)。
 
 - `make docker-build` 跳过 Docker 层缓存，强制重建两个镜像并启动。Cargo 仍可复用挂载的编译缓存。
+- 容器收到 SIGTERM 后停止接收新请求，服务端结束长轮询，在途请求最多保留 8 秒。镜像构建完成后，运行 `sh tests/docker-lifecycle.sh` 可在独立 Compose 项目验证复用、配置重载和退出。
 - `make docker-stop` 停止 API 与控制台，保留本机 PostgreSQL、Redis 和数据，便于切回原生开发。已绑定的业务实例冷启动需要机器 API 在线。
 - 容器仅绑定本机回环端口。备份时将 PostgreSQL 数据与匹配的 `.lab/key` 安全保存。请勿删除或重新生成已有环境的密钥。业务首次绑定使用宿主机 CLI，按下节执行 `cargo build --locked`。
 

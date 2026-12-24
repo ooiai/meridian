@@ -15,7 +15,9 @@ macro_rules! application {
     ($config:ty $(, $validate:path)? $(,)?) => {{
         static APP: ::std::sync::LazyLock<$crate::Meridian<$config>> =
             ::std::sync::LazyLock::new(|| {
-                $crate::Meridian::new(
+                #[allow(unused_imports)]
+                use $crate::application::NoConversions as _;
+                let mut app = $crate::Meridian::new(
                     <$config>::meridian_fields(),
                     <$config>::MERIDIAN_V1_HASH,
                     env!("CARGO_PKG_VERSION"),
@@ -24,11 +26,25 @@ macro_rules! application {
                         $($validate(&cfg)?;)?
                         Ok(cfg)
                     },
-                ).expect("invalid Meridian configuration declaration")
+                ).expect("invalid Meridian configuration declaration");
+                <$config>::meridian_conversions(|name, fields, convert| {
+                    app.schema.add_legacy(name, fields, convert);
+                });
+                app
             });
         &*APP
     }};
 }
+
+// Older derive versions only generated meridian_fields and MERIDIAN_V1_HASH.
+#[doc(hidden)]
+pub trait NoConversions {
+    fn meridian_conversions(
+        _: impl FnMut(&'static str, Vec<(String, Value)>, fn(Value) -> serde_json::Result<Value>),
+    ) {
+    }
+}
+impl<T> NoConversions for T {}
 
 #[doc(hidden)]
 pub fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T> {
@@ -62,8 +78,9 @@ impl<T> Meridian<T> {
         self.schema.load(path, self.build, self.decode, None).await
     }
 
-    pub fn import(&self, input: Value) -> Result<Value> {
+    pub fn import(&self, mut input: Value) -> Result<Value> {
         let (local, pin) = self.schema.binding_parts(&input)?;
+        self.schema.normalize(&mut input)?;
         // Check the source too: null removal during projection must not
         // turn an invalid application value into a valid default.
         let mut source = input.clone();

@@ -187,6 +187,7 @@ test("showing a secret is scoped to one field and never creates a draft", async 
         reveal: { group: "app", key: "first" },
       });
       reads++;
+      if (reads === 2) return route.fulfill({ status: 428, json: {} });
       return route.fulfill({ json: { value: "sample" } });
     }
     return route.fulfill({
@@ -218,11 +219,16 @@ test("showing a secret is scoped to one field and never creates a draft", async 
   await expect(page.locator('[data-edited="true"]')).toHaveCount(0);
   await toggle.click();
   await expect(first).toHaveValue("");
+  // A failed read must not enter the password verification flow for writes.
+  await toggle.click();
+  await expect(page.getByText("读取失败", { exact: true })).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(first).toHaveAttribute("type", "password");
   await first.fill("replacement");
   await toggle.click();
   await expect(first).toHaveValue("replacement");
   await expect(first).toHaveAttribute("type", "text");
-  expect(reads).toBe(1);
+  expect(reads).toBe(2);
 });
 
 test("group filter, typed edits, draft cancellation and read-only project", async ({

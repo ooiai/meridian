@@ -118,12 +118,16 @@ impl Service {
         Ok(())
     }
 
-    pub async fn run_plans(self) {
+    pub async fn run_plans(self, mut shutdown: tokio::sync::watch::Receiver<()>) {
         let mut ticks = tokio::time::interval(Duration::from_secs(2));
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut cleanup = 0;
         loop {
-            ticks.tick().await;
+            tokio::select! {
+                biased;
+                _ = shutdown.changed() => return,
+                _ = ticks.tick() => {}
+            }
             let Ok(jobs) = sqlx::query_as::<_, (i64, i64)>(
                 "SELECT cluster_id,release_id FROM release_plans
                 WHERE state='scheduled' AND run_at<=now() ORDER BY run_at LIMIT 100",

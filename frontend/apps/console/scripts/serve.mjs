@@ -5,7 +5,7 @@ import handler from "../dist/server/server.js";
 import { canProxy } from "./proxy.ts";
 const upstream = new URL(process.env.MERIDIAN_ADMIN || "http://127.0.0.1:6621");
 const types = { js: "text/javascript", css: "text/css", woff2: "font/woff2" };
-createServer(async (req, res) => {
+const server = createServer(async (req, res) => {
   try {
     const path = req.url || "/";
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -62,3 +62,11 @@ createServer(async (req, res) => {
     res.writeHead(502).end();
   }
 }).listen(Number(process.env.PORT || 8608), process.env.BIND || "127.0.0.1");
+
+function shutdown() {
+  server.close(() => process.exit(0));
+  // Leave time for the process to exit before Docker's default 10s deadline.
+  setTimeout(() => process.exit(1), 8000).unref();
+}
+process.once("SIGTERM", shutdown);
+process.once("SIGINT", shutdown);

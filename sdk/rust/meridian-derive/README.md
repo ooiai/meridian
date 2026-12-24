@@ -93,3 +93,17 @@ the first digest group on import. A nested `v1_flat` live value used its own
 name in the parent group. A `v1_key = "name"` alias restores an active nonempty
 string from the old group using the provider's declared `cases`. These directives
 are stripped from the v2 schema.
+
+## 0.1.15
+
+- `#[meridian(secret, revealable)]` opts a plain secret string into the
+  server's permission-checked reveal operation. Record arrays opt in only when
+  every private column is explicitly marked. Other secrets remain write-only.
+- `#[meridian(target = Runtime)]` generates a consuming `From<Config>` using
+  matching Rust field names. Use `#[meridian(skip_target)]` for local fields
+  absent from the target. The existing `hot_type` adapter remains borrowing.
+- `#[meridian(legacy = OldFields)]` on a required, flat top-level section
+  declares extra keys accepted on input. Derive `MeridianConfig` on
+  `OldFields` for those keys alone. The section deserializer must reject
+  ambiguous forms. Its serializer emits the current representation.
+  Use the 0.1.15 client application macro to register the conversions.

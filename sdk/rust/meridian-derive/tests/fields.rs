@@ -156,3 +156,54 @@ fn startup_resources_and_explicit_policies_stay_protected() {
     assert_eq!(rules[6].1["mode"], "coordinated");
     assert_eq!(rules[7].1["access"], "secret");
 }
+
+#[test]
+fn record_view_requires_every_private_column_to_opt_in() {
+    #[allow(dead_code)]
+    #[derive(MeridianConfig)]
+    struct Row {
+        #[meridian(managed, identity)]
+        id: String,
+        #[meridian(secret, revealable)]
+        first: String,
+        #[meridian(secret)]
+        second: String,
+    }
+    #[allow(dead_code)]
+    #[derive(MeridianConfig)]
+    struct Form {
+        #[meridian(records = Row)]
+        rows: Vec<Row>,
+        #[meridian(secret, revealable, min = 1)]
+        value: Option<String>,
+    }
+    let rules = Form::meridian_fields();
+    assert_eq!(rules[0].1["private"], json!(["first", "second"]));
+    assert!(rules[0].1.get("revealable").is_none());
+    assert_eq!(
+        rules[1].1,
+        json!({"kind":"string","mode":"coordinated","access":"secret","revealable":true,"nullable":true,"min":1})
+    );
+}
+
+#[test]
+fn target_moves_matching_fields_and_omits_local_settings() {
+    #[derive(MeridianConfig)]
+    #[meridian(target = Target)]
+    struct Input {
+        #[meridian(managed)]
+        name: String,
+        #[meridian(managed, skip_target)]
+        local: bool,
+    }
+    struct Target {
+        name: String,
+    }
+    let item = Input {
+        name: "worker".into(),
+        local: true,
+    };
+    assert!(item.local);
+    assert_eq!(Target::from(item).name, "worker");
+    assert_eq!(Input::meridian_fields().len(), 2);
+}

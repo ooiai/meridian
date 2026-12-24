@@ -5,6 +5,8 @@ services:
       context: ..
       dockerfile: backend/Dockerfile
     image: ${MERIDIAN_SERVER_IMAGE:-meridian-server:local}
+    labels:
+      tech.digidoug.meridian.bind-revision: "${MERIDIAN_BIND_REVISION:-}"
     user: "${MERIDIAN_UID:-10001}:${MERIDIAN_GID:-10001}"
     extra_hosts:
       - "host.docker.internal:host-gateway"

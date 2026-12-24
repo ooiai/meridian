@@ -278,7 +278,11 @@ export function Panel({
     setBusy(true);
     error("");
     try {
-      const res = await write<Preview>("config/" + op, payload);
+      const path = "config/" + op;
+      const res =
+        op === "publish" || op === "activate"
+          ? await api<Preview>(path, payload, csrf)
+          : await write<Preview>(path, payload);
       if (op === "revoke" || op === "cancelrotation") {
         setIssued(undefined);
         setRotation(undefined);
@@ -1177,7 +1181,7 @@ export function Panel({
             reveal={
               form && page.current
                 ? async (group, key, identity, column) => {
-                    const result = await write<{ value: string | null }>(
+                    const result = await api<{ value: string | null }>(
                       "config/current",
                       {
                         cluster_id: cid,
@@ -1188,6 +1192,7 @@ export function Panel({
                         expected_release_id: page.current,
                         reveal: { group, key, identity, column },
                       },
+                      csrf,
                     );
                     return result.value;
                   }

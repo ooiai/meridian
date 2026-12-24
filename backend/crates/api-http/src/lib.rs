@@ -17,6 +17,7 @@ use meridian_infra::{
 use meridian_protocol::Request;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
+use tokio::sync::watch;
 
 #[derive(Clone)]
 struct Admin {
@@ -163,9 +164,7 @@ async fn admin(
         if matches!(
             op,
             Backup
-                | Publish
                 | Reorder
-                | Activate
                 | Cancel
                 | Provision
                 | Revoke
@@ -180,8 +179,7 @@ async fn admin(
                 | Renewal
                 | Incident
                 | Notify
-        ) || (op == Current && v.get("reveal").is_some())
-        {
+        ) {
             ensure!(s.recent_login(session).await?, "recent_login");
         }
         let action = op.path().rsplit('/').next().unwrap();
@@ -360,6 +358,7 @@ async fn enroll(State(s): State<Service>, h: HeaderMap, Json(v): Json<Value>) ->
 }
 
 async fn machine(
+    Extension(mut shutdown): Extension<watch::Receiver<()>>,
     State(s): State<Service>,
     Path(op): Path<String>,
     h: HeaderMap,
@@ -368,17 +367,18 @@ async fn machine(
     let Some(secret) = value(&h, "authorization").strip_prefix("Bearer ") else {
         return response(Err(anyhow::anyhow!("unauthorized")));
     };
-    response(
-        s.machine(
-            req,
-            secret,
-            &op,
-            value(&h, "x-meridian-fields") == "dynamic",
-            value(&h, "x-meridian-rotation"),
-            value(&h, "x-meridian-wait") == "snapshot-v1",
-        )
-        .await,
-    )
+    let request = s.machine(
+        req,
+        secret,
+        &op,
+        value(&h, "x-meridian-fields") == "dynamic",
+        value(&h, "x-meridian-rotation"),
+        value(&h, "x-meridian-wait") == "snapshot-v1",
+    );
+    tokio::select! {
+        result = request => response(result),
+        _ = shutdown.changed(), if op == "wait" => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
 }
 async fn health(State(s): State<Service>) -> StatusCode {
     if s.ready().await {
@@ -393,6 +393,7 @@ pub async fn serve(
     admin_bind: String,
     machine_bind: String,
     slider_enabled: bool,
+    shutdown: watch::Receiver<()>,
 ) -> Result<()> {
     ensure!(
         origin.starts_with("https://")
@@ -421,16 +422,22 @@ pub async fn serve(
         .merge(health.clone());
     let internal = Router::new()
         .route("/internal/v1/config/enroll", post(enroll))
-        .route("/internal/v1/config/{op}", post(machine))
+        .route(
+            "/internal/v1/config/{op}",
+            post(machine).layer(Extension(shutdown.clone())),
+        )
         .layer(DefaultBodyLimit::max(16384))
         .with_state(s.clone())
         .merge(health);
     let a = tokio::net::TcpListener::bind(admin_bind).await?;
     let b = tokio::net::TcpListener::bind(machine_bind).await?;
     tokio::spawn(s.subscribe());
-    tokio::try_join!(async { axum::serve(a, management).await }, async {
-        axum::serve(b, internal).await
-    })?;
+    let drain = |mut stop: watch::Receiver<()>| async move {
+        let _ = stop.changed().await;
+    };
+    let admin = axum::serve(a, management).with_graceful_shutdown(drain(shutdown.clone()));
+    let machine = axum::serve(b, internal).with_graceful_shutdown(drain(shutdown));
+    tokio::try_join!(admin.into_future(), machine.into_future())?;
     Ok(())
 }
 

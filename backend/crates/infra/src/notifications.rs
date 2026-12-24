@@ -215,7 +215,7 @@ impl Service {
         Ok(())
     }
 
-    pub async fn run_notifications(self) {
+    pub async fn run_notifications(self, mut shutdown: tokio::sync::watch::Receiver<()>) {
         loop {
             if self.scan_clusters().await.is_err() {
                 eprintln!("Incident scan failed");
@@ -226,7 +226,10 @@ impl Service {
                 self.notifier
                     .store(now(), std::sync::atomic::Ordering::Relaxed);
             }
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            tokio::select! {
+                _ = shutdown.changed() => return,
+                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+            }
         }
     }
 

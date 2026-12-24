@@ -30,18 +30,9 @@ test("login, select cluster, edit, preview, publish, verify two replicas, logout
   await page.getByRole("button", { name: "预览变更" }).click();
   const modal = page.getByRole("dialog");
   await expect(modal).toContainText(title);
-  await page.route(
-    "**/apiv1/config/publish",
-    (route) => route.fulfill({ status: 428, json: {} }),
-    { times: 1 },
-  );
+  const published = page.waitForResponse("**/apiv1/config/publish");
   await modal.getByRole("button", { name: "确认发布" }).click();
-  await page
-    .getByRole("dialog", { name: "验证身份" })
-    .getByRole("button", { name: "取消" })
-    .click();
-  await expect(modal).toContainText(title);
-  await modal.getByRole("button", { name: "确认发布" }).click();
+  expect((await published).status()).toBe(200);
   await expect(modal).toHaveCount(0);
   await expect(page.getByLabel("subject_prefix")).toHaveValue(title);
   await page.reload();

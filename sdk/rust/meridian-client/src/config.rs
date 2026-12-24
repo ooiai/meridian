@@ -1,6 +1,28 @@
 //! Map derived serde paths to Meridian groups without importing application types.
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+struct LegacySection {
+    name: &'static str,
+    fields: Vec<(String, Value)>,
+    convert: fn(Value) -> serde_json::Result<Value>,
+}
+
+impl LegacySection {
+    fn applies(&self, value: &Value) -> bool {
+        self.fields.iter().any(|(key, _)| value.get(key).is_some())
+    }
+
+    fn canonical(&self, value: Value) -> Result<Value> {
+        for (key, rule) in &self.fields {
+            if let Some(field) = value.get(key) {
+                validate_rule(rule, field, &value)?;
+            }
+        }
+        (self.convert)(value).map_err(|_| anyhow::anyhow!("invalid legacy section"))
+    }
+}
 
 struct Field {
     path: Vec<String>,
@@ -16,6 +38,7 @@ pub struct ConfigSchema {
     fields: Vec<Field>,
     schema: Value,
     shape: Value,
+    legacy: BTreeMap<String, LegacySection>,
     pub(crate) layout: crate::layout::Layout,
 }
 
@@ -100,8 +123,57 @@ impl ConfigSchema {
             fields: mapped,
             schema,
             shape,
+            legacy: BTreeMap::new(),
             layout,
         })
+    }
+
+    // Legacy keys are local input only. Never add them to the published schema.
+    #[doc(hidden)]
+    pub fn add_legacy(
+        &mut self,
+        name: &'static str,
+        fields: Vec<(String, Value)>,
+        convert: fn(Value) -> serde_json::Result<Value>,
+    ) {
+        let group = name.replace('_', "-");
+        assert!(
+            self.schema[&group]["fields"].is_object()
+                && self.fields.iter().all(|f| {
+                    if f.path[0] == name {
+                        f.path.len() == 2 && f.group == group
+                    } else {
+                        f.group != group
+                    }
+                }),
+            "legacy requires a flat section with its own group"
+        );
+        for (key, rule) in &fields {
+            assert!(
+                !key.contains('.') && self.shape[name].get(key).is_none(),
+                "conflicting legacy key"
+            );
+            add_input_path(&mut self.shape, &[name.into(), key.clone()], rule)
+                .expect("invalid legacy key");
+        }
+        self.legacy.insert(
+            group,
+            LegacySection {
+                name,
+                fields,
+                convert,
+            },
+        );
+    }
+
+    pub(crate) fn normalize(&self, input: &mut Value) -> Result<()> {
+        for section in self.legacy.values() {
+            let name = section.name;
+            if section.applies(&input[name]) {
+                input[name] = section.canonical(input[name].take())?;
+            }
+        }
+        Ok(())
     }
 
     /// Grouped rules for provisioning.
@@ -117,6 +189,14 @@ impl ConfigSchema {
     /// Flatten application input. The caller supplies wire-only values separately.
     pub fn to_sets(&self, input: &Value) -> Result<Value> {
         self.check_input(input)?;
+        let mut canonical;
+        let input = if self.legacy.values().any(|s| s.applies(&input[s.name])) {
+            canonical = input.clone();
+            self.normalize(&mut canonical)?;
+            &canonical
+        } else {
+            input
+        };
         let mut sets = json!({});
         for f in &self.fields {
             let value = f.path.iter().try_fold(input, |v, k| v.get(k));
@@ -132,15 +212,28 @@ impl ConfigSchema {
     pub fn project(&self, sets: &Value) -> Result<Value> {
         let mut known = json!({});
         for (group, definition) in self.schema.as_object().unwrap() {
+            let mut values = &sets[group];
+            let converted;
+            if let Some(section) = self.legacy.get(group).filter(|s| s.applies(values)) {
+                let name = section.name;
+                // Keep unrelated dynamic additions out of strict application deserializers.
+                let mut owned = values.clone();
+                owned
+                    .as_object_mut()
+                    .unwrap()
+                    .retain(|key, _| self.shape[name].get(key).is_some());
+                converted = section.canonical(owned)?;
+                values = &converted;
+            }
             for (name, rule) in definition["fields"].as_object().unwrap() {
-                let Some(value) = sets[group].get(name) else {
+                let Some(value) = values.get(name) else {
                     ensure!(
                         rule["optional"] == true,
                         "missing required configuration field"
                     );
                     continue;
                 };
-                validate_rule(rule, value, &sets[group])?;
+                validate_rule(rule, value, values)?;
                 known[group][name] = value.clone();
             }
         }

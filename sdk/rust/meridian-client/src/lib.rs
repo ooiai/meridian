@@ -246,12 +246,12 @@ impl MeridianClient {
         let poll = async move {
             let mut backoff = 1;
             let mut retries = 0;
-            let mut fetch = false;
+            let mut op = "wait";
             let mut applied_status = "active";
             loop {
                 let next = async {
-                    if !fetch {
-                        let mut reply = self.call("wait").await?;
+                    if op != "get" {
+                        let mut reply = self.call(op).await?;
                         match reply["changed"].as_bool() {
                             Some(false) => return Ok(None),
                             Some(true) => {
@@ -259,7 +259,7 @@ impl MeridianClient {
                                     return self.validate(value.take()).map(Some);
                                 }
                                 // A server without inline delivery returns metadata only.
-                                fetch = true;
+                                op = "get";
                             }
                             None => return Err(SyncError::InvalidSnapshot),
                         }
@@ -270,7 +270,8 @@ impl MeridianClient {
                 match next {
                     Ok(None) => {
                         backoff = 1;
-                        let recovered = self.request.status != applied_status;
+                        let recovered = op == "version" || self.request.status != applied_status;
+                        op = "wait";
                         self.request.status = applied_status.into();
                         self.health.sync(&self.request, None);
                         if recovered {
@@ -299,22 +300,33 @@ impl MeridianClient {
                         self.request.status = applied_status.into();
                         self.health.sync(&self.request, None);
                         tx.send_replace(Arc::new(self.clone()));
-                        fetch = state == Apply::Failed && retries < 3;
-                        if fetch {
+                        op = "wait";
+                        if state == Apply::Failed && retries < 3 {
+                            op = "get";
                             retries += 1;
                             sleep(Duration::from_secs(1 << retries)).await;
                         }
                         backoff = 1;
                     }
                     Err(e) => {
-                        // Retry the failed operation. In particular, a rejected wait
-                        // must never trigger a full snapshot or reset wait backoff.
                         let status = match e {
                             SyncError::Unauthorized => "unauthorized",
                             SyncError::Incompatible => "incompatible",
                             SyncError::ProjectFrozen => {
-                                fetch = true;
+                                op = "get";
                                 "stale"
+                            }
+                            SyncError::Network | SyncError::Unavailable => {
+                                // A new wait may block for 30s even after connectivity returns.
+                                // Keep outstanding fetches, including failed application retries.
+                                if op == "wait" {
+                                    op = "version";
+                                }
+                                if self.health.snapshot().sync_failures == 0 {
+                                    self.request.status.as_str()
+                                } else {
+                                    "stale"
+                                }
                             }
                             SyncError::RateLimited { .. } => self.request.status.as_str(),
                             _ => "stale",

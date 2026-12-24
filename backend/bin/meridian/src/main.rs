@@ -65,6 +65,20 @@ async fn main() -> Result<()> {
     }
     Ok(())
 }
+async fn shutdown_signal() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate())?;
+        tokio::select! {
+            _ = term.recv() => Ok(()),
+            result = tokio::signal::ctrl_c() => result,
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await
+}
+
 async fn run() -> Result<()> {
     let mut args = env::args().skip(1);
     let op = args.next().context("command")?;
@@ -118,16 +132,32 @@ async fn run() -> Result<()> {
             s
         };
         tracing::info!("Starting Meridian {}", cfg.server.deployment);
-        tokio::spawn(s.clone().run_notifications());
-        tokio::spawn(s.clone().run_plans());
-        return meridian_http::serve(
+        // Closing the channel wakes all listeners, including in-flight long polls.
+        let (stop, shutdown) = tokio::sync::watch::channel(());
+        let notifications = tokio::spawn(s.clone().run_notifications(shutdown.clone()));
+        let plans = tokio::spawn(s.clone().run_plans(shutdown.clone()));
+        let http = meridian_http::serve(
             s,
             cfg.server.origin,
             cfg.server.admin_bind,
             cfg.server.machine_bind,
             cfg.security.slider_captcha_enabled,
-        )
-        .await;
+            shutdown,
+        );
+        tokio::pin!(http);
+        tokio::select! {
+            result = &mut http => return result,
+            signal = shutdown_signal() => signal?,
+        }
+        drop(stop);
+        return tokio::time::timeout(std::time::Duration::from_secs(8), async {
+            http.await?;
+            notifications.await?;
+            plans.await?;
+            Ok(())
+        })
+        .await
+        .context("shutdown timeout")?;
     }
     if op == "migrate" {
         return s.migrate().await;

@@ -93,3 +93,67 @@ async fn command_is_private_exclusive_and_validates_before_writing() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[derive(Deserialize, MeridianConfig)]
+struct LegacyApp {
+    #[meridian(legacy = OldLocation)]
+    storage_node: Location,
+    limit: Option<u32>,
+}
+
+#[derive(Deserialize, serde::Serialize, MeridianConfig)]
+#[serde(deny_unknown_fields)]
+struct Location {
+    #[serde(alias = "old_port")]
+    #[meridian(restart, min = 1)]
+    port: u16,
+}
+
+#[derive(MeridianConfig)]
+#[allow(dead_code)]
+struct OldLocation {
+    #[meridian(restart, min = 1, max = 1024)]
+    old_port: u16,
+}
+
+#[test]
+fn legacy_input_preserves_binding_and_only_publishes_current_fields() {
+    use sha2::{Digest, Sha256};
+    let app = application!(LegacyApp);
+    let input = json!({"storage_node":{"old_port":80}});
+    let doc = app.import(input.clone()).unwrap();
+    assert_eq!(
+        doc["resources_sha256"],
+        hex::encode(Sha256::digest(serde_json::to_vec(&input).unwrap()))
+    );
+    assert_eq!(doc["sets"]["storage-node"], json!({"port":80}));
+    assert!(!doc["schema"].to_string().contains("old_port"));
+    assert_eq!(
+        app.schema.to_sets(&input).unwrap()["storage-node"],
+        json!({"port":80})
+    );
+    let mut wire = doc["sets"].clone();
+    wire["storage-node"] = json!({"old_port":80,"future":true});
+    let first = app.schema.project(&wire).unwrap();
+    assert_eq!(first, doc["sets"]);
+    wire["root"]["limit"] = json!(42);
+    let updated = app.schema.project(&wire).unwrap();
+    assert!(app.schema.same_restart_fields(&first, &updated));
+    let decoded: LegacyApp = serde_json::from_value(app.schema.assemble(&updated)).unwrap();
+    assert_eq!(decoded.storage_node.port, 80);
+    assert_eq!(decoded.limit, Some(42));
+    for bad in [
+        json!({"old_port":0}),
+        json!({"old_port":1025}),
+        json!({"old_port":80,"port":80}),
+        json!({"old_port":"invalid"}),
+    ] {
+        assert!(app.import(json!({"storage_node":bad})).is_err());
+        wire["storage-node"] = bad;
+        assert!(app.schema.project(&wire).is_err());
+    }
+    assert!(
+        app.import(json!({"storage_node":{"old_port":80,"typo":true}}))
+            .is_err()
+    );
+}

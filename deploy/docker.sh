@@ -55,6 +55,14 @@ fi
 for file in "$MERIDIAN_CONFIG_FILE" "$MERIDIAN_MASTER_FILE"; do
     test -f "$file" && test -s "$file" || { echo "Missing or empty $file" >&2; exit 1; }
 done
+# Compose tracks bind paths, not edits or atomic replacements. Only expose
+# file metadata in the server label. Never put configuration values in it.
+set -- "$MERIDIAN_CONFIG_FILE" "$MERIDIAN_MASTER_FILE"
+if [ -n "${MERIDIAN_OPERATIONS_FILE:-}" ]; then
+    set -- "$@" "$MERIDIAN_OPERATIONS_FILE"
+fi
+MERIDIAN_BIND_REVISION=$(stat -Lc '%d:%i:%s:%y:%z' "$@" 2>/dev/null || stat -Lf '%d:%i:%z:%Fm:%Fc' "$@")
+export MERIDIAN_BIND_REVISION
 compose config -q
 if [ "$mode" = production ] && [ "$action" = init ] && [ ! -s "$dir/admin.secret" ]; then
     echo 'Missing admin.secret' >&2
@@ -74,11 +82,13 @@ elif [ "$action" = init ]; then
     compose run --rm --no-deps -T -v "$dir/admin.secret:/etc/meridian/admin.secret:ro" server init-admin
     exit 0
 fi
-# Recreate to pick up atomically replaced bind mounts and reload YAML at startup.
-compose up -d --no-build --force-recreate --wait
+compose up -d --no-build --wait
 # The optional local OpenResty tunnel can reach only the console.
 if [ "$mode" = local ] && docker network inspect openresty-meridian-edge >/dev/null 2>&1; then
-    docker network connect --alias meridian-console openresty-meridian-edge "$(compose ps -q console)"
+    console=$(compose ps -q console)
+    if [ "$(docker inspect -f '{{with index .NetworkSettings.Networks "openresty-meridian-edge"}}yes{{end}}' "$console")" != yes ]; then
+        docker network connect --alias meridian-console openresty-meridian-edge "$console"
+    fi
 fi
 probe() {
     curl --noproxy '*' --retry 12 --retry-all-errors --retry-delay 1 --max-time 4 -fsS "$1" >/dev/null
