@@ -128,6 +128,7 @@ test("persistent denial clears the form and waits for explicit retry", async ({
   page,
 }) => {
   const field = page.getByRole("checkbox", { name: "enabled" });
+  await page.getByRole("button", { name: "全部展开" }).click();
   await expect(field).toBeVisible();
   let attempts = 0;
   await page.route("**/apiv1/config/current", (route) => {
@@ -143,6 +144,7 @@ test("persistent denial clears the form and waits for explicit retry", async ({
   await expect.poll(() => attempts).toBe(2);
   await expect(retry).toBeEnabled();
   await retry.click();
+  await page.getByRole("button", { name: "全部展开" }).click();
   await expect(field).toBeVisible();
   expect(attempts).toBe(3);
 });
@@ -150,6 +152,7 @@ test("persistent denial clears the form and waits for explicit retry", async ({
 test("an expired session hides the workspace and returns to sign-in", async ({
   page,
 }) => {
+  await page.getByRole("button", { name: "全部展开" }).click();
   await expect(page.getByRole("checkbox", { name: "enabled" })).toBeVisible();
   await page.route("**/apiv1/auth/providers", (route) =>
     route.fulfill({ json: { sso: false, slider: false } }),
@@ -206,6 +209,7 @@ test("showing a secret is scoped to one field and never creates a draft", async 
     });
   });
   await page.reload();
+  await page.getByRole("button", { name: "全部展开" }).click();
   const first = page.locator('[data-field="app.first"] input');
   const toggle = page.locator('button[aria-controls="app.first"]');
   await expect(first).toHaveAttribute("type", "password");
@@ -229,6 +233,10 @@ test("showing a secret is scoped to one field and never creates a draft", async 
   await toggle.click();
   await expect(first).toHaveValue("replacement");
   await expect(first).toHaveAttribute("type", "text");
+  await page.getByRole("button", { name: "全部折叠" }).click();
+  await page.getByRole("button", { name: "全部展开" }).click();
+  await expect(first).toHaveAttribute("type", "password");
+  await expect(first).toHaveValue("replacement");
   expect(reads).toBe(2);
 });
 
@@ -265,11 +273,13 @@ test("group filter, typed edits, draft cancellation and read-only project", asyn
   ).toContainText("alpha");
   await choose(page, "项目与集群", "beta / dev / app / default");
   await confirm.getByRole("button", { name: "确认" }).click();
+  await page.getByRole("button", { name: "全部展开" }).click();
   await expect(checked).toBeDisabled();
   await expect(checked).not.toBeChecked();
   await expect(page.getByRole("combobox", { name: "region" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "预览变更" })).toHaveCount(0);
   await page.goBack();
+  await page.getByRole("button", { name: "全部展开" }).click();
   await expect(checked).toBeEnabled();
   await expect(checked).not.toBeChecked();
 });
@@ -739,6 +749,7 @@ test("preview gives field path, size limit and trace", async ({ page }) => {
       },
     }),
   );
+  await page.getByRole("button", { name: "全部展开" }).click();
   await page.getByRole("checkbox", { name: "enabled" }).check();
   await page.getByLabel("变更原因").fill("preview");
   await page.getByRole("button", { name: "预览变更" }).click();
@@ -874,12 +885,56 @@ test("Docker state filter combines with search without fetching", async ({
   await page.keyboard.press("Escape");
 });
 
+test("groups start collapsed, batch controls preserve drafts and search restores disclosure", async ({
+  page,
+}) => {
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  const expand = button("全部展开");
+  const collapse = button("全部折叠");
+  const open = page.locator(".config-set button[aria-expanded=true]");
+  const runtime = page.getByRole("button", { name: /runtime/ });
+  const field = page.getByRole("checkbox", { name: "enabled" });
+  await expect(expand).toBeEnabled();
+  await expect(collapse).toBeDisabled();
+  await expect(open).toHaveCount(0);
+  await runtime.press("Enter");
+  await field.check();
+  await collapse.click();
+  await expect(field).toBeHidden();
+  await expect(runtime).toContainText("已修改");
+  await expand.click();
+  await expect(open).toHaveCount(2);
+  await expect(expand).toBeDisabled();
+  await expect(field).toBeChecked();
+  await runtime.click();
+  const search = page.getByPlaceholder("搜索配置集或字段");
+  await search.fill("enabled");
+  await expect(field).toBeChecked();
+  await collapse.click();
+  await expect(field).toBeHidden();
+  await search.clear();
+  await expect(runtime).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByLabel("level")).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 700 });
+  await collapse.click();
+  await expect(open).toHaveCount(0);
+  await expand.click();
+  await expect(field).toBeChecked();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+});
+
 test("compact groups retain edits across disclosure and tablet navigation", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 360, height: 740 });
   const group = page.getByRole("button", { name: /runtime/ });
   const field = page.getByRole("checkbox", { name: "enabled" });
+  await expect(page.locator(".config-set [aria-expanded=true]")).toHaveCount(0);
   await expect(group).toHaveAttribute("aria-expanded", "false");
   await group.click();
   await field.check();

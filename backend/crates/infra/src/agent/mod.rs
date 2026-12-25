@@ -1,5 +1,6 @@
 mod directory;
 mod discovery;
+mod engine;
 mod project;
 
 use anyhow::{Context, Result, ensure};
@@ -21,6 +22,10 @@ pub async fn run(endpoint: &str, token_file: &Path, manifest: Option<&Path>) -> 
             .context("cannot read agent token file")?,
     );
     let secret = fs::read_to_string(token_file).context("cannot read agent token file")?;
+    let (engine, secret) = match secret.trim().strip_prefix("engine:") {
+        Some(value) => (true, value),
+        None => (false, secret.trim()),
+    };
     // Explicit old invocations remain restricted to their original allowlist.
     let legacy: Option<BTreeMap<String, Project>> = if let Some(path) = manifest {
         let projects: BTreeMap<String, Project> =
@@ -86,6 +91,10 @@ pub async fn run(endpoint: &str, token_file: &Path, manifest: Option<&Path>) -> 
         }
         let name = job["project"].as_str().unwrap_or_default();
         let result = async {
+            if job["action"] == "engine" {
+                ensure!(engine && legacy.is_none(), "unavailable");
+                return engine::execute(&job).await;
+            }
             ensure!(!meridian_domain::compose::protected(name), "protected");
             if let Some(projects) = &legacy {
                 return projects

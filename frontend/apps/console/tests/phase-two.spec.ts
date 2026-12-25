@@ -106,6 +106,7 @@ test("selective sync submits for an independent reviewer and records approval", 
     await confirm(second);
     await expect(second.getByLabel("审核意见")).toHaveCount(0);
     await page.reload();
+    await button(page, "全部展开").click();
     await expect(page.getByLabel("title", { exact: true })).toHaveValue(
       "Before",
     );

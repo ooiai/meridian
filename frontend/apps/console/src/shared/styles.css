@@ -382,37 +382,91 @@
   min-height: 2.25rem;
   background: var(--card);
 }
+.config-list {
+  gap: 0;
+  padding-block: 0;
+}
 .config-tools {
   flex-flow: row wrap;
-  gap: 0.625rem;
+  gap: 0.75rem;
+  padding: 0.875rem var(--card-spacing);
 }
 .config-tools [data-slot="input-group"] {
   flex: 1 1 12rem;
   max-width: 24rem;
 }
+.config-tools .config-disclosure {
+  margin-left: auto;
+}
+.config-count {
+  font-variant-numeric: tabular-nums;
+}
+.config-tools [data-slot="button"] {
+  min-height: 2.25rem;
+}
 .config-tools [data-slot="field-description"] {
-  margin: 0 0 0 auto;
+  flex-basis: 100%;
+  margin: 0;
   font-size: 0.8125rem;
 }
 .config-set {
-  gap: 0;
-  padding-block: 0;
+  border-top: 1px solid var(--border);
 }
-.config-set [data-slot="card-header"] {
-  padding-block: 0.75rem;
-  border-bottom: 1px solid var(--border);
-}
-.config-set [data-slot="card-title"] {
+.config-toggle {
+  width: 100%;
+  height: auto;
+  justify-content: flex-start;
+  gap: 0.75rem;
+  padding: 0.75rem var(--card-spacing);
+  border: 0;
+  border-radius: 0;
+  white-space: normal;
+  text-align: left;
+  font-size: 0.9375rem;
   font-weight: 600;
 }
-.config-set [data-slot="card-title"] svg {
-  flex-shrink: 0;
+.config-toggle:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.config-folder {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  border-radius: var(--radius);
+  background: var(--secondary);
   color: var(--primary);
+}
+.config-chevron {
+  color: var(--muted-foreground);
+  transition: transform 150ms ease;
+}
+.config-toggle[aria-expanded="true"] {
+  background: var(--muted);
+}
+.config-toggle[aria-expanded="true"] .config-chevron {
+  transform: rotate(90deg);
+  color: var(--primary);
+}
+.config-toggle[aria-expanded="true"] .config-folder {
+  background: var(--primary);
+  color: var(--card);
+}
+.order-group .config-toggle {
+  min-width: 0;
+  flex: 1;
+  padding: 0.5rem;
+  gap: 0.5rem;
+}
+.order-group:has([aria-expanded="true"]) {
+  background: var(--muted);
 }
 .config-set [data-slot="field-group"]:has(> [data-field]) {
   gap: 0;
 }
-html:has(.config-tools ~ .publish-bar) {
+html:has(.config-list ~ .publish-bar) {
   scroll-padding-bottom: 6rem;
 }
 [data-field] {
@@ -463,7 +517,7 @@ html:has(.config-tools ~ .publish-bar) {
   margin-top: 0.5rem;
   overflow-wrap: anywhere;
 }
-.config-tools ~ .publish-bar {
+.config-list ~ .publish-bar {
   position: sticky;
   bottom: 0;
   box-shadow:
@@ -710,22 +764,20 @@ html:has(.config-tools ~ .publish-bar) {
   .more-items > button {
     flex: auto;
   }
-  .config-tools ~ .publish-bar[data-dirty="false"] {
+  .config-list ~ .publish-bar[data-dirty="false"] {
     position: static;
   }
   .publish-bar {
     z-index: 4;
     padding-bottom: max(0.625rem, env(safe-area-inset-bottom));
   }
-  .config-set [data-slot="card-header"] {
-    padding-block: 0.25rem;
+  .config-toggle {
+    gap: 0.5rem;
+    padding: 0.625rem 0.75rem;
   }
-  .config-set [data-slot="card-header"]:has([aria-expanded="false"]) {
-    border-bottom: 0;
-  }
-  .config-set [data-slot="card-title"] > button {
-    padding-inline: 0;
-    font-size: 0.9375rem;
+  .config-folder {
+    width: 1.75rem;
+    height: 1.75rem;
   }
   .health-stats [data-slot="item"] {
     gap: 0.5rem;
@@ -917,8 +969,12 @@ html:has(.config-tools ~ .publish-bar) {
   .config-tools {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
+    gap: 0.625rem;
+    padding: 0.75rem;
   }
-  .config-tools [data-slot="input-group"]:first-child {
+  .config-tools [data-slot="input-group"]:first-child,
+  .config-disclosure,
+  .config-tools [data-slot="field-description"] {
     grid-column: 1 / -1;
   }
   .config-tools [data-slot="select-trigger"] {
@@ -927,8 +983,11 @@ html:has(.config-tools ~ .publish-bar) {
   .config-tools [data-slot="input-group"] {
     max-width: none;
   }
-  .config-tools [data-slot="field-description"] {
-    margin: 0;
+  .config-tools .config-disclosure {
+    margin-left: 0;
+  }
+  .config-count {
+    font-size: 0.75rem;
   }
   .config-tools [data-slot="field-description"] svg {
     flex: none;
@@ -955,6 +1014,23 @@ html:has(.config-tools ~ .publish-bar) {
   }
   .publish-bar [data-slot="button"] {
     padding-inline: 0.75rem;
+  }
+}
+
+@media (max-width: 480px) {
+  .order-group .config-folder {
+    display: none;
+  }
+  .order-group .config-toggle {
+    padding-inline: 0.25rem;
+  }
+}
+@media (max-width: 375px) {
+  .config-disclosure svg {
+    display: none;
+  }
+  .config-disclosure button {
+    padding-inline: 0.5rem;
   }
 }
 

@@ -1,10 +1,7 @@
-import { useIsMobile } from "@/shared/hooks/use-mobile";
 import {
   type LucideIcon,
   Eye,
   EyeOff,
-  ChevronDown,
-  Folder,
   LockKeyhole,
   Network,
   RefreshCw,
@@ -19,7 +16,8 @@ import {
 } from "@/shared/ui/input-group";
 import { Badge } from "@/shared/ui/badge";
 import { Button } from "@/shared/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/shared/ui/card";
+import { GroupDisclosure, GroupToggle } from "./group-disclosure";
+import { Card, CardContent } from "@/shared/ui/card";
 import { Checkbox } from "@/shared/ui/checkbox";
 import { Empty, EmptyTitle } from "@/shared/ui/empty";
 import {
@@ -301,8 +299,10 @@ export function ConfigurationFields({
 }) {
   const [search, filter] = useState("");
   const [selected, select] = useState("");
-  const mobile = useIsMobile();
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [expanded, setExpanded] = useState(new Set<string>());
+  const [expandedMatches, setExpandedMatches] = useState<Set<string> | null>(
+    null,
+  );
   const needle = search.trim().toLowerCase();
   const sets = definitions
     .filter(({ group }) => !selected || group === selected)
@@ -319,13 +319,18 @@ export function ConfigurationFields({
         <EmptyTitle>{labels[zh ? "zh" : "en"].noFields}</EmptyTitle>
       </Empty>
     );
+  const filtered = !!needle || !!selected;
+  const all = new Set(sets.map(({ group }) => group));
+  const opened = filtered ? (expandedMatches ?? all) : expanded;
+  const setOpened = filtered ? setExpandedMatches : setExpanded;
   return (
-    <>
+    <Card className="config-list">
       <FieldGroup className="config-tools">
         {definitions.length > 1 && (
           <Select
             value={selected || "*"}
             onValueChange={(value) => {
+              setExpandedMatches(null);
               select(value === "*" ? "" : value);
               filter("");
             }}
@@ -356,23 +361,30 @@ export function ConfigurationFields({
             aria-label={zh ? "搜索配置集或字段" : "Find group or field"}
             placeholder={zh ? "搜索配置集或字段" : "Find group or field"}
             value={search}
-            onChange={(e) => filter(e.target.value)}
+            onChange={(e) => {
+              setExpandedMatches(null);
+              filter(e.target.value);
+            }}
           />
           <InputGroupAddon>
             <Search />
           </InputGroupAddon>
         </InputGroup>
-        {definitions.length > 1 && (
-          <Badge variant="outline">
-            {sets.length} / {definitions.length} {zh ? "配置集" : "groups"}
-          </Badge>
+        <GroupDisclosure
+          zh={zh}
+          all={all}
+          opened={opened}
+          setOpened={setOpened}
+          total={filtered ? definitions.length : undefined}
+        />
+        {page.secrets && Object.keys(page.secrets).length > 0 && (
+          <FieldDescription className="flex items-center gap-1.5">
+            <LockKeyhole aria-hidden size={14} />
+            {zh
+              ? "密钥留空保留原值，有眼睛图标的可点击查看"
+              : "Leave secrets blank to keep them. Click the eye where available to view."}
+          </FieldDescription>
         )}
-        <FieldDescription className="flex items-center gap-1.5">
-          <LockKeyhole aria-hidden size={14} />
-          {zh
-            ? "密钥留空保留原值，有眼睛图标的可点击查看"
-            : "Leave secrets blank to keep them. Click the eye where available to view."}
-        </FieldDescription>
       </FieldGroup>
       {!sets.length && (
         <Empty>
@@ -381,42 +393,24 @@ export function ConfigurationFields({
           </EmptyTitle>
         </Empty>
       )}
-      {sets.map(({ group, names }, index) => {
-        const filtered = !!needle || !!selected;
-        const open = filtered || (expanded[group] ?? (!mobile || index === 0));
-        const heading = (
-          <>
-            <Folder aria-hidden size={17} />
-            <code className="min-w-0 wrap-anywhere">{group}</code>
-            <Badge variant="outline">{names.length}</Badge>
-          </>
-        );
+      {sets.map(({ group, names }) => {
+        const open = opened.has(group);
+        const edited = Object.keys(changes[group] ?? {}).length;
         return (
-          <Card key={group} className="config-set">
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                {filtered ? (
-                  heading
-                ) : (
-                  <Button
-                    variant="ghost"
-                    className="h-auto w-full justify-start whitespace-normal text-left"
-                    aria-expanded={open}
-                    onClick={() => setExpanded({ ...expanded, [group]: !open })}
-                  >
-                    {heading}
-                    <ChevronDown
-                      aria-hidden
-                      className={open ? "ml-auto rotate-180" : "ml-auto"}
-                    />
-                  </Button>
-                )}
-              </CardTitle>
-            </CardHeader>
-            <CardContent hidden={!open}>
+          <section key={group} className="config-set">
+            <GroupToggle
+              zh={zh}
+              group={group}
+              count={names.length}
+              edited={edited}
+              controls={"fields-" + group}
+              opened={opened}
+              setOpened={setOpened}
+            />
+            <CardContent hidden={!open} id={"fields-" + group}>
               <FieldSet disabled={disabled}>
                 <FieldGroup>
-                  {names.map((name) => {
+                  {(open ? names : []).map((name) => {
                     const rule = page.rules?.[group]?.fields[name];
                     const plain = page.form_values?.[group]?.[name];
                     const secret =
@@ -638,9 +632,9 @@ export function ConfigurationFields({
                 </FieldGroup>
               </FieldSet>
             </CardContent>
-          </Card>
+          </section>
         );
       })}
-    </>
+    </Card>
   );
 }

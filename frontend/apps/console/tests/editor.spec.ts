@@ -82,6 +82,7 @@ test("isolated visual structure, dynamic releases, imports, downloads and delete
   });
   await option.click();
   await button("配置管理").click();
+  await button("全部展开").click();
   await page.getByLabel("label", { exact: true }).fill("first");
   await page.getByPlaceholder("变更原因").fill("Initial form release");
   await button("预览变更").click();
@@ -142,6 +143,7 @@ test("isolated visual structure, dynamic releases, imports, downloads and delete
   await button("预览变更").click();
   await release();
   await page.getByRole("tab", { name: "表单视图" }).click();
+  await button("全部展开").click();
   await expect(page.getByLabel("label", { exact: true })).toHaveValue("source");
   await button("新增字段").click();
   await dialog.getByLabel("字段名称").fill("enabled");
@@ -198,6 +200,7 @@ test("isolated visual structure, dynamic releases, imports, downloads and delete
   );
   await review();
   await release();
+  await button("全部展开").click();
   const fields = page.locator("[data-field]");
   const order = () =>
     fields.evaluateAll((rows) =>
@@ -216,21 +219,44 @@ test("isolated visual structure, dynamic releases, imports, downloads and delete
   ];
   await expect.poll(order).toEqual(initial);
   await button("调整顺序").click();
+  const orderFields = dialog.locator("[data-order-field]");
+  const toggle = (name: string) =>
+    dialog.getByRole("button", { name: new RegExp("^" + name + " ") });
+  await expect(orderFields).toHaveCount(0);
+  await page.setViewportSize({ width: 390, height: 844 });
   await expect(button("上移 runtime")).toBeDisabled();
+  await dialog.getByRole("button", { name: "全部展开" }).click();
+  await expect(orderFields).toHaveCount(initial.length);
+  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
   await expect(button("下移 zeta.first")).toBeDisabled();
+  await dialog.getByRole("button", { name: "全部折叠" }).click();
+  await expect(orderFields).toHaveCount(0);
+  await expect(button("保存顺序")).toBeDisabled();
+  await toggle("zeta").click();
   await button("上移 zeta").click();
+  await expect(toggle("zeta")).toHaveAttribute("aria-expanded", "true");
   await button("取消").click();
   await expect.poll(order).toEqual(initial);
+  await page.setViewportSize({ width: 1440, height: 900 });
   await button("调整顺序").click();
   const handle = (path: string) =>
     dialog.getByTitle("拖动 " + path, { exact: true });
+  await expect(orderFields).toHaveCount(0);
+  await toggle("zeta").click();
+  await toggle("runtime").click();
   await handle("zeta.second").dragTo(handle("runtime.enabled"));
   await expect(button("保存顺序")).toBeDisabled();
+  await dialog.getByRole("button", { name: "全部折叠" }).click();
   await handle("zeta").dragTo(handle("worker"));
+  await toggle("zeta").click();
   await handle("zeta.second").dragTo(handle("zeta.first"));
+  await toggle("zeta").click();
   await button("保存顺序").click();
   await expect(dialog).toHaveCount(0);
   await page.reload();
+  await button("全部展开").click();
   await expect
     .poll(order)
     .toEqual([

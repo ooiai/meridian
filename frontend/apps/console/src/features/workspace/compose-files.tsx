@@ -1,3 +1,4 @@
+import { ComposeServices } from "./compose-services";
 import { CodeEditor } from "@/shared/code-editor";
 import { FileCode2, Braces, FolderTree, LockKeyhole } from "lucide-react";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/shared/ui/tabs";
@@ -107,6 +108,16 @@ export function ComposeFiles({
                     "Inline secrets protected. Only mounts can change in YAML.",
                   )}
             </p>
+          )}
+          {!labels && !f.env && !f.protected && (
+            <div className="mb-2">
+              <ComposeServices
+                text={f.text}
+                zh={zh}
+                disabled={disabled}
+                edit={(text) => edit(f.name, text)}
+              />
+            </div>
           )}
           <CodeEditor
             zh={zh}

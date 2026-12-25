@@ -30,6 +30,9 @@ import { useWrite } from "./protected-writes";
 import { VerificationCancelled } from "./password-dialog";
 
 export type Host = {
+  agent?: boolean;
+  bound?: boolean;
+  online?: boolean;
   id: string;
   revision: string;
   name: string;

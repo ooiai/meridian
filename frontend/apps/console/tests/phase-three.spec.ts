@@ -57,6 +57,7 @@ test("select one canary, check status, cancel to a higher version and cancel a s
   await button("登录").click();
   await expect(button("配置管理")).toBeVisible();
   await page.goto(origin + "/?tab=current&cluster=" + cluster);
+  await button("全部展开").click();
   const prefix = page.getByLabel("subject_prefix");
   const previous = await prefix.inputValue();
   for (const kind of ["灰度发布", "定时发布"]) {

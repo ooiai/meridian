@@ -1,11 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import {
-  ArrowDown,
-  ArrowUp,
-  Folder,
-  GripVertical,
-  ListOrdered,
-} from "lucide-react";
+import { ArrowDown, ArrowUp, GripVertical, ListOrdered } from "lucide-react";
 import { Button } from "@/shared/ui/button";
 import {
   Dialog,
@@ -16,6 +10,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/shared/ui/dialog";
+import { GroupDisclosure, GroupToggle } from "./group-disclosure";
 import { VerificationCancelled } from "./password-dialog";
 
 type Group = { group: string; names: string[] };
@@ -57,6 +52,7 @@ export function FieldOrder({
   zh: boolean;
 }) {
   const [draft, setDraft] = useState<{ groups: Group[]; original: string[] }>();
+  const [opened, setOpened] = useState(new Set<string>());
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [drag, setDrag] = useState<Position>();
@@ -121,16 +117,18 @@ export function FieldOrder({
         key={path}
         data-order-field={j}
         className={
-          "flex items-center gap-2 py-1 pr-3 " +
-          (j === undefined
-            ? "rounded-t-lg bg-muted pl-2 font-semibold"
-            : "relative pl-8 " + marker(j, i))
+          j === undefined
+            ? "order-group flex items-center pr-1"
+            : "relative flex items-center gap-2 py-1 pr-1 pl-8 " + marker(j, i)
         }
       >
         <span
           title={movable ? (zh ? "拖动 " : "Drag ") + path : undefined}
           className={
             "flex min-w-0 select-none items-center gap-2 " +
+            (j === undefined && movable
+              ? "size-9 shrink-0 touch-none justify-center "
+              : "") +
             (movable && !saving ? "cursor-grab active:cursor-grabbing" : "")
           }
           onPointerDown={(e) => {
@@ -158,11 +156,19 @@ export function FieldOrder({
           {movable && (
             <GripVertical className="size-5 shrink-0 touch-none text-muted-foreground" />
           )}
-          {j === undefined && <Folder className="size-4 shrink-0" />}
-          <code className="wrap-anywhere">
-            {j === undefined ? group : names[j]}
-          </code>
+          {j !== undefined && <code className="wrap-anywhere">{names[j]}</code>}
         </span>
+        {j === undefined && (
+          <GroupToggle
+            zh={zh}
+            group={group}
+            count={names.length}
+            controls={"order-fields-" + group}
+            opened={opened}
+            setOpened={setOpened}
+            disabled={saving || !!drag}
+          />
+        )}
         {movable && (
           <div className="ml-auto flex gap-1">
             <Button
@@ -228,6 +234,7 @@ export function FieldOrder({
         if (saving) return;
         setDrag(undefined);
         setError("");
+        setOpened(new Set());
         setDraft(open ? { groups, original: paths } : undefined);
       }}
     >
@@ -249,7 +256,7 @@ export function FieldOrder({
         </Button>
       </DialogTrigger>
       <DialogContent
-        className="max-h-[94dvh] sm:max-w-lg"
+        className="sm:max-w-xl"
         showCloseButton={!saving}
         onEscapeKeyDown={(e) => {
           if (drag) {
@@ -262,22 +269,36 @@ export function FieldOrder({
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>
             {zh
-              ? "拖动左侧把手调整配置集顺序，字段只能在组内移动。保存后对当前集群所有成员生效。"
-              : "Drag groups or reorder fields within their group. Saving applies to all cluster members."}
+              ? "拖动左侧把手调整配置集顺序，展开后可在组内调整字段。保存后对当前集群所有成员生效。"
+              : "Drag groups or expand a group to reorder its fields. Saving applies to all cluster members."}
           </DialogDescription>
         </DialogHeader>
+        <GroupDisclosure
+          zh={zh}
+          all={new Set((draft?.groups ?? groups).map(({ group }) => group))}
+          opened={opened}
+          setOpened={setOpened}
+          disabled={saving || !!drag}
+        />
         <div
           ref={list}
-          className="max-h-[52dvh] min-h-0 min-w-0 space-y-3 overflow-y-auto overscroll-contain"
+          className="max-h-[52dvh] min-h-0 min-w-0 divide-y overflow-y-auto overscroll-contain rounded-lg border"
         >
           {draft?.groups.map((item, i) => (
             <div
               key={item.group}
               data-order-group={i}
-              className={"relative divide-y rounded-lg border " + marker(i)}
+              className={"relative " + marker(i)}
             >
               {row(item, i)}
-              {item.names.map((_, j) => row(item, i, j))}
+              <div
+                id={"order-fields-" + item.group}
+                hidden={!opened.has(item.group)}
+                className="divide-y border-t"
+              >
+                {opened.has(item.group) &&
+                  item.names.map((_, j) => row(item, i, j))}
+              </div>
             </div>
           ))}
         </div>

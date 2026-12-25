@@ -1,3 +1,4 @@
+import { AgentDialog } from "./agent-dialog";
 import { Ellipsis } from "lucide-react";
 import { useIsMobile } from "@/shared/hooks/use-mobile";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
@@ -93,6 +94,7 @@ export function DockerPanel({
   };
   const write = useWrite();
   const { confirmation, confirmAction } = useConfirmation(zh);
+  const [agent, setAgent] = useState<Host | null>();
   const [editing, edit] = useState<Host | null>();
   const [selected, select] = useState("");
   const [search, setSearch] = useState("");
@@ -122,7 +124,7 @@ export function DockerPanel({
   const context = { deployment, host, revision };
   const list = useQuery({
     queryKey: [...key, host, revision],
-    enabled: !!host,
+    enabled: !!host && (!current?.agent || current.online),
     gcTime: 0,
     queryFn: ({ signal }) =>
       api<{ containers: Row[] }>(
@@ -137,7 +139,10 @@ export function DockerPanel({
     if (
       next.isSuccess &&
       current &&
-      next.data.hosts.some((h) => h.id === host && h.revision === revision)
+      next.data.hosts.some(
+        (h) =>
+          h.id === host && h.revision === revision && (!h.agent || h.online),
+      )
     )
       await list.refetch();
   }
@@ -274,6 +279,26 @@ export function DockerPanel({
   return (
     <section className="workspace-panel">
       {confirmation}
+      {agent !== undefined && (
+        <AgentDialog
+          host={agent}
+          deployment={deployment}
+          zh={zh}
+          rename={!!agent?.bound}
+          close={() => setAgent(undefined)}
+          saved={async (id) => {
+            await hosts.refetch();
+            select(id);
+            resetFilters();
+            setNotice(undefined);
+            setAgent(undefined);
+          }}
+          tls={() => {
+            setAgent(undefined);
+            edit(null);
+          }}
+        />
+      )}
       {editing !== undefined && hosts.data && (
         <DockerHostDialog
           host={editing}
@@ -301,7 +326,7 @@ export function DockerPanel({
       >
         <Button
           disabled={!hosts.isSuccess || !!busy}
-          onClick={() => edit(null)}
+          onClick={() => setAgent(null)}
         >
           <Plus data-icon="inline-start" />
           {t("添加服务器", "Add server")}
@@ -326,8 +351,8 @@ export function DockerPanel({
             </EmptyTitle>
             <EmptyDescription>
               {t(
-                "添加服务器，填写内网地址和端口，选择证书档案后测试连接。",
-                "Add a server, enter its private address and port, then select a certificate profile to test the connection.",
+                "通过 Agent 管理 Docker 和 Compose，或使用已有的 Docker 证书。",
+                "Use Agent for Docker and Compose, or connect with an existing Docker certificate.",
               )}
             </EmptyDescription>
           </EmptyHeader>
@@ -371,28 +396,52 @@ export function DockerPanel({
                 </SelectContent>
               </Select>
               <code className="wrap-anywhere text-muted-foreground">
-                {current.address}
+                {current.agent
+                  ? current.online
+                    ? t("Agent 在线", "Agent online")
+                    : current.bound
+                      ? t("Agent 离线", "Agent offline")
+                      : t("待安装 Agent", "Pending installation")
+                  : current.address}
               </code>
               <div className="flex flex-wrap gap-2 sm:ml-auto">
                 <MoreActions zh={zh}>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={disabled}
-                    onClick={() => void changeServer("test")}
-                  >
-                    <Cable data-icon="inline-start" />
-                    {t("测试连接", "Test connection")}
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={disabled}
-                    onClick={() => edit(current)}
-                  >
-                    <Pencil data-icon="inline-start" />
-                    {t("编辑服务器", "Edit server")}
-                  </Button>
+                  {current.bound === false && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={disabled}
+                      onClick={() => setAgent(current)}
+                    >
+                      {t("安装 Agent", "Install Agent")}
+                    </Button>
+                  )}
+                  {!current.agent && (
+                    <>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={disabled}
+                        onClick={() => void changeServer("test")}
+                      >
+                        <Cable data-icon="inline-start" />
+                        {t("测试连接", "Test connection")}
+                      </Button>
+                    </>
+                  )}
+                  {(!current.agent || current.bound) && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={disabled}
+                      onClick={() =>
+                        current.agent ? setAgent(current) : edit(current)
+                      }
+                    >
+                      <Pencil data-icon="inline-start" />
+                      {t("编辑服务器", "Edit server")}
+                    </Button>
+                  )}
                   <Button
                     variant="outline"
                     size="sm"
@@ -401,7 +450,7 @@ export function DockerPanel({
                       confirmAction(
                         current.name +
                           " · " +
-                          current.address +
+                          (current.address || "Agent") +
                           "\n" +
                           t(
                             "只移除连接记录，远端容器和证书不受影响。",
@@ -461,7 +510,23 @@ export function DockerPanel({
                 <AlertDescription>{notice.text}</AlertDescription>
               </Alert>
             )}
-            {list.isPending ? (
+            {current.agent && !current.online ? (
+              <Empty>
+                <EmptyHeader>
+                  <EmptyTitle>
+                    {current.bound
+                      ? t(
+                          "Agent 离线，请检查服务后刷新",
+                          "Agent offline. Check the service and refresh.",
+                        )
+                      : t(
+                          "安装 Agent 后刷新以查看容器",
+                          "Install Agent and refresh to view containers",
+                        )}
+                  </EmptyTitle>
+                </EmptyHeader>
+              </Empty>
+            ) : list.isPending ? (
               <Skeleton className="h-32 w-full" />
             ) : list.isError ? (
               <Alert variant="destructive">

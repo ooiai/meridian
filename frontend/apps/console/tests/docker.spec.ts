@@ -118,6 +118,7 @@ test("two isolated Docker hosts, guarded lifecycle and non-admin access", async 
   await expect(server).toContainText(a.name);
   const form = page.getByRole("dialog");
   await btn("添加服务器").click();
+  await btn("使用 Docker 证书").click();
   await form.getByLabel("服务器名称").fill("worker");
   const [ip, port] = b.address.split(":");
   await form.getByLabel("内网 IPv4 地址").fill(ip);

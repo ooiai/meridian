@@ -103,6 +103,10 @@ async fn run() -> Result<()> {
         args.next().context("command")?
     };
     // Agents have no server configuration, master key, PostgreSQL or Redis.
+    if op == "--help" {
+        println!("{AGENT_USAGE}");
+        return Ok(());
+    }
     if op == "agent" {
         #[cfg(unix)]
         {

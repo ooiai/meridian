@@ -359,6 +359,20 @@ async fn metrics(State(a): State<Admin>, h: HeaderMap) -> Response {
         .into_response()
 }
 
+async fn agent_binary(State(s): State<Service>, h: HeaderMap) -> Response {
+    let ticket = value(&h, "authorization")
+        .strip_prefix("Bearer ")
+        .unwrap_or_default();
+    if !matches!(s.valid_invitation(ticket).await, Ok(true)) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    // Serve the running release, even if the on-disk executable was replaced.
+    match tokio::fs::read("/proc/self/exe").await {
+        Ok(bytes) => ([(header::CACHE_CONTROL, "no-store")], bytes).into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
 async fn compose_agent(
     State(s): State<Service>,
     Path(op): Path<String>,
@@ -448,6 +462,11 @@ pub async fn serve(
             post(machine).layer(Extension(shutdown.clone())),
         )
         .layer(DefaultBodyLimit::max(16384))
+        .route(
+            "/internal/v1/compose/install",
+            get(|| async { include_str!("install.sh") }),
+        )
+        .route("/internal/v1/compose/binary", post(agent_binary))
         .route(
             "/internal/v1/compose/{op}",
             post(compose_agent).layer(DefaultBodyLimit::max(1200000)),

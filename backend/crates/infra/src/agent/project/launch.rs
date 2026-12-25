@@ -94,7 +94,12 @@ fn check_ports(svc: &Value) -> Result<()> {
 }
 
 impl Project {
-    async fn preflight(&self, name: &str, source: &Path) -> Result<()> {
+    pub(super) async fn preflight(
+        &self,
+        name: &str,
+        source: &Path,
+        additions: Option<&[String]>,
+    ) -> Result<()> {
         let config: Value = serde_json::from_str(
             &output(
                 self.compose(name, source)
@@ -109,12 +114,18 @@ impl Project {
         let mut used = names.lines().map(str::to_owned).collect::<BTreeSet<_>>();
         for (service, svc) in services {
             ensure!(identifier(service) && svc["image"].is_string(), "invalid");
+            if additions.is_some_and(|added| !added.contains(service)) {
+                continue;
+            }
             let container = svc["container_name"]
                 .as_str()
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("{name}-{service}-1"));
             ensure!(used.insert(container), "occupied");
             check_ports(svc)?;
+        }
+        if additions.is_some() {
+            return Ok(());
         }
         for (resource, key) in [("network", "networks"), ("volume", "volumes")] {
             if let Some(items) = config[key].as_object() {
@@ -331,7 +342,7 @@ pub(in crate::agent) async fn run(name: &str, job: &Value) -> Result<Value> {
     let raw = env.source.as_deref().unwrap_or_default();
     let stage = Stage::new(&project.dir, &doc, raw)?;
     let source = &stage.0;
-    project.preflight(name, source).await?;
+    project.preflight(name, source, None).await?;
     let hashes = project.hashes(name, source).await?;
     ensure!(!hashes.is_empty(), "invalid");
     let candidate = crate::crypto::digest(serde_json::to_vec(&doc)?);
@@ -352,7 +363,7 @@ pub(in crate::agent) async fn run(name: &str, job: &Value) -> Result<Value> {
     .context("pull")?;
     prepare_dir(dir, false)?;
     vacant(name, dir).await?;
-    project.preflight(name, source).await?;
+    project.preflight(name, source, None).await?;
     if let Some(before) = &before {
         ensure!(
             existing(dir)? == file && project.read(name)?.fingerprint == before.fingerprint,

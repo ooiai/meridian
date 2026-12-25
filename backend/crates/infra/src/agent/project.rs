@@ -4,6 +4,7 @@ use meridian_domain::compose::{
     Document, File,
     env::{Environment, env_lines, identifier, private_value, sensitive},
     project_name,
+    services::Changes,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -216,8 +217,20 @@ impl Project {
         name: &str,
         hashes: &BTreeMap<String, String>,
         import: bool,
-    ) -> Result<()> {
-        let fields = r#"{{.Label "com.docker.compose.project.config_files"}}{{"\t"}}{{.Label "com.docker.compose.project.working_dir"}}{{"\t"}}{{.Label "com.docker.compose.service"}}{{"\t"}}{{.Label "com.docker.compose.config-hash"}}{{"\t"}}{{.State}}"#;
+    ) -> Result<BTreeMap<String, String>> {
+        let seen = self.containers(name, hashes, import, None).await?;
+        ensure!(!seen.is_empty() && seen.len() == hashes.len(), "drift");
+        Ok(seen)
+    }
+
+    async fn containers(
+        &self,
+        name: &str,
+        hashes: &BTreeMap<String, String>,
+        allow_stopped: bool,
+        only: Option<&[String]>,
+    ) -> Result<BTreeMap<String, String>> {
+        let fields = r#"{{.Label "com.docker.compose.project.config_files"}}{{"\t"}}{{.Label "com.docker.compose.project.working_dir"}}{{"\t"}}{{.Label "com.docker.compose.service"}}{{"\t"}}{{.Label "com.docker.compose.config-hash"}}{{"\t"}}{{.State}}{{"\t"}}{{.ID}}"#;
         let data = output(
             docker().args([
                 "ps",
@@ -237,23 +250,40 @@ impl Project {
             .map(|f| self.dir.join(f).display().to_string())
             .collect::<Vec<_>>()
             .join(",");
-        let mut seen = BTreeSet::new();
+        let mut seen = BTreeMap::new();
         for line in data.lines() {
             let cols = line.split('\t').collect::<Vec<_>>();
+            if cols.len() == 6 && only.is_some_and(|list| !list.iter().any(|name| name == cols[2]))
+            {
+                continue;
+            }
             ensure!(
-                cols.len() == 5 && (import || cols[4] == "running"),
+                cols.len() == 6 && (allow_stopped || cols[4] == "running"),
                 "stopped"
             );
             ensure!(
-                cols.len() == 5
+                cols.len() == 6
                     && cols[0] == paths
                     && Path::new(cols[1]) == self.dir
                     && hashes.get(cols[2]).is_some_and(|h| h == cols[3])
-                    && seen.insert(cols[2]),
+                    && cols[5].len() == 64
+                    && cols[5].bytes().all(|c| c.is_ascii_hexdigit())
+                    && seen
+                        .insert(cols[2].to_owned(), cols[5].to_owned())
+                        .is_none(),
                 "drift"
             );
         }
-        ensure!(!seen.is_empty() && seen.len() == hashes.len(), "drift");
+        Ok(seen)
+    }
+
+    // Never use --remove-orphans or delete data volumes. Only touch the exact
+    // containers verified against the project's files, directory and hashes.
+    async fn retire(ids: &[&str]) -> Result<()> {
+        if !ids.is_empty() {
+            output(docker().args(["stop", "--time", "10"]).args(ids), 20).await?;
+            output(docker().arg("rm").args(ids), 10).await?;
+        }
         Ok(())
     }
 
@@ -333,21 +363,46 @@ impl Project {
         };
         let staged = Stage::new(&self.dir, &doc, &env)?;
         let next = self.hashes(name, &staged.0).await?;
-        ensure!(hashes.keys().eq(next.keys()), "invalid");
-        let changed = hashes
-            .keys()
-            .filter(|s| hashes[*s] != next[*s])
-            .map(String::as_str)
-            .collect::<Vec<_>>();
+        let delta = Changes::between(&hashes, &next)?;
+        let changed = delta.names()?;
+        let resizing = !delta.added.is_empty() || !delta.removed.is_empty();
+        if resizing {
+            ensure!(self.public_env.is_none(), "unsupported");
+            self.preflight(name, &staged.0, Some(&delta.added)).await?;
+        }
         if action == "preview" {
             return Ok(
-                json!({"detail":if changed.is_empty(){"unchanged"}else{"validated"},"services":changed}),
+                json!({"detail":if changed.is_empty(){"unchanged"}else{"validated"},"services":changed,"changes":delta}),
             );
         }
         ensure!(
-            matches!(action, "deploy" | "rollback") && job["services"] == json!(changed),
+            matches!(action, "deploy" | "rollback")
+                && job["services"] == json!(changed)
+                && (job["changes"] == json!(delta) || (!resizing && job["changes"].is_null())),
             "drift"
         );
+        if !delta.added.is_empty() {
+            output(
+                self.compose(name, &staged.0)
+                    .args(["pull", "--policy", "missing", "--quiet"])
+                    .args(&delta.added),
+                35,
+            )
+            .await
+            .context("pull")?;
+        }
+        let start = delta
+            .added
+            .iter()
+            .chain(&delta.updated)
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        let restore = delta
+            .removed
+            .iter()
+            .chain(&delta.updated)
+            .map(String::as_str)
+            .collect::<Vec<_>>();
         let baseline = Document {
             files: before.originals,
             private_env: None,
@@ -355,7 +410,7 @@ impl Project {
             env: String::new(),
         };
         let backup = Stage::new(&self.dir, &baseline, raw)?;
-        self.verify(name, &hashes, false).await?;
+        let original_ids = self.verify(name, &hashes, false).await?;
         ensure!(self.read(name)?.fingerprint == before.fingerprint, "drift");
         let changes = doc
             .files
@@ -371,7 +426,27 @@ impl Project {
             .collect::<Vec<_>>();
         let applied = async {
             staged.install(&self.dir, &changes, remove_env)?;
-            self.up(name, &changed).await?;
+            self.up(name, &start).await?;
+            if !delta.removed.is_empty() {
+                let mut combined = next.clone();
+                for service in &delta.removed {
+                    combined.insert(service.clone(), hashes[service].clone());
+                }
+                let running = self.verify(name, &combined, false).await?;
+                ensure!(
+                    delta
+                        .removed
+                        .iter()
+                        .all(|svc| running[svc] == original_ids[svc]),
+                    "drift"
+                );
+                let ids = delta
+                    .removed
+                    .iter()
+                    .map(|s| running[s].as_str())
+                    .collect::<Vec<_>>();
+                Self::retire(&ids).await?;
+            }
             self.verify(name, &next, false).await?;
             self.read(name)
         }
@@ -381,10 +456,26 @@ impl Project {
                 json!({"detail":"applied","fingerprint":snapshot.fingerprint,"document":snapshot.doc}),
             ),
             Err(_) => {
+                let cleanup = async {
+                    if !delta.added.is_empty() {
+                        let seen = self
+                            .containers(name, &next, true, Some(&delta.added))
+                            .await?;
+                        let ids = delta
+                            .added
+                            .iter()
+                            .filter_map(|s| seen.get(s).map(String::as_str))
+                            .collect::<Vec<_>>();
+                        Self::retire(&ids).await?;
+                    }
+                    Ok::<_, anyhow::Error>(())
+                }
+                .await;
                 if backup
                     .install(&self.dir, &changes, before.raw.is_none())
                     .is_err()
-                    || self.up(name, &changed).await.is_err()
+                    || self.up(name, &restore).await.is_err()
+                    || cleanup.is_err()
                     || self.verify(name, &hashes, false).await.is_err()
                 {
                     std::mem::forget(backup);

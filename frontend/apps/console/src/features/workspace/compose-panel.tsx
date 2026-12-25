@@ -1,3 +1,4 @@
+import { AgentDialog } from "./agent-dialog";
 import { PageHeader } from "./page-header";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -59,6 +60,8 @@ import { useWrite } from "./protected-writes";
 import { VerificationCancelled } from "./password-dialog";
 
 export type Host = {
+  bound?: boolean;
+  agent?: boolean;
   launch_key?: string;
   id: string;
   revision: string;
@@ -72,6 +75,7 @@ type Job = {
   action: "import" | "preview" | "deploy" | "rollback";
   target: string | null;
   services: string[];
+  changes?: { added: string[]; updated: string[]; removed: string[] } | null;
   state: "ok" | "failed" | "running" | "queued" | "expired";
   time: string;
   detail: string;
@@ -129,6 +133,7 @@ export function ComposePanel(props: Props) {
   const [creating, setCreating] = useState(false);
   const [launched, setLaunched] = useState("");
   const [selected, select] = useState("");
+  const [install, setInstall] = useState<Host | null>();
   const [opened, open] = useState<Item>();
   const [filter, setFilter] = useState("all");
   const [busy, setBusy] = useState(false);
@@ -211,6 +216,21 @@ export function ComposePanel(props: Props) {
   return (
     <section className="workspace-panel compose-workspace">
       {confirmation}
+      {install !== undefined && (
+        <AgentDialog
+          host={install}
+          deployment={deployment}
+          zh={zh}
+          close={() => setInstall(undefined)}
+          saved={async (id) => {
+            await query.refetch();
+            select(id);
+            setFilter("all");
+            setLaunched("");
+            setInstall(undefined);
+          }}
+        />
+      )}
       <PageHeader section="compose" zh={zh}>
         {opened && host ? (
           <>
@@ -268,11 +288,30 @@ export function ComposePanel(props: Props) {
                 />
                 {host.online
                   ? t("Agent 在线", "Agent online")
-                  : t("Agent 离线", "Agent offline")}
+                  : host.bound === false
+                    ? t("待安装 Agent", "Pending installation")
+                    : t("Agent 离线", "Agent offline")}
               </Badge>
             )}
             {!creating && (
-              <div className="flex gap-2 max-sm:w-full">
+              <div className="flex flex-wrap gap-2 max-sm:w-full">
+                <Button
+                  variant="outline"
+                  disabled={disabled || !query.isSuccess}
+                  onClick={() => setInstall(null)}
+                >
+                  <Plus />
+                  {t("添加服务器", "Add server")}
+                </Button>
+                {host?.bound === false && (
+                  <Button
+                    variant="outline"
+                    disabled={disabled}
+                    onClick={() => setInstall(host)}
+                  >
+                    {t("安装 Agent", "Install Agent")}
+                  </Button>
+                )}
                 <Button
                   className="max-sm:flex-1"
                   variant="outline"
@@ -329,8 +368,8 @@ export function ComposePanel(props: Props) {
             <EmptyTitle>{t("尚未添加服务器", "No servers yet")}</EmptyTitle>
             <EmptyDescription>
               {t(
-                "在 Docker 管理中添加服务器，再绑定该主机的 Agent。",
-                "Add a server and bind its agent.",
+                "添加服务器，在目标机安装 Agent，完成后点击重新发现。",
+                "Add a server, install Agent on the target and click Discover.",
               )}
             </EmptyDescription>
           </EmptyHeader>
@@ -746,12 +785,29 @@ function Project({
               "Task expired. Verify the server before retrying.",
             )
           : "");
-  const impact = ready?.services.length
-    ? t("将更新服务 ", "Services to update ") + ready.services.join(", ")
-    : t(
-        "仅更新文件，容器无需重建。",
-        "File changes only. No container recreation.",
-      );
+  const delta = ready?.changes;
+  const impact =
+    delta && ready?.services.length
+      ? [
+          delta.added.length && t("新增服务 ", "Add ") + delta.added.join(", "),
+          delta.updated.length &&
+            t("将更新服务 ", "Services to update ") + delta.updated.join(", "),
+          delta.removed.length &&
+            t("删除服务 ", "Remove ") +
+              delta.removed.join(", ") +
+              t(
+                "（容器可写层将丢失，保留卷和挂载目录）",
+                " (writable layer lost, volumes and bind mounts retained)",
+              ),
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : ready?.services.length
+        ? t("将更新服务 ", "Services to update ") + ready.services.join(", ")
+        : t(
+            "仅更新文件，容器无需重建。",
+            "File changes only. No container recreation.",
+          );
   return (
     <>
       {confirmation}

@@ -1,5 +1,6 @@
 pub mod directory;
 pub mod env;
+pub mod services;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 

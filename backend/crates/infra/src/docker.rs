@@ -19,7 +19,7 @@ struct Engine {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
-struct Container {
+pub(super) struct Container {
     id: String,
     names: Vec<String>,
     image: String,
@@ -42,7 +42,7 @@ impl Container {
         self.names.first().map_or("", |s| s.trim_start_matches('/'))
     }
 
-    fn summary(&self) -> V {
+    pub(super) fn summary(&self) -> V {
         let actions = [
             DockerAction::Start,
             DockerAction::Stop,
@@ -116,7 +116,7 @@ impl Engine {
     }
 }
 
-fn unique_host(err: sqlx::Error) -> anyhow::Error {
+pub(super) fn unique_host(err: sqlx::Error) -> anyhow::Error {
     if err
         .as_database_error()
         .is_some_and(|e| e.is_unique_violation())
@@ -187,8 +187,10 @@ impl Service {
     }
 
     async fn host_catalog(&self) -> Result<V> {
-        let hosts=sqlx::query_scalar::<_,V>("SELECT jsonb_build_object('id',id::text,'revision',revision::text,
-                'name',name,'address',address,'profile',profile) FROM docker_hosts WHERE deployment=$1 ORDER BY name")
+        let hosts=sqlx::query_scalar::<_,V>("SELECT jsonb_build_object('id',id::text,'revision',h.revision::text,
+                'name',name,'address',coalesce(address,''),'profile',coalesce(profile,''),'agent',address IS NULL,
+                'bound',a.host_id IS NOT NULL,'online',coalesce(a.seen_at>now()-interval '35 seconds',false))
+                FROM docker_hosts h LEFT JOIN compose_agents a ON h.id=a.host_id AND a.revision=h.revision WHERE deployment=$1 ORDER BY name")
             .bind(&self.deployment).fetch_all(&self.db).await?;
         let mut profiles = vec![];
         if let Some(dir) = &self.docker {
@@ -214,7 +216,16 @@ impl Service {
         let mut tx = self.db.begin().await?;
         admin::require_admin(&mut tx, uid).await?;
         let op = string(v, "op")?;
-        let host_id = if op == "delete" {
+        if matches!(op, "agent" | "invite") {
+            return self.invite_agent(tx, uid, v).await;
+        }
+        let host_id = if op == "rename" {
+            let name = string(v, "name")?;
+            DockerHost::validate_name(name)?;
+            sqlx::query_scalar("UPDATE docker_hosts SET name=$4 WHERE deployment=$1 AND id=$2 AND revision=$3 AND address IS NULL RETURNING id")
+               .bind(&self.deployment).bind(id(v,"host")?).bind(id(v,"revision")?).bind(name)
+               .fetch_optional(&mut *tx).await.map_err(unique_host)?.context("conflict")?
+        } else if op == "delete" {
             sqlx::query_scalar::<_, i64>(
                 "DELETE FROM docker_hosts WHERE deployment=$1 AND id=$2 AND revision=$3
                 AND (busy_until IS NULL OR busy_until<now()) RETURNING id",
@@ -236,8 +247,8 @@ impl Service {
                     return Ok(json!({"count":rows.len()}));
                 }
                 "create" => insert_host(&mut tx,&self.deployment,&host).await?,
-                "update" => sqlx::query_scalar("UPDATE docker_hosts SET name=$4,address=$5,profile=$6,revision=revision+1
-                    WHERE deployment=$1 AND id=$2 AND revision=$3 AND (busy_until IS NULL OR busy_until<now()) RETURNING id")
+                "update" => sqlx::query_scalar("UPDATE docker_hosts SET name=$4,address=$5,profile=$6,revision=revision+1,join_digest=NULL,join_until=NULL
+                    WHERE deployment=$1 AND id=$2 AND revision=$3 AND address IS NOT NULL AND (busy_until IS NULL OR busy_until<now()) RETURNING id")
                     .bind(&self.deployment).bind(id(v,"host")?).bind(id(v,"revision")?)
                     .bind(host.name).bind(host.address.to_string()).bind(host.profile)
                     .fetch_optional(&mut *tx).await.map_err(unique_host)?.context("conflict")?,
@@ -261,14 +272,22 @@ impl Service {
         ensure!(v["deployment"] == self.deployment, "forbidden");
         let mut tx = self.db.begin().await?;
         admin::require_admin(&mut tx, uid).await?;
-        tx.commit().await?;
         if !write && v.get("host").is_none() {
+            tx.commit().await?;
             return self.host_catalog().await;
         }
         let hid = id(v, "host")?;
         let revision = id(v, "revision")?;
-        let entry=sqlx::query("SELECT name,address,profile FROM docker_hosts WHERE deployment=$1 AND id=$2 AND revision=$3")
-            .bind(&self.deployment).bind(hid).bind(revision).fetch_optional(&self.db).await?.context("conflict")?;
+        let entry=sqlx::query("SELECT name,address,profile,coalesce(busy_until>now(),false) AS busy, EXISTS(
+             SELECT 1 FROM compose_agents a WHERE a.host_id=h.id AND a.revision=h.revision AND a.seen_at>now()-interval '35 seconds'
+             ) AS online FROM docker_hosts h WHERE deployment=$1 AND id=$2 AND revision=$3 FOR UPDATE")
+            .bind(&self.deployment).bind(hid).bind(revision).fetch_optional(&mut *tx).await?.context("conflict")?;
+        if entry.get::<Option<String>, _>("address").is_none() {
+            ensure!(entry.get::<bool, _>("online"), "docker_unavailable");
+            ensure!(!entry.get::<bool, _>("busy"), "busy");
+            return self.agent_docker(tx, uid, v, write).await;
+        }
+        tx.commit().await?;
         let host = DockerHost {
             name: entry.get("name"),
             address: entry.get::<String, _>("address").parse()?,
@@ -297,7 +316,7 @@ impl Service {
         let mut tx = self.db.begin().await?;
         admin::require_admin(&mut tx, uid).await?;
         sqlx::query("UPDATE docker_hosts SET operation=$4,busy_until=now()+interval '20 seconds'
-            WHERE deployment=$1 AND id=$2 AND revision=$3 AND (busy_until IS NULL OR busy_until<now()) RETURNING id")
+            WHERE deployment=$1 AND id=$2 AND revision=$3 AND address IS NOT NULL AND (busy_until IS NULL OR busy_until<now()) RETURNING id")
             .bind(&self.deployment).bind(hid).bind(revision).bind(&operation)
             .fetch_optional(&mut *tx).await?.context("conflict")?;
         audit(&mut tx, None, None, uid, "docker.request", meta.clone()).await?;

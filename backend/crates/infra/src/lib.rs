@@ -2,6 +2,7 @@ mod accounts;
 mod admin;
 #[cfg(unix)]
 pub mod agent;
+mod agent_hosts;
 mod batch;
 mod compose;
 pub mod crypto;

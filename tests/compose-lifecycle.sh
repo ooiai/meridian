@@ -85,6 +85,8 @@ cli migrate
     cat backend/migrations/meridian/20261228000100_compose_discovery.sql
     echo "ALTER TABLE compose_agents DROP COLUMN directory_request, DROP COLUMN directory_reply;"
     cat backend/migrations/meridian/20261229000100_compose_directories.sql
+    echo "ALTER TABLE docker_hosts DROP COLUMN join_digest, DROP COLUMN join_until, DROP CONSTRAINT docker_endpoint_pair, ALTER COLUMN address SET NOT NULL, ALTER COLUMN profile SET NOT NULL; ALTER TABLE compose_jobs DROP COLUMN service_changes;"
+    cat backend/migrations/meridian/20261230000100_agent_enrollment.sql
     echo "ROLLBACK;"
 } | docker exec -i "$stack-pg" psql -U postgres -d meridian -v ON_ERROR_STOP=1
 cli add-user observer
@@ -136,6 +138,7 @@ assert admin(user,"compose",dict(ctx,host=a["id"],revision=a["revision"],project
 PY
 test "$(docker inspect --format '{{.State.Status}}' "$MERIDIAN_COMPOSE_FIXTURE-unchanged-1")" = exited
 sample start unchanged
+python3 tests/agent_onboarding.py
 mkdir "$dir/new" "$dir/imported"
 cat >"$dir/imported/compose.yml" <<'YAML'
 services:

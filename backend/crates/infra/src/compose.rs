@@ -139,6 +139,10 @@ impl Service {
             .bind(&self.deployment)
             .bind(host)
             .fetch_optional(&mut *tx).await?.context("conflict")?;
+        sqlx::query("UPDATE docker_hosts SET join_digest=NULL,join_until=NULL WHERE id=$1")
+            .bind(host)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("INSERT INTO compose_agents(host_id,revision,token_digest) VALUES($1,$2,$3)
             ON CONFLICT(host_id) DO UPDATE SET revision=$2,token_digest=$3,projects='[]',seen_at=NULL,directory_request=NULL,directory_reply=NULL")
             .bind(host)
@@ -178,7 +182,7 @@ impl Service {
             }).await.context("busy")?;
         }
         if !write && v.get("host").is_none() {
-            let hosts: Vec<V> = sqlx::query_scalar("SELECT jsonb_build_object('id',h.id::text,'name',h.name,'revision',h.revision::text,
+            let hosts: Vec<V> = sqlx::query_scalar("SELECT jsonb_build_object('id',h.id::text,'name',h.name,'revision',h.revision::text,'agent',h.address IS NULL,'bound',a.host_id IS NOT NULL,
                 'online',coalesce(a.seen_at>now()-interval '35 seconds',false),'projects',coalesce(a.projects,'[]'),
                 'managed',coalesce((SELECT jsonb_agg(jsonb_build_object('name',m.project,'key',m.project_key,'base',m.id::text)) FROM
                     (SELECT DISTINCT ON(project,project_key) project,project_key,id FROM compose_jobs
@@ -342,7 +346,7 @@ impl Service {
         if !write {
             let history: Vec<V> = sqlx::query_scalar("SELECT jsonb_build_object('id',id::text,'action',action,'actor',actor::text,'target',target_id::text,
                 'state',CASE WHEN state IN ('queued','running') AND created_at<now()-interval '3 minutes' THEN 'expired' ELSE state END,
-                'detail',detail,'services',services,'time',created_at) FROM compose_jobs WHERE host_id=$1 AND revision=$2 AND project=$3 AND project_key=$4 AND released_at IS NULL ORDER BY id DESC LIMIT 100")
+                'detail',detail,'services',services,'changes',service_changes,'time',created_at) FROM compose_jobs WHERE host_id=$1 AND revision=$2 AND project=$3 AND project_key=$4 AND released_at IS NULL ORDER BY id DESC LIMIT 100")
                 .bind(stack.host)
                 .bind(stack.rev)
                 .bind(stack.name)
@@ -400,6 +404,7 @@ impl Service {
             Some(id(v, "target")?)
         };
         let mut services = json!([]);
+        let mut changes: Option<V> = None;
         let (action, doc, target) = match op {
             "launch" => ("deploy", None, None),
             "import" => ("import", None, None),
@@ -435,6 +440,7 @@ impl Service {
                     "conflict"
                 );
                 services = preview.get("services");
+                changes = preview.get("service_changes");
                 let target = preview.get::<Option<i64>, _>("target_id");
                 (
                     if target.is_some() {
@@ -452,8 +458,8 @@ impl Service {
             .bind(stack.host)
             .execute(&mut *tx).await?;
         let job: i64 = sqlx::query_scalar(
-            "INSERT INTO compose_jobs(host_id,revision,project,actor,action,base_id,target_id,services,project_key)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id",
+            "INSERT INTO compose_jobs(host_id,revision,project,actor,action,base_id,target_id,services,project_key,service_changes)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id",
         )
         .bind(stack.host)
         .bind(stack.rev)
@@ -463,7 +469,7 @@ impl Service {
         .bind(base)
         .bind(target)
         .bind(services)
-        .bind(stack.key)
+        .bind(stack.key).bind(changes)
         .fetch_one(&mut *tx)
         .await?;
         if let Some(doc) = launch.or_else(|| doc.map(|d| json!(d))) {
@@ -532,16 +538,6 @@ impl Service {
             "invalid"
         );
         let job = json!({"action":v["op"],"launch":payload,"project":stack.name,"key":stack.key,"request":request,"id":op});
-        let payload = seal(&self.root, &op, &serde_json::to_vec(&job)?)?;
-        sqlx::query("UPDATE docker_hosts SET operation=$2,busy_until=now()+interval '15 seconds' WHERE id=$1")
-            .bind(host).bind(&op).execute(&mut *tx).await?;
-        sqlx::query(
-            "UPDATE compose_agents SET directory_request=$2,directory_reply=NULL WHERE host_id=$1",
-        )
-        .bind(host)
-        .bind(payload)
-        .execute(&mut *tx)
-        .await?;
         if let Some(leaf) = &request.create {
             audit(
                 &mut tx,
@@ -554,60 +550,82 @@ impl Service {
             )
             .await?;
         }
+        let (mut tx, mut data) = self.agent_exchange(tx, host, &op, &job).await?;
+        if data["detail"] == "validated" {
+            ensure!(v["op"] == "validate", "invalid");
+            let doc: Document = serde_json::from_value(data["document"].take())?;
+            doc.validate()?;
+            let context = stack.preview_context(uid, &job["launch"])?;
+            let proof = seal(&self.root, &context, string(&data, "candidate")?.as_bytes())?;
+            data = json!({"detail":"validated","approval":hex::encode(proof),"document":browser_view(&doc,None)?,"services":data["services"]});
+        }
+        if data["detail"] == "inspected" {
+            let doc: Document = serde_json::from_value(data["document"].take())?;
+            doc.validate()?;
+            let context = stack.import_context(uid, &request.path, &doc.files[0].name);
+            let ticket = hex::encode(seal(
+                &self.root,
+                &context,
+                string(&data, "fingerprint")?.as_bytes(),
+            )?);
+            data =
+                json!({"detail":"inspected","document":browser_view(&doc,None)?,"ticket":ticket});
+        }
+        if v["op"] == "inspect" {
+            audit(&mut tx,None,None,uid,"compose.inspect",json!({"host":host.to_string(),"project":stack.name,"path_digest":digest(&request.path),"ok":data["detail"]=="inspected"})).await?;
+        }
+        if request.create.is_some() {
+            audit(
+                &mut tx,
+                None,
+                None,
+                uid,
+                "compose.mkdir.result",
+                json!({"host":host.to_string(),"project":stack.name,
+                        "operation":op,"ok":data["detail"]=="created"}),
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(data)
+    }
+
+    pub(super) async fn agent_exchange<'a>(
+        &'a self,
+        mut tx: Tx<'_>,
+        host: i64,
+        op: &str,
+        job: &V,
+    ) -> Result<(Tx<'a>, V)> {
+        let payload = seal(&self.root, op, &serde_json::to_vec(job)?)?;
+        sqlx::query("UPDATE docker_hosts SET operation=$2,busy_until=now()+interval '25 seconds' WHERE id=$1")
+            .bind(host).bind(op).execute(&mut *tx).await?;
+        sqlx::query(
+            "UPDATE compose_agents SET directory_request=$2,directory_reply=NULL WHERE host_id=$1",
+        )
+        .bind(host)
+        .bind(payload)
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         self.compose_wake.notify_waiters();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(21);
         loop {
             let wake = self.compose_wake.notified();
             let row=sqlx::query("SELECT a.directory_reply FROM compose_agents a JOIN docker_hosts h ON h.id=a.host_id
                 WHERE h.id=$1 AND h.operation=$2 AND a.revision=h.revision")
-                .bind(host).bind(&op).fetch_optional(&self.db).await?.context("conflict")?;
+                .bind(host).bind(op).fetch_optional(&self.db).await?.context("conflict")?;
             if let Some(reply) = row.get::<Option<Vec<u8>>, _>("directory_reply") {
-                let mut data: V =
+                let data: V =
                     serde_json::from_slice(&open(&self.root, &format!("{op}:reply"), &reply)?)?;
                 let mut tx = self.db.begin().await?;
                 sqlx::query("UPDATE docker_hosts SET busy_until=NULL,operation=NULL WHERE id=$1 AND operation=$2 RETURNING id")
-                    .bind(host).bind(&op).fetch_optional(&mut *tx).await?.context("conflict")?;
+                    .bind(host).bind(op).fetch_optional(&mut *tx).await?.context("conflict")?;
                 sqlx::query("UPDATE compose_agents SET directory_reply=NULL WHERE host_id=$1")
                     .bind(host)
                     .execute(&mut *tx)
                     .await?;
-                if data["detail"] == "validated" {
-                    ensure!(v["op"] == "validate", "invalid");
-                    let doc: Document = serde_json::from_value(data["document"].take())?;
-                    doc.validate()?;
-                    let context = stack.preview_context(uid, &job["launch"])?;
-                    let proof = seal(&self.root, &context, string(&data, "candidate")?.as_bytes())?;
-                    data = json!({"detail":"validated","approval":hex::encode(proof),"document":browser_view(&doc,None)?,"services":data["services"]});
-                }
-                if data["detail"] == "inspected" {
-                    let doc: Document = serde_json::from_value(data["document"].take())?;
-                    doc.validate()?;
-                    let context = stack.import_context(uid, &request.path, &doc.files[0].name);
-                    let ticket = hex::encode(seal(
-                        &self.root,
-                        &context,
-                        string(&data, "fingerprint")?.as_bytes(),
-                    )?);
-                    data = json!({"detail":"inspected","document":browser_view(&doc,None)?,"ticket":ticket});
-                }
-                if v["op"] == "inspect" {
-                    audit(&mut tx,None,None,uid,"compose.inspect",json!({"host":host.to_string(),"project":stack.name,"path_digest":digest(&request.path),"ok":data["detail"]=="inspected"})).await?;
-                }
-                if request.create.is_some() {
-                    audit(
-                        &mut tx,
-                        None,
-                        None,
-                        uid,
-                        "compose.mkdir.result",
-                        json!({"host":host.to_string(),"project":stack.name,
-                        "operation":op,"ok":data["detail"]=="created"}),
-                    )
-                    .await?;
-                }
-                tx.commit().await?;
-                return Ok(data);
+                return Ok((tx, data));
             }
             ensure!(tokio::time::Instant::now() < deadline, "busy");
             let _ = tokio::time::timeout_at(deadline, wake).await;
@@ -616,10 +634,13 @@ impl Service {
 
     pub async fn compose_agent(&self, token: &str, op: &str, v: &V) -> Result<V> {
         ensure!(token.len() == 64, "unauthorized");
+        if op == "register" {
+            return self.register_agent(token, v).await;
+        }
         let wake = self.compose_wake.notified();
         let mut tx = self.db.begin().await?;
         let (host, rev, scan,directory): (i64, i64,bool,Option<String>) = sqlx::query_as("SELECT h.id,h.revision,a.scan_requested,
-        CASE WHEN h.operation LIKE 'dir-%' AND h.busy_until>now() AND a.directory_request IS NOT NULL THEN h.operation END FROM docker_hosts h JOIN compose_agents a ON a.host_id=h.id AND h.revision=a.revision
+        CASE WHEN (h.operation LIKE 'dir-%' OR h.operation LIKE 'engine-%') AND h.busy_until>now() AND a.directory_request IS NOT NULL THEN h.operation END FROM docker_hosts h JOIN compose_agents a ON a.host_id=h.id AND h.revision=a.revision
             WHERE h.deployment=$1 AND a.token_digest=$2 FOR UPDATE OF h,a")
             .bind(&self.deployment)
             .bind(digest(token))
@@ -694,6 +715,9 @@ impl Service {
                     )?)?;
                 } else if action != "import" {
                     out["services"] = row.get("services");
+                    out["changes"] = row
+                        .get::<Option<V>, _>("service_changes")
+                        .unwrap_or_default();
                     out["restoring"] = json!(row.get::<Option<i64>, _>("target_id").is_some());
                     out["document"] = json!(stack.read(&self.root, &row)?);
                     let base = stack
@@ -717,29 +741,42 @@ impl Service {
             return Ok(json!({}));
         }
         ensure!(op == "finish", "invalid");
-        if let Some(id) = v["id"].as_str().filter(|s| s.starts_with("dir-")) {
-            ensure!(
-                matches!(
-                    v["detail"].as_str(),
-                    Some(
-                        "listed"
-                            | "inspected"
-                            | "validated"
-                            | "unsupported"
-                            | "secret"
-                            | "occupied"
-                            | "missing"
-                            | "port"
-                            | "created"
-                            | "mount"
-                            | "invalid"
-                            | "unavailable"
-                            | "exists"
-                            | "drift"
-                    )
-                ),
-                "invalid"
-            );
+        if let Some(id) = v["id"]
+            .as_str()
+            .filter(|s| s.starts_with("dir-") || s.starts_with("engine-"))
+        {
+            if id.starts_with("engine-") {
+                ensure!(
+                    matches!(
+                        v["detail"].as_str(),
+                        Some("engine" | "invalid" | "unavailable" | "drift")
+                    ),
+                    "invalid"
+                );
+            } else {
+                ensure!(
+                    matches!(
+                        v["detail"].as_str(),
+                        Some(
+                            "listed"
+                                | "inspected"
+                                | "validated"
+                                | "unsupported"
+                                | "secret"
+                                | "occupied"
+                                | "missing"
+                                | "port"
+                                | "created"
+                                | "mount"
+                                | "invalid"
+                                | "unavailable"
+                                | "exists"
+                                | "drift"
+                        )
+                    ),
+                    "invalid"
+                );
+            }
             let bytes = serde_json::to_vec(v)?;
             ensure!(bytes.len() <= 500_000, "invalid");
             let payload = seal(&self.root, &format!("{id}:reply"), &bytes)?;
@@ -836,9 +873,15 @@ impl Service {
                                 .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))),
                 "invalid"
             );
-            sqlx::query("UPDATE compose_jobs SET services=$2 WHERE id=$1")
+            if let Some(value) = v.get("changes") {
+                let delta: meridian_domain::compose::services::Changes =
+                    serde_json::from_value(value.clone())?;
+                ensure!(json!(delta.names()?) == v["services"], "invalid");
+            }
+            sqlx::query("UPDATE compose_jobs SET services=$2,service_changes=$3 WHERE id=$1")
                 .bind(job)
                 .bind(&v["services"])
+                .bind(v.get("changes"))
                 .execute(&mut *tx)
                 .await?;
         }
@@ -856,6 +899,9 @@ impl Service {
         .bind(format!("compose-{job}"))
         .execute(&mut *tx)
         .await?;
+        if successful && detail == "applied" && row.get::<Option<i64>, _>("base_id").is_some() {
+            sqlx::query("UPDATE compose_agents SET scan_requested=true WHERE host_id=$1 AND jsonb_typeof(projects)='object'").bind(host).execute(&mut *tx).await?;
+        }
         let meta = json!({
             "deployment":self.deployment,"host":host.to_string(),"project":stack.name,
             "job":job.to_string(),"detail":detail,"ok":successful

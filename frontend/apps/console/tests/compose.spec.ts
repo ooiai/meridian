@@ -17,7 +17,7 @@ test.skip(
 test("adopt without recreation, edit, deploy one service and roll back", async ({
   page,
 }) => {
-  test.setTimeout(120000);
+  test.setTimeout(180000);
   const btn = (name: string) => page.getByRole("button", { name, exact: true });
   const docker = (...args: string[]) =>
     execFileSync("docker", args, { encoding: "utf8" }).trim();
@@ -122,6 +122,21 @@ test("adopt without recreation, edit, deploy one service and roll back", async (
       })
     ).status(),
   ).toBe(409);
+  await btn("管理服务").click();
+  await btn("添加服务").click();
+  await page.getByLabel("服务名称").fill("worker");
+  await page.getByLabel("镜像", { exact: true }).fill("redis:7-alpine");
+  await btn("应用到草稿").click();
+  await expect.poll(() => code(yaml)).toContain("worker:");
+  await btn("管理服务").click();
+  await btn("编辑服务 worker").click();
+  await page.getByLabel("镜像", { exact: true }).fill("redis:7");
+  await btn("应用到草稿").click();
+  await expect.poll(() => code(yaml)).toContain("image: redis:7\n");
+  await btn("管理服务").click();
+  await btn("删除服务 worker").click();
+  await btn("应用到草稿").click();
+  await expect.poll(() => code(yaml)).not.toContain("worker:");
   await replaceCode(
     yaml,
     source.replace("MODE:", "EXTRA: changed\n      MODE:"),
@@ -477,7 +492,46 @@ test("adopt without recreation, edit, deploy one service and roll back", async (
   expect(codes[0]).toBe(200);
   expect([409, 429]).toContain(codes[1]);
   await expect.poll(async () => (await status()).base).not.toBe(after.base);
+  const baseline = (await status()).base;
   const stable = inspect("cache");
+  const add = await request({
+    op: "preview",
+    base: baseline,
+    document: {
+      env: after.document.env,
+      files: [
+        {
+          name: "compose.yml",
+          text: source + "\n  worker:\n    image: redis:7-alpine\n",
+        },
+      ],
+    },
+  });
+  expect(add.changes).toEqual({ added: ["worker"], updated: [], removed: [] });
+  expect(
+    (await request({ op: "deploy", base: baseline, preview: add.id })).detail,
+  ).toBe("applied");
+  expect(inspect("worker")).toBeTruthy();
+  expect(inspect("cache")).toBe(stable);
+  const resized = (await status()).base;
+  const remove = await request({
+    op: "preview",
+    base: resized,
+    target: baseline,
+  });
+  expect(remove.changes).toEqual({
+    added: [],
+    updated: [],
+    removed: ["worker"],
+  });
+  expect(
+    (await request({ op: "deploy", base: resized, preview: remove.id })).detail,
+  ).toBe("applied");
+  expect(
+    docker("ps", "-a", "--filter", "name=^/" + project + "-worker-1$", "-q"),
+  ).toBe("");
+  expect(readFileSync(dir + "/compose.yml", "utf8")).toBe(source);
+  expect(inspect("cache")).toBe(stable);
   await btn("返回项目列表").click();
   await release();
   expect(inspect("cache")).toBe(stable);
@@ -529,6 +583,22 @@ test("create a project, import existing files and protect existing resources", a
     exact: true,
   });
   await expect(hostSelector).toBeVisible();
+  await btn("添加服务器").click();
+  await page.getByLabel("服务器名称").fill("Wizard");
+  const url = page.getByLabel("Meridian 接入地址");
+  await url.fill("http://10.0.0.1");
+  await expect(btn("生成安装命令")).toBeDisabled();
+  await url.fill("https://10.0.0.1:443");
+  await btn("生成安装命令").click();
+  await expect(btn("复制注册码")).toBeVisible();
+  await expect(page.getByRole("dialog").locator("code")).toContainText(
+    "https://10.0.0.1/internal/v1/compose/install",
+  );
+  await btn("完成并刷新").click();
+  await expect(hostSelector).toContainText("Wizard");
+  await expect(btn("安装 Agent")).toBeVisible();
+  await hostSelector.click();
+  await page.getByRole("option", { name: /Fixture/ }).click();
   expect(await hostSelector.evaluate((el) => el.clientWidth)).toBeGreaterThan(
     170,
   );
@@ -579,6 +649,12 @@ test("create a project, import existing files and protect existing resources", a
   for (const suffix of ["new", "imported"]) {
     await form(suffix);
     if (suffix === "new") {
+      await btn("管理服务").click();
+      await btn("添加服务").click();
+      await page.getByLabel("服务名称").fill("first");
+      await page.getByLabel("镜像", { exact: true }).fill("redis:7-alpine");
+      await btn("应用到草稿").click();
+      await expect.poll(() => code(input("compose.yml"))).toContain("first:");
       await btn("全屏").click();
       await replaceCode(input("compose.yml"), "services: [");
       await expect(

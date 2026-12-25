@@ -25,6 +25,8 @@ test("login, select cluster, edit, preview, publish, verify two replicas, logout
     )
     .click();
   await page.getByRole("button", { name: "配置管理", exact: true }).click();
+  const expand = page.getByRole("button", { name: "全部展开" });
+  await expand.click();
   const previous = await page.getByLabel("subject_prefix").inputValue();
   await page.getByLabel("subject_prefix").fill(title);
   await page.getByPlaceholder("变更原因").fill("Isolated console acceptance");
@@ -37,6 +39,7 @@ test("login, select cluster, edit, preview, publish, verify two replicas, logout
   await expect(modal).toHaveCount(0);
   await expect(page.getByLabel("subject_prefix")).toHaveValue(title);
   await page.reload();
+  await expand.click();
   await expect(page.getByLabel("subject_prefix")).toHaveValue(title);
   const v = (await page.locator(".facts b").first().innerText()).slice(1);
   await page.getByRole("button", { name: "运行实例" }).click();
@@ -59,6 +62,7 @@ test("login, select cluster, edit, preview, publish, verify two replicas, logout
   await modal.getByRole("button", { name: "确认发布" }).click();
   await expect(modal).toHaveCount(0);
   await page.getByRole("button", { name: "配置管理" }).click();
+  await expand.click();
   await expect(page.getByLabel("subject_prefix")).toHaveValue(previous);
   await page.getByRole("button", { name: "项目管理" }).click();
   const project = "browser-" + Date.now();
@@ -92,15 +96,19 @@ test("login, select cluster, edit, preview, publish, verify two replicas, logout
   await page
     .getByRole("option", { name: project + " / dev / app / other" })
     .click();
+  await expand.click();
   await expect(page.getByLabel("subject_prefix")).toHaveCount(0);
   await page.goBack();
+  await expand.click();
   await expect(page.getByLabel("subject_prefix")).toHaveValue(previous);
   await page.goBack();
   await expect(page.getByRole("heading", { name: "项目管理" })).toBeVisible();
   await page.goBack();
+  await expand.click();
   await expect(page.getByLabel("subject_prefix")).toHaveValue(previous);
   const other = await page.context().newPage();
   await other.goto(page.url());
+  await other.getByRole("button", { name: "全部展开" }).click();
   await expect(other.getByLabel("subject_prefix")).toHaveValue(previous);
   await page.getByLabel("subject_prefix").fill("Draft");
 

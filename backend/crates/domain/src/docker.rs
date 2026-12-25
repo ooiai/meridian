@@ -28,14 +28,21 @@ pub struct DockerHost {
 }
 
 impl DockerHost {
+    pub fn validate_name(name: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !name.trim().is_empty()
+                && name.trim() == name
+                && name.chars().count() <= 64
+                && !name.chars().any(char::is_control),
+            "invalid"
+        );
+        Ok(())
+    }
     pub fn validate(&self, deployment: &str) -> anyhow::Result<()> {
+        Self::validate_name(&self.name)?;
         let ip = self.address.ip();
         anyhow::ensure!(
-            !self.name.trim().is_empty()
-                && self.name.trim() == self.name
-                && self.name.chars().count() <= 64
-                && !self.name.chars().any(char::is_control)
-                && crate::code(&self.profile)
+            crate::code(&self.profile)
                 && (ip.is_private() || (deployment == "local-test" && ip.is_loopback()))
                 && self.address.port() != 0,
             "invalid"
