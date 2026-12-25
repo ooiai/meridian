@@ -19,6 +19,17 @@ pub struct Terminal {
     session: Session,
 }
 
+async fn wait_for_accept(channel: &mut Channel<client::Msg>, request: &'static str) -> Result<()> {
+    loop {
+        match channel.wait().await {
+            // OpenSSH can adjust the send window before the request reply.
+            Some(ChannelMsg::WindowAdjusted { .. }) => continue,
+            Some(ChannelMsg::Success) => return Ok(()),
+            _ => anyhow::bail!(request),
+        }
+    }
+}
+
 impl Service {
     pub async fn terminal_target(&self, uid: i64, v: &V) -> Result<TerminalTarget> {
         ensure!(v["deployment"] == self.deployment, "forbidden");
@@ -128,15 +139,9 @@ impl TerminalTarget {
         channel
             .request_pty(true, "xterm-256color", cols, rows, 0, 0, &[])
             .await?;
-        ensure!(
-            matches!(channel.wait().await, Some(ChannelMsg::Success)),
-            "pty"
-        );
+        wait_for_accept(&mut channel, "pty").await?;
         channel.request_shell(true).await?;
-        ensure!(
-            matches!(channel.wait().await, Some(ChannelMsg::Success)),
-            "shell"
-        );
+        wait_for_accept(&mut channel, "shell").await?;
         Ok(Terminal { session, channel })
     }
 }

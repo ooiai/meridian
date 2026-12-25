@@ -10,6 +10,9 @@ import subprocess
 import termios
 import threading
 
+from paramiko import Message
+from paramiko.common import cMSG_CHANNEL_WINDOW_ADJUST
+
 
 class Shell:
     def check_channel_pty_request(self, channel, term, width, height, *args):
@@ -25,6 +28,12 @@ class Shell:
     def check_channel_shell_request(self, channel):
         if not hasattr(channel, "dimensions") or hasattr(channel, "running"):
             return False
+        # OpenSSH can increase the channel window before acknowledging the shell.
+        adjust = Message()
+        adjust.add_byte(cMSG_CHANNEL_WINDOW_ADJUST)
+        adjust.add_int(channel.remote_chanid)
+        adjust.add_int(32768)
+        channel.transport._send_user_message(adjust)
         channel.running = True
         threading.Thread(target=console, args=(channel,), daemon=True).start()
         return True
