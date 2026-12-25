@@ -669,9 +669,9 @@ impl Service {
                     );
                 }
             }
-            sqlx::query("UPDATE compose_agents SET projects=coalesce($2,projects),seen_at=now(),scan_requested=false
+            sqlx::query("UPDATE compose_agents SET projects=coalesce($2,projects),seen_at=now(),scan_requested=false,agent_version=$3
                 WHERE host_id=$1 AND (scan_requested OR projects<>$2 OR seen_at IS NULL OR seen_at<now()-interval '12 seconds')")
-                .bind(host).bind(v.get("projects")).execute(&mut *tx).await?;
+                .bind(host).bind(v.get("projects")).bind(v["version"].as_str().filter(|v|v.len()<=32)).execute(&mut *tx).await?;
             if let Some(op) = directory.as_deref()
                 && v["directory_support"] == true
             {

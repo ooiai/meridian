@@ -218,6 +218,7 @@ export function ComposePanel(props: Props) {
       {confirmation}
       {install !== undefined && (
         <AgentDialog
+          session={session}
           host={install}
           deployment={deployment}
           zh={zh}

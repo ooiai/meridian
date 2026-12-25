@@ -4,6 +4,8 @@ export type Tab =
   | PanelTab
   | "source"
   | "overview"
+  | "servers"
+  | "ssh"
   | "docker"
   | "compose"
   | "operations"

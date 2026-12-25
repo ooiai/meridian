@@ -247,7 +247,19 @@ docker compose -p stackloom-managed -f /private/stackloom.json up -d
 
 「容器管理 → Compose 编排」按部署、服务器 ID、服务器修订号、Compose 项目名及工作目录与文件列表的摘要隔离。只对平台管理员开放。每台 Linux 主机运行一个 Agent，主动连接 Meridian 机器 API。管理服务和控制台不需要挂载 Docker socket。新服务器可通过 Agent 同时管理 Docker 和 Compose。已有双向 TLS 服务器仍使用原证书连接 Docker。
 
-### 控制台安装 Agent
+### 通过 SSH 接入
+
+平台管理员可在「服务器管理」统一维护 Docker 和 Compose 使用的服务器。原有手动绑定和双向 TLS 连接仍有效，无需重新安装。管理范围是当前 Meridian 部署。
+
+1. 在「服务器列表 → 接入地址」填写目标机能访问的 HTTPS 机器入口。可填一个内网或公网地址，也可另填备用入口。安装时依次检测，注册后使用选定的地址。证书必须受目标机信任，使用 IP 时证书须覆盖该 IP。仅有 SSH 单向连通仍无法注册，需同时满足下文机器入口的转发要求。
+2. 「SSH 凭据」支持密码和私钥（可带口令）。凭据加密保存、不可回显，更新会影响全部引用，解除关联后才能删除。也可在添加服务器时使用临时凭据，每次操作重新输入。已安装的服务归属于安装账号，轮换凭据请保持用户名不变。
+3. 在「服务器列表 → 添加服务器」填写服务器名称、IP、SSH 端口及账号。Meridian 服务端须能直连该地址。通过独立可信渠道核对 SHA256 主机指纹，再测试连接、保存或一键安装。已有服务器从原记录发起安装。指纹变化时停止连接，先核实主机身份。
+4. 使用下文列出的 Linux 环境和具备 Docker 权限的专用账号。安装会通过 loginctl 为当前用户开启 linger，以便退出登录后继续运行。若策略禁止，请由目标机管理员为该用户启用后重试。安装仅写入用户目录，拒绝覆盖已有服务。默认传输服务端同架构的二进制并校验 SHA256。不同架构需在服务端只读挂载对应版本的 `/opt/meridian/agents/meridian-x86_64` 或 `meridian-aarch64`。
+5. 注册及发现完成后，可在 Docker 管理和 Compose 编排中选择同一台服务器。发现不会接管或部署项目。重启、更新、卸载仅限当前部署通过 SSH 安装的 Agent。卸载保留账号 linger 设置和业务文件。删除连接仅撤销绑定，若需移除 Agent 请先卸载。SSH 会话仅用于固定管理动作，控制台未开放远程终端或任意命令。
+
+隔离回归使用 `MERIDIAN_SSH_TEST=1 MERIDIAN_SSH_BROWSER=1 CHROME_PATH=/usr/bin/google-chrome sh tests/compose-lifecycle.sh`，需系统 Python 提供 paramiko、PyNaCl 和 requests。测试端使用临时 SSH 主机密钥及 HTTPS 证书，替代 systemd 与 loginctl，运行真实 Agent。
+
+### 手动安装 Agent
 
 1. 在「Compose 编排」或「Docker 管理」点击「添加服务器」。已有双向 TLS 记录选「安装 Agent」，避免重复建档。填服务器名称和目标机能访问的 **Meridian 机器入口**。每台主机注册一次，两个页面共用同一条记录。Agent 模式允许管理目标机所有容器，只向可信平台管理员开放。
 2. 目标机需要与服务端二进制兼容的 Linux、Bash、curl、OpenSSL、sha256sum、systemd 用户服务、Docker CLI 和 Compose 插件。以能使用本机 Docker、拥有项目文件的账号执行生成的安装命令，按提示粘贴单次注册码。注册码 10 分钟失效，重新生成会撤销旧码。命令中不包含注册码。安装器拒绝覆盖既有服务和文件。长期凭据仅保存在目标机的私有文件中，中心保存摘要。

@@ -17,6 +17,8 @@ const search = z.object({
       "clients",
       "alerts",
       "notifications",
+      "servers",
+      "ssh",
       "docker",
       "compose",
       "operations",

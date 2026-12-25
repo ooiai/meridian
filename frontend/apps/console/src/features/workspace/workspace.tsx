@@ -1,3 +1,4 @@
+import { ServerPanel } from "./server-panel";
 import { ComposePanel } from "./compose-panel";
 import { DockerPanel } from "./docker-panel";
 import { Operations } from "./operations";
@@ -334,6 +335,8 @@ export function Workspace(props: Props) {
     active === "projects" ||
     active === "members" ||
     active === "operations" ||
+    active === "servers" ||
+    active === "ssh" ||
     active === "docker" ||
     active === "compose";
   const switchTo = (id: string, tab: Tab) => {
@@ -550,6 +553,8 @@ export function Workspace(props: Props) {
                     (s.owner && (id === "members" || id === "projects")) ||
                     (id !== "projects" &&
                       id !== "members" &&
+                      id !== "servers" &&
+                      id !== "ssh" &&
                       id !== "docker" &&
                       id !== "compose" &&
                       id !== "operations" &&
@@ -580,6 +585,8 @@ export function Workspace(props: Props) {
                           active={id === active}
                           disabled={
                             id !== "overview" &&
+                            id !== "servers" &&
+                            id !== "ssh" &&
                             id !== "docker" &&
                             id !== "compose" &&
                             id !== "operations" &&
@@ -759,10 +766,20 @@ export function Workspace(props: Props) {
               </Button>
             </Empty>
           ) : props.tab === "operations" ||
+            props.tab === "servers" ||
+            props.tab === "ssh" ||
             props.tab === "docker" ||
             props.tab === "compose" ? (
             s.admin ? (
-              props.tab === "compose" ? (
+              props.tab === "servers" || props.tab === "ssh" ? (
+                <ServerPanel
+                  key={key + props.tab}
+                  section={props.tab}
+                  session={s}
+                  zh={lang === "zh"}
+                  scopeKey={key}
+                />
+              ) : props.tab === "compose" ? (
                 <ComposePanel session={s} scopeKey={key} zh={lang === "zh"} />
               ) : props.tab === "docker" ? (
                 <DockerPanel session={s} scopeKey={key} zh={lang === "zh"} />

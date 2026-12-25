@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { api, type Session } from "@/shared/api";
+import { SshDialog, type Catalog } from "./ssh-dialog";
+import { useRef, useState } from "react";
 import { Copy } from "lucide-react";
 import { Button } from "@/shared/ui/button";
 import { Input } from "@/shared/ui/input";
@@ -35,6 +37,7 @@ function endpoint(value: string) {
 
 export function AgentDialog({
   host,
+  session,
   rename = false,
   zh,
   deployment,
@@ -42,6 +45,7 @@ export function AgentDialog({
   saved,
   tls,
 }: {
+  session: Session;
   host: Server | null;
   rename?: boolean;
   zh: boolean;
@@ -58,6 +62,39 @@ export function AgentDialog({
   const [name, setName] = useState(host?.name ?? "");
   const [url, setUrl] = useState("");
   const [copied, setCopied] = useState("");
+  const remoteId = useRef<string | undefined>(undefined);
+  const [remote, setRemote] = useState<Catalog>();
+  async function startRemote() {
+    setBusy(true);
+    try {
+      setRemote(
+        await api<Catalog>("config/servers", { deployment }, session.csrf),
+      );
+    } catch (e) {
+      setError(hostError(e, zh));
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (remote)
+    return (
+      <SshDialog
+        mode={{
+          action: "install",
+          host: remote.hosts.find((h) => h.id === host?.id),
+        }}
+        session={session}
+        zh={zh}
+        data={remote}
+        close={() => {
+          if (remoteId.current) void saved(remoteId.current);
+          else close();
+        }}
+        refresh={async (id) => {
+          remoteId.current = id;
+        }}
+      />
+    );
   const base = endpoint(url.trim());
   const command =
     base && invite
@@ -150,6 +187,15 @@ export function AgentDialog({
                   )}
           </DialogDescription>
         </DialogHeader>
+        {!invite && !rename && (
+          <Button
+            variant="outline"
+            disabled={busy}
+            onClick={() => void startRemote()}
+          >
+            {t("通过 SSH 自动安装", "Install over SSH")}
+          </Button>
+        )}
         <form
           className="grid min-w-0 gap-4"
           onSubmit={(e) => {

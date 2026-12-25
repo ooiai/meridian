@@ -104,12 +104,16 @@ elif [ "$action" = init ]; then
     exit 0
 fi
 compose up -d --no-build --wait
-# The optional local OpenResty tunnel can reach only the console.
+# Restore the private DNS aliases used by the console and Agent gateway after recreation.
 if [ "$project" = meridian-local ] && docker network inspect openresty-meridian-edge >/dev/null 2>&1; then
-    console=$(compose ps -q console)
-    if [ "$(docker inspect -f '{{with index .NetworkSettings.Networks "openresty-meridian-edge"}}yes{{end}}' "$console")" != yes ]; then
-        docker network connect --alias meridian-console openresty-meridian-edge "$console"
-    fi
+    connect_edge() {
+        container=$(compose ps -q "$1")
+        if [ "$(docker inspect -f '{{with index .NetworkSettings.Networks "openresty-meridian-edge"}}yes{{end}}' "$container")" != yes ]; then
+            docker network connect --alias "$2" openresty-meridian-edge "$container"
+        fi
+    }
+    connect_edge console meridian-console
+    connect_edge server meridian-machine
 fi
 probe() {
     curl --noproxy '*' --retry 12 --retry-all-errors --retry-delay 1 --max-time 4 -fsS "$1" >/dev/null

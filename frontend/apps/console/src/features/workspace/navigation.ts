@@ -1,6 +1,8 @@
 import {
   Activity,
   Container,
+  Server,
+  KeySquare,
   Layers,
   Layers3,
   History,
@@ -24,6 +26,8 @@ export const tabs = [
   ["notifications", "告警通知", "Notifications", BellRing],
   ["projects", "项目管理", "Projects", FolderKanban],
   ["members", "成员与权限", "Members & access", UsersRound],
+  ["servers", "服务器列表", "Servers", Server],
+  ["ssh", "SSH 凭据", "SSH credentials", KeySquare],
   ["docker", "Docker 管理", "Docker management", Container],
   ["compose", "Compose 编排", "Compose projects", Layers],
   ["operations", "系统状态", "System status", Activity],
@@ -38,6 +42,7 @@ export const sections = [
     "Applications",
     ["instances", "clients", "alerts", "notifications"],
   ],
+  ["服务器管理", "Servers", ["servers", "ssh"]],
   ["容器管理", "Containers", ["docker", "compose"]],
   [
     "系统管理",

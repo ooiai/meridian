@@ -70,6 +70,7 @@ pub async fn run(endpoint: &str, token_file: &Path, manifest: Option<&Path>) -> 
             json!({})
         };
         inventory["directory_support"] = json!(legacy.is_none());
+        inventory["version"] = json!(env!("CARGO_PKG_VERSION"));
         let next = async {
             post("next")
                 .json(&inventory)

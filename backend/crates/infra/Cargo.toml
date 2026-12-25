@@ -26,3 +26,4 @@ lettre = { version = "0.11", default-features = false, features = ["builder", "s
 base64 = "0.22"
 crypto_box = { version = "0.9.1", features = ["seal"] }
 libc = "0.2"
+russh = { version = "0.67.1", default-features = false, features = ["ring","key-rsa","key-encryption","key-ecdsa","cipher-aes-ctr","cipher-aes-gcm","kex-ecdh"] }

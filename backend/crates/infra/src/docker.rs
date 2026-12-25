@@ -248,7 +248,7 @@ impl Service {
                 }
                 "create" => insert_host(&mut tx,&self.deployment,&host).await?,
                 "update" => sqlx::query_scalar("UPDATE docker_hosts SET name=$4,address=$5,profile=$6,revision=revision+1,join_digest=NULL,join_until=NULL
-                    WHERE deployment=$1 AND id=$2 AND revision=$3 AND address IS NOT NULL AND (busy_until IS NULL OR busy_until<now()) RETURNING id")
+                    WHERE deployment=$1 AND id=$2 AND revision=$3 AND address IS NOT NULL AND NOT ssh_managed AND (busy_until IS NULL OR busy_until<now()) RETURNING id")
                     .bind(&self.deployment).bind(id(v,"host")?).bind(id(v,"revision")?)
                     .bind(host.name).bind(host.address.to_string()).bind(host.profile)
                     .fetch_optional(&mut *tx).await.map_err(unique_host)?.context("conflict")?,

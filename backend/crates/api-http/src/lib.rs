@@ -69,6 +69,9 @@ fn response(result: Result<Value>) -> Response {
                 "incompatible" => (422, "incompatible"),
                 "busy" => (429, "busy"),
                 "docker_profile" => (422, "docker_profile"),
+                "ssh_unreachable" | "ssh_changed" | "ssh_auth" | "ssh_key" | "ssh_endpoint" => {
+                    (422, key.as_str())
+                }
                 "docker_duplicate" => (409, "docker_duplicate"),
                 "docker_unavailable" => (502, "docker_unavailable"),
                 "unchanged" => (422, "unchanged"),
@@ -167,6 +170,7 @@ async fn admin(
         if matches!(
             op,
             Backup
+                | Ssh
                 | DockerHost
                 | DockerAction
                 | ComposeAction
@@ -206,6 +210,8 @@ async fn admin(
             }
             Operations | Backup => s.operations(uid, &v, op == Backup).await,
             Compose | ComposeAction => s.compose(uid, &v, op == ComposeAction).await,
+            Servers => s.servers(uid, &v).await,
+            Ssh => s.ssh_action(uid, &v).await,
             DockerHost => s.docker_host(uid, &v).await,
             Docker | DockerAction => s.docker(uid, &v, op == DockerAction).await,
             Notifications => s.notifications(uid, &v, false).await,

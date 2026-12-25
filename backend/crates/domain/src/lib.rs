@@ -1,5 +1,6 @@
 pub mod compose;
 mod docker;
+pub mod ssh;
 pub use docker::{DockerAction, DockerHost};
 mod field_order;
 pub use field_order::field_order;

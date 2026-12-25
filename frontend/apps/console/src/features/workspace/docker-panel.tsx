@@ -281,6 +281,7 @@ export function DockerPanel({
       {confirmation}
       {agent !== undefined && (
         <AgentDialog
+          session={session}
           host={agent}
           deployment={deployment}
           zh={zh}

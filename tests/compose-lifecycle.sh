@@ -87,6 +87,9 @@ cli migrate
     cat backend/migrations/meridian/20261229000100_compose_directories.sql
     echo "ALTER TABLE docker_hosts DROP COLUMN join_digest, DROP COLUMN join_until, DROP CONSTRAINT docker_endpoint_pair, ALTER COLUMN address SET NOT NULL, ALTER COLUMN profile SET NOT NULL; ALTER TABLE compose_jobs DROP COLUMN service_changes;"
     cat backend/migrations/meridian/20261230000100_agent_enrollment.sql
+    echo "ALTER TABLE docker_hosts DROP COLUMN ssh_ip, DROP COLUMN ssh_port, DROP COLUMN ssh_username, DROP COLUMN ssh_credential, DROP COLUMN ssh_pin, DROP COLUMN ssh_revision, DROP COLUMN ssh_checked_at, DROP COLUMN ssh_task, DROP COLUMN ssh_stage, DROP COLUMN ssh_managed;"
+    echo "ALTER TABLE compose_agents DROP COLUMN agent_version; DROP TABLE agent_endpoints, ssh_credentials;"
+    cat backend/migrations/meridian/20261231000100_ssh.sql
     echo "ROLLBACK;"
 } | docker exec -i "$stack-pg" psql -U postgres -d meridian -v ON_ERROR_STOP=1
 cli add-user observer
@@ -139,6 +142,7 @@ PY
 test "$(docker inspect --format '{{.State.Status}}' "$MERIDIAN_COMPOSE_FIXTURE-unchanged-1")" = exited
 sample start unchanged
 python3 tests/agent_onboarding.py
+if [ "${MERIDIAN_SSH_TEST:-0}" = 1 ]; then /usr/bin/python3 tests/ssh_onboarding.py; fi
 mkdir "$dir/new" "$dir/imported"
 cat >"$dir/imported/compose.yml" <<'YAML'
 services:

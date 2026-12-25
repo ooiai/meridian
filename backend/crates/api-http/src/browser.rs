@@ -55,6 +55,8 @@ browser_posts! {
     Template => "/config/template",
     Provision => "/config/provision",
     Operations => "/config/operations",
+    Servers => "/config/servers",
+    Ssh => "/config/ssh",
     Docker => "/config/docker",
     DockerHost => "/config/dockerhost",
     DockerAction => "/config/dockeraction",
