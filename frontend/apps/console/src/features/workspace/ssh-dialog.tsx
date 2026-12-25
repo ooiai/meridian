@@ -168,11 +168,13 @@ export function running(stage?: string) {
   return !!stage && ["checking", "uploading", "discovering"].includes(stage);
 }
 
-function LoginFields({
+export function LoginFields({
+  fixedUser = false,
   zh,
   item,
 }: {
   zh: boolean;
+  fixedUser?: boolean;
   item?: { username?: string; kind?: string };
 }) {
   const t = (cn: string, en: string) => (zh ? cn : en);
@@ -186,6 +188,7 @@ function LoginFields({
         </FieldLabel>
         <Input
           id="ssh-user"
+          readOnly={fixedUser}
           autoComplete="off"
           required
           name="username"
@@ -261,7 +264,7 @@ function LoginFields({
   );
 }
 
-async function sealed(form: FormData, key: string) {
+export async function sealed(form: FormData, key: string) {
   const { default: sodium } = await import("libsodium-wrappers");
   await sodium.ready;
   const kind = form.has("key") ? "key" : "password";

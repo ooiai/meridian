@@ -1,3 +1,4 @@
+import { TerminalButton } from "./terminal-panel";
 import { AgentDialog } from "./agent-dialog";
 import { PageHeader } from "./page-header";
 import { useState } from "react";
@@ -295,7 +296,8 @@ export function ComposePanel(props: Props) {
               </Badge>
             )}
             {!creating && (
-              <div className="flex flex-wrap gap-2 max-sm:w-full">
+              <div className="flex flex-wrap items-center gap-2 max-sm:w-full">
+                {host && <TerminalButton id={host.id} zh={zh} />}
                 <Button
                   variant="outline"
                   disabled={disabled || !query.isSuccess}

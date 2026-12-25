@@ -1,3 +1,4 @@
+import { TerminalButton } from "./terminal-panel";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Plus, Settings2, Server, KeyRound, Ellipsis } from "lucide-react";
@@ -296,7 +297,8 @@ export function ServerPanel({
                             <Badge variant="outline">v{h.version}</Badge>
                           )}
                         </div>
-                        <div className="ml-auto flex items-center gap-2">
+                        <div className="ml-auto flex flex-wrap items-center gap-2">
+                          <TerminalButton id={h.id} zh={zh} />
                           <Button
                             size="sm"
                             variant="outline"

@@ -56,6 +56,7 @@ browser_posts! {
     Provision => "/config/provision",
     Operations => "/config/operations",
     Servers => "/config/servers",
+    Terminal => "/config/terminal",
     Ssh => "/config/ssh",
     Docker => "/config/docker",
     DockerHost => "/config/dockerhost",

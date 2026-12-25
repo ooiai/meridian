@@ -255,9 +255,17 @@ docker compose -p stackloom-managed -f /private/stackloom.json up -d
 2. 「SSH 凭据」支持密码和私钥（可带口令）。凭据加密保存、不可回显，更新会影响全部引用，解除关联后才能删除。也可在添加服务器时使用临时凭据，每次操作重新输入。已安装的服务归属于安装账号，轮换凭据请保持用户名不变。
 3. 在「服务器列表 → 添加服务器」填写服务器名称、IP、SSH 端口及账号。Meridian 服务端须能直连该地址。通过独立可信渠道核对 SHA256 主机指纹，再测试连接、保存或一键安装。已有服务器从原记录发起安装。指纹变化时停止连接，先核实主机身份。
 4. 使用下文列出的 Linux 环境和具备 Docker 权限的专用账号。安装会通过 loginctl 为当前用户开启 linger，以便退出登录后继续运行。若策略禁止，请由目标机管理员为该用户启用后重试。安装仅写入用户目录，拒绝覆盖已有服务。默认传输服务端同架构的二进制并校验 SHA256。不同架构需在服务端只读挂载对应版本的 `/opt/meridian/agents/meridian-x86_64` 或 `meridian-aarch64`。
-5. 注册及发现完成后，可在 Docker 管理和 Compose 编排中选择同一台服务器。发现不会接管或部署项目。重启、更新、卸载仅限当前部署通过 SSH 安装的 Agent。卸载保留账号 linger 设置和业务文件。删除连接仅撤销绑定，若需移除 Agent 请先卸载。SSH 会话仅用于固定管理动作，控制台未开放远程终端或任意命令。
+5. 注册及发现完成后，可在 Docker 管理和 Compose 编排中选择同一台服务器。发现不会接管或部署项目。重启、更新、卸载仅限当前部署通过 SSH 安装的 Agent。卸载保留账号 linger 设置和业务文件。删除连接仅撤销绑定，若需移除 Agent 请先卸载。Agent 安装和维护仍只执行固定动作。
 
 隔离回归使用 `MERIDIAN_SSH_TEST=1 MERIDIAN_SSH_BROWSER=1 CHROME_PATH=/usr/bin/google-chrome sh tests/compose-lifecycle.sh`，需系统 Python 提供 paramiko、PyNaCl 和 requests。测试端使用临时 SSH 主机密钥及 HTTPS 证书，替代 systemd 与 loginctl，运行真实 Agent。
+
+### SSH 终端
+
+平台管理员可从「服务器管理 → SSH 终端」或服务器列表、Docker 管理、Compose 编排的「终端」入口连接。管理服务须能直达 SSH 地址。目标机只需支持交互式 SSH 和 PTY，无需安装 Agent。首次接入先核对主机指纹并保存 SSH 连接，可取消勾选安装 Agent。已绑定的凭据会直接使用，临时密码或私钥每次连接重新输入。
+
+终端拥有所选 SSH 账号的实际权限，包括该账号已有的 Docker 权限。请限制平台管理员和远程账号的权限。每个标签页建立独立会话，切换菜单保留会话，刷新页面或关闭标签会断开。重新连接会创建新 shell。30 分钟没有输入会断开。退出登录、撤销管理员权限、变更绑定或更新凭据会使对应会话失效。审计事件记录操作人、服务器、SSH 用户、连接编号、时间和关闭原因，不保存终端输入输出。
+
+网关只对精确路径 `/apiv1/config/terminal` 转发同源 POST 和 GET WebSocket 升级到控制台。保留 Cookie、WebSocket 握手头，校验 Origin，禁止查询串，开启 HTTP/1.1 并将读取超时设为 65 秒。不要转到机器端口。POST 使用 CSRF 和最近登录校验，签发绑定当前会话的 30 秒一次性票据，通过 WebSocket 首帧提交。票据在管理进程内存中，多副本部署需将两个请求路由到同一副本。每个控制台最多 8 个标签，每个管理进程最多 32 条终端连接。
 
 ### 手动安装 Agent
 

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-axum.workspace = true
+axum = { workspace = true, features = ["ws"] }
 anyhow.workspace = true
 tokio.workspace = true
 meridian-infra.workspace = true

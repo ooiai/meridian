@@ -28,7 +28,8 @@ fn main() {
     }
     assert_eq!(CALLBACK, "/auth/callback");
     println!(
-        r#"{{"GET":["{CALLBACK}"],"POST":["{}"]}}"#,
+        r#"{{"GET":["{CALLBACK}"],"WS":["{}"],"POST":["{}"]}}"#,
+        Operation::Terminal.path(),
         paths.into_iter().collect::<Vec<_>>().join(r#"",""#)
     );
 }

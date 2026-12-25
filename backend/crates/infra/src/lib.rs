@@ -21,6 +21,7 @@ mod resources;
 mod rotation;
 mod slider;
 mod ssh;
+pub use ssh::terminal::{Terminal, TerminalTarget};
 mod sync;
 mod waiters;
 use anyhow::{Context, Result, ensure};

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
-import { canProxy } from "../scripts/proxy.ts";
+import { canProxy, canUpgrade } from "../scripts/proxy.ts";
 import manifest from "../scripts/browser-routes.json" with { type: "json" };
 
 test("console manifest and proxy match the compiled Rust router", () => {
@@ -51,4 +51,20 @@ test("internal, secret and unregistered operations are never proxied", () => {
   }
   assert.equal(canProxy("POST", "/apiv1/auth/callback?state=test"), false);
   assert.equal(canProxy("PUT", "/apiv1/config/current"), false);
+});
+
+test("only the explicit terminal upgrade reaches management", () => {
+  const path = "/apiv1/config/terminal";
+  assert.deepEqual(manifest.WS, ["/config/terminal"]);
+  assert.equal(canUpgrade("GET", path, "websocket"), true);
+  for (const url of [
+    path + "/",
+    path + "?token=x",
+    "/apiv1/config/ssh",
+    "/internal/v1/compose/next",
+    "/apiv1/config/../config/terminal",
+  ])
+    assert.equal(canUpgrade("GET", url, "websocket"), false);
+  assert.equal(canUpgrade("POST", path, "websocket"), false);
+  assert.equal(canUpgrade("GET", path, "h2c"), false);
 });

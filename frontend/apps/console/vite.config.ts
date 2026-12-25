@@ -4,7 +4,7 @@ import tailwind from "@tailwindcss/vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import { renderToStaticMarkup } from "react-dom/server";
 import { brandIcon } from "./src/shared/brand";
-import { canProxy } from "./scripts/proxy.ts";
+import { canProxy, terminalPath } from "./scripts/proxy.ts";
 const favicon = renderToStaticMarkup(brandIcon("#a1b6f7"));
 export default defineConfig({
   define: {
@@ -19,6 +19,12 @@ export default defineConfig({
     strictPort: true,
     allowedHosts: ["meridian.localhost"],
     proxy: {
+      ["^" + terminalPath + "$"]: {
+        target: process.env.MERIDIAN_ADMIN ?? "http://127.0.0.1:6621",
+        ws: true,
+        bypass: (req) => (canProxy(req.method, req.url) ? undefined : false),
+        rewrite: (path) => path.slice(6),
+      },
       "/apiv1/": {
         target: process.env.MERIDIAN_ADMIN ?? "http://127.0.0.1:6621",
         bypass: (req) => (canProxy(req.method, req.url) ? undefined : false),

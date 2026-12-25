@@ -20,6 +20,7 @@ import nacl.public
 import paramiko
 import requests
 from integration import admin, session
+from terminal_peer import Shell
 
 logging.getLogger("paramiko").setLevel(logging.CRITICAL)
 stack = Path(os.environ["MERIDIAN_SANDBOX_DIR"]).name
@@ -51,7 +52,7 @@ for file in ("check.sh", "manage.sh"):
     commands["bash -c " + shlex.quote(text)] = file
 
 
-class Peer(paramiko.ServerInterface):
+class Peer(Shell, paramiko.ServerInterface):
     def get_allowed_auths(self, username):
         return "password,publickey"
 
@@ -200,19 +201,23 @@ def serve(listener):
         if addr[0] != bridge["IPAddress"]:
             conn.close()
             continue
-        peer = paramiko.Transport(conn)
-        peer.add_server_key(hostkey)
-        try:
-            peer.start_server(server=Peer())
-            channels = []
-            while peer.is_active():
-                channel = peer.accept(0.2)
-                if channel is not None:
-                    channels.append(channel)
-        except (EOFError, paramiko.SSHException):
-            pass
-        finally:
-            peer.close()
+        threading.Thread(target=accept_peer, args=(conn,), daemon=True).start()
+
+
+def accept_peer(conn):
+    peer = paramiko.Transport(conn)
+    peer.add_server_key(hostkey)
+    try:
+        peer.start_server(server=Peer())
+        channels = []
+        while peer.is_active():
+            channel = peer.accept(0.2)
+            if channel is not None:
+                channels.append(channel)
+    except (EOFError, paramiko.SSHException):
+        pass
+    finally:
+        peer.close()
 
 
 listener = socket.socket()
@@ -301,6 +306,39 @@ try:
         h = step("install", params)
     assert h["online"] and h["managed"] and h["projects"] and h["version"]
     ref = dict(host=h["id"], revision=h["revision"])
+    grant = dict(ctx, **ref, ssh_revision=h["ssh_revision"], credential_revision="1")
+    admin(session("observer"), "terminal", grant, 403)
+    admin(user, "terminal", dict(grant, deployment="different"), 403)
+    admin(user, "terminal", dict(grant, ssh_revision="999"), 409)
+    if os.environ.get("MERIDIAN_SSH_BROWSER") == "1":
+        subprocess.run(
+            [
+                "node_modules/.bin/playwright",
+                "test",
+                "tests/terminal.spec.ts",
+                "--output=" + str(home / "terminal-tests"),
+                "--reporter=list",
+            ],
+            cwd="frontend/apps/console",
+            check=True,
+            env=dict(os.environ, MERIDIAN_SSH_FIXTURE=name),
+        )
+        # Audit must contain connection metadata only, never terminal I/O.
+        events = docker(
+            "exec",
+            stack + "-pg",
+            "psql",
+            "-U",
+            "postgres",
+            "-d",
+            "meridian",
+            "-Atc",
+            "SELECT action,metadata FROM audit_events WHERE action LIKE 'terminal.%'",
+        )
+        assert "terminal.open" in events and "terminal.close" in events
+        assert (
+            "stty size" not in events and passwd not in events and "20+37" not in events
+        )
     assert admin(user, "docker", dict(ctx, **ref))["containers"]
     assert any(
         c["id"] == h["id"] and c["online"] for c in admin(user, "compose", ctx)["hosts"]

@@ -1,3 +1,4 @@
+import { TerminalPanel, LaunchTerminal } from "./terminal-panel";
 import { ServerPanel } from "./server-panel";
 import { ComposePanel } from "./compose-panel";
 import { DockerPanel } from "./docker-panel";
@@ -191,6 +192,7 @@ export function Workspace(props: Props) {
     setFailure(undefined);
   }
   const [password, setPassword] = useState<"edit" | "saved">();
+  const [terminalRequest, requestTerminal] = useState<{ id: string }>();
   const [logoutFailed, setLogoutFailed] = useState(false);
   const { confirmAction, confirmation, dismiss } = useConfirmation(
     lang === "zh",
@@ -218,6 +220,7 @@ export function Workspace(props: Props) {
   ].join("/");
   useEffect(() => {
     const deny = () => {
+      requestTerminal(undefined);
       // Unmount protected content before rechecking access. Never replay a denied request.
       dirty.current = false;
       setPassword(undefined);
@@ -225,6 +228,7 @@ export function Workspace(props: Props) {
       void auth.refetch({ cancelRefetch: false });
     };
     const clear = () => {
+      requestTerminal(undefined);
       setPending(undefined);
       setDenied(false);
       cache.clear();
@@ -337,6 +341,7 @@ export function Workspace(props: Props) {
     active === "operations" ||
     active === "servers" ||
     active === "ssh" ||
+    active === "terminal" ||
     active === "docker" ||
     active === "compose";
   const switchTo = (id: string, tab: Tab) => {
@@ -555,6 +560,7 @@ export function Workspace(props: Props) {
                       id !== "members" &&
                       id !== "servers" &&
                       id !== "ssh" &&
+                      id !== "terminal" &&
                       id !== "docker" &&
                       id !== "compose" &&
                       id !== "operations" &&
@@ -587,6 +593,7 @@ export function Workspace(props: Props) {
                             id !== "overview" &&
                             id !== "servers" &&
                             id !== "ssh" &&
+                            id !== "terminal" &&
                             id !== "docker" &&
                             id !== "compose" &&
                             id !== "operations" &&
@@ -745,6 +752,21 @@ export function Workspace(props: Props) {
             />
           )}
         </header>
+        {s.admin && !denied && (
+          <ProtectedWrites
+            key={s.csrf + s.deployment}
+            session={s}
+            zh={lang === "zh"}
+          >
+            <TerminalPanel
+              active={active === "terminal"}
+              session={s}
+              zh={lang === "zh"}
+              request={terminalRequest}
+              consume={() => requestTerminal(undefined)}
+            />
+          </ProtectedWrites>
+        )}
         <ProtectedWrites
           key={JSON.stringify([key, props.tab, props.detail])}
           session={s}
@@ -765,27 +787,36 @@ export function Workspace(props: Props) {
                 {lang === "zh" ? "重试" : "Retry"}
               </Button>
             </Empty>
-          ) : props.tab === "operations" ||
+          ) : props.tab === "terminal" ||
+            props.tab === "operations" ||
             props.tab === "servers" ||
             props.tab === "ssh" ||
             props.tab === "docker" ||
             props.tab === "compose" ? (
             s.admin ? (
-              props.tab === "servers" || props.tab === "ssh" ? (
-                <ServerPanel
-                  key={key + props.tab}
-                  section={props.tab}
-                  session={s}
-                  zh={lang === "zh"}
-                  scopeKey={key}
-                />
-              ) : props.tab === "compose" ? (
-                <ComposePanel session={s} scopeKey={key} zh={lang === "zh"} />
-              ) : props.tab === "docker" ? (
-                <DockerPanel session={s} scopeKey={key} zh={lang === "zh"} />
-              ) : (
-                <Operations session={s} scopeKey={key} zh={lang === "zh"} />
-              )
+              <LaunchTerminal.Provider
+                value={(id) => {
+                  requestTerminal({ id });
+                  switchTo(target?.scope.cluster ?? "", "terminal");
+                }}
+              >
+                {props.tab === "terminal" ? null : props.tab === "servers" ||
+                  props.tab === "ssh" ? (
+                  <ServerPanel
+                    key={key + props.tab}
+                    section={props.tab}
+                    session={s}
+                    zh={lang === "zh"}
+                    scopeKey={key}
+                  />
+                ) : props.tab === "compose" ? (
+                  <ComposePanel session={s} scopeKey={key} zh={lang === "zh"} />
+                ) : props.tab === "docker" ? (
+                  <DockerPanel session={s} scopeKey={key} zh={lang === "zh"} />
+                ) : (
+                  <Operations session={s} scopeKey={key} zh={lang === "zh"} />
+                )}
+              </LaunchTerminal.Provider>
             ) : (
               <Empty>
                 <EmptyTitle>

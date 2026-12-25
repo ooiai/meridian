@@ -1,4 +1,5 @@
 mod tasks;
+pub(super) mod terminal;
 mod transport;
 use super::*;
 use meridian_domain::ssh as rules;
@@ -107,6 +108,24 @@ impl Service {
         let login: Login = serde_json::from_slice(&plain)?;
         login.validate()?;
         Ok(login)
+    }
+
+    async fn saved_login(&self, tx: &mut Tx<'_>, key: &str, revision: i64) -> Result<Login> {
+        let cipher: Vec<u8> = sqlx::query_scalar(
+            "SELECT ciphertext FROM ssh_credentials WHERE deployment=$1 AND id=$2 AND revision=$3",
+        )
+        .bind(&self.deployment)
+        .bind(key)
+        .bind(revision)
+        .fetch_optional(&mut **tx)
+        .await?
+        .context("conflict")?;
+        serde_json::from_slice(&open(
+            &self.root,
+            &format!("ssh:{}:{key}", self.deployment),
+            &cipher,
+        )?)
+        .map_err(Into::into)
     }
 
     async fn credential_action(&self, mut tx: Tx<'_>, uid: i64, op: &str, v: &V) -> Result<V> {
@@ -226,16 +245,12 @@ impl Service {
         let pin = string(v, "pin")?;
         ensure!(old.is_none_or(|p| p == pin), "ssh_changed");
         let credential = v["credential"].as_str();
-        let login: Login = if let Some(key) = credential {
-            let cipher:Vec<u8>=sqlx::query_scalar("SELECT ciphertext FROM ssh_credentials WHERE deployment=$1 AND id=$2 AND revision=$3")
-            .bind(&self.deployment).bind(key).bind(id(v,"credential_revision")?).fetch_optional(&mut *tx).await?.context("conflict")?;
-            serde_json::from_slice(&open(
-                &self.root,
-                &format!("ssh:{}:{key}", self.deployment),
-                &cipher,
-            )?)?
-        } else {
-            self.temporary(uid, v)?
+        let login = match credential {
+            Some(key) => {
+                self.saved_login(&mut tx, key, id(v, "credential_revision")?)
+                    .await?
+            }
+            None => self.temporary(uid, v)?,
         };
         if let Some(host) = host {
             let row = sqlx::query(

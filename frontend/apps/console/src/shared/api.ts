@@ -6,6 +6,7 @@ export type Tab =
   | "overview"
   | "servers"
   | "ssh"
+  | "terminal"
   | "docker"
   | "compose"
   | "operations"

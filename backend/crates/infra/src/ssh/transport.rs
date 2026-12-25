@@ -37,6 +37,7 @@ async fn handshake(
     };
     let mut config = client::Config::default();
     config.inactivity_timeout = Some(Duration::from_secs(45));
+    config.keepalive_interval = Some(Duration::from_secs(20));
     let ssh = client::connect(Arc::new(config), addr, peer).await;
     let actual = observed.get().context("ssh_unreachable")?;
     if let Some(expected) = pin {
@@ -54,7 +55,7 @@ pub(super) async fn fingerprint(addr: SocketAddr) -> Result<String> {
 
 // Authentication and host verification are independent of the installer.
 // No management endpoint accepts arbitrary shell input.
-pub(super) struct Session(client::Handle<Peer>);
+pub(super) struct Session(pub(super) client::Handle<Peer>);
 impl Session {
     pub(super) async fn connect(addr: SocketAddr, pin: &str, auth: Login) -> Result<Self> {
         let mut ssh = handshake(addr, Some(pin)).await?.1.context("ssh_changed")?;

@@ -1,3 +1,4 @@
+import { TerminalButton } from "./terminal-panel";
 import { AgentDialog } from "./agent-dialog";
 import { Ellipsis } from "lucide-react";
 import { useIsMobile } from "@/shared/hooks/use-mobile";
@@ -406,6 +407,7 @@ export function DockerPanel({
                   : current.address}
               </code>
               <div className="flex flex-wrap gap-2 sm:ml-auto">
+                <TerminalButton id={current.id} zh={zh} />
                 <MoreActions zh={zh}>
                   {current.bound === false && (
                     <Button

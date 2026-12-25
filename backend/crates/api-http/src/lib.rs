@@ -1,4 +1,5 @@
 mod browser;
+mod terminal;
 
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -21,6 +22,8 @@ use tokio::sync::watch;
 
 #[derive(Clone)]
 struct Admin {
+    terminals: Arc<terminal::Hub>,
+    stop: watch::Receiver<()>,
     service: Service,
     origin: String,
     slider_enabled: bool,
@@ -99,6 +102,12 @@ fn response(result: Result<Value>) -> Response {
 fn value<'a>(h: &'a HeaderMap, k: &str) -> &'a str {
     h.get(k).and_then(|v| v.to_str().ok()).unwrap_or_default()
 }
+fn session_cookie(h: &HeaderMap) -> Result<&str> {
+    value(h, "cookie")
+        .split(';')
+        .find_map(|p| p.trim().strip_prefix("meridian_session="))
+        .context("unauthorized")
+}
 async fn admin(
     State(a): State<Admin>,
     Extension(op): Extension<Operation>,
@@ -155,10 +164,7 @@ async fn admin(
             set = Some((cookie, 28800));
             return Ok(json!({"csrf":csrf}));
         }
-        let session = value(&h, "cookie")
-            .split(';')
-            .find_map(|p| p.trim().strip_prefix("meridian_session="))
-            .context("unauthorized")?;
+        let session = session_cookie(&h)?;
         let uid = s.session(session).await?;
         let csrf = s.csrf(session);
         if op == Session {
@@ -170,6 +176,7 @@ async fn admin(
         if matches!(
             op,
             Backup
+                | Terminal
                 | Ssh
                 | DockerHost
                 | DockerAction
@@ -211,6 +218,7 @@ async fn admin(
             Operations | Backup => s.operations(uid, &v, op == Backup).await,
             Compose | ComposeAction => s.compose(uid, &v, op == ComposeAction).await,
             Servers => s.servers(uid, &v).await,
+            Terminal => a.terminals.issue(s, uid, session, &v).await,
             Ssh => s.ssh_action(uid, &v).await,
             DockerHost => s.docker_host(uid, &v).await,
             Docker | DockerAction => s.docker(uid, &v, op == DockerAction).await,
@@ -280,6 +288,9 @@ async fn admin(
         }
     }
     .await;
+    if ans.is_ok() && matches!(op, Logout | Password | Manage | Member | Ssh | DockerHost) {
+        a.terminals.changed.send_replace(());
+    }
     let mut res = response(ans);
     if let Some((cookie, age)) = set {
         let secure = if a.origin.starts_with("https://") {
@@ -450,10 +461,13 @@ pub async fn serve(
         management = management.route(op.path(), post(admin).layer(Extension(op)));
     }
     let management = management
+        .route(Operation::Terminal.path(), get(terminal::upgrade))
         .route(browser::CALLBACK, get(callback))
         .route("/metrics", get(metrics))
         .layer(DefaultBodyLimit::max(1200000))
         .with_state(Admin {
+            terminals: Default::default(),
+            stop: shutdown.clone(),
             service: s.clone(),
             origin,
             slider_enabled,
