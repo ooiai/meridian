@@ -4,6 +4,8 @@ use meridian_infra::Service;
 use serde_json::Value;
 use std::{env, io::Read};
 
+const AGENT_USAGE: &str = "usage: meridian agent <machine-url> <token-file> <projects.json>";
+
 fn input() -> Result<Value> {
     let mut text = String::new();
     std::io::stdin().take(1200001).read_to_string(&mut text)?;
@@ -38,6 +40,15 @@ async fn main() -> Result<()> {
         ) {
             eprintln!("incompatible: {e}");
         } else if [
+            AGENT_USAGE,
+            "Compose agent requires Unix",
+            "invalid machine API URL",
+            "HTTPS required",
+            "cannot read agent token file",
+            "cannot read project manifest",
+            "invalid manifest",
+            "invalid project count",
+            "invalid project manifest",
             "invalid configuration",
             "invalid master key file",
             "invalid database URL",
@@ -80,8 +91,31 @@ async fn shutdown_signal() -> std::io::Result<()> {
 }
 
 async fn run() -> Result<()> {
-    let mut args = env::args().skip(1);
-    let op = args.next().context("command")?;
+    let mut args = env::args();
+    let executable = args.next().context("command")?;
+    // A symlink named meridian-agent preserves existing three-argument units.
+    let op = if std::path::Path::new(&executable)
+        .file_name()
+        .is_some_and(|name| name == "meridian-agent")
+    {
+        "agent".to_owned()
+    } else {
+        args.next().context("command")?
+    };
+    // Agents have no server configuration, master key, PostgreSQL or Redis.
+    if op == "agent" {
+        #[cfg(unix)]
+        {
+            let (Some(endpoint), Some(token), Some(manifest), None) =
+                (args.next(), args.next(), args.next(), args.next())
+            else {
+                anyhow::bail!(AGENT_USAGE);
+            };
+            return meridian_infra::agent::run(&endpoint, token.as_ref(), manifest.as_ref()).await;
+        }
+        #[cfg(not(unix))]
+        anyhow::bail!("Compose agent requires Unix");
+    }
     let cfg = config::Config::load().context("invalid configuration")?;
     let level = cfg
         .log
@@ -111,7 +145,7 @@ async fn run() -> Result<()> {
     .await?;
     if matches!(
         op.as_str(),
-        "check" | "serve" | "migrate" | "migrate-password"
+        "check" | "serve" | "bind-agent" | "migrate" | "migrate-password"
     ) {
         s.check_binding()
             .await
@@ -165,6 +199,11 @@ async fn run() -> Result<()> {
         })
         .await
         .context("shutdown timeout")?;
+    }
+    if op == "bind-agent" {
+        let host = args.next().context("host id")?.parse()?;
+        let token = std::fs::read_to_string(args.next().context("token file")?)?;
+        return s.bind_agent(host, token.trim()).await;
     }
     if op == "migrate" {
         return s.migrate().await;

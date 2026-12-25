@@ -9,6 +9,17 @@ if [ "$mode" = local ]; then
     export MERIDIAN_CONFIG_FILE="$PWD/backend/config.yml" MERIDIAN_MASTER_FILE="$PWD/.lab/key"
     export MERIDIAN_MASTER_TARGET=/etc/.lab/key
     project=meridian-local
+    password="$PWD/.lab/password"
+    if [ -n "${MERIDIAN_SANDBOX_DIR:-}" ]; then
+        dir=$MERIDIAN_SANDBOX_DIR
+        project=$(basename "$dir")
+        case "$project" in meridian-test-?*) ;; *) exit 1;; esac
+        export MERIDIAN_CONFIG_FILE="$dir/config.yml" MERIDIAN_MASTER_FILE="$dir/key"
+        export MERIDIAN_SERVER_IMAGE="$project-server:local" MERIDIAN_UI_IMAGE="$project-ui:local"
+        export MERIDIAN_LOCAL_NETWORK="$project-data"
+        password="$dir/password"
+        : "${MERIDIAN_ADMIN_PORT:?}" "${MERIDIAN_CONSOLE_PORT:?}" "${MERIDIAN_MACHINE_PORT:?}"
+    fi
 else
     test "$mode" = production
     dir=${MERIDIAN_CONFIG_DIR:-/etc/meridian}
@@ -52,7 +63,7 @@ case "$action" in
     logs) compose logs --tail 100; exit ;;
     images) compose build; exit ;;
 esac
-if [ "$mode" = local ]; then
+if [ "$project" = meridian-local ]; then
     sh deploy/local.sh --docker
     export MERIDIAN_DOCKER_DIR="${MERIDIAN_DOCKER_DIR:-$PWD/.lab/docker-hosts}"
     if [ "$MERIDIAN_DOCKER_DIR" = "$PWD/.lab/docker-hosts" ]; then
@@ -87,14 +98,14 @@ compose run --rm --no-deps -T server check
 test "$action" != check || exit 0
 compose run --rm --no-deps -T server migrate
 if [ "$mode" = local ]; then
-    compose run --rm --no-deps -T -v "$PWD/.lab/password:/etc/.lab/password:ro" server init-local
+    compose run --rm --no-deps -T -v "$password:/etc/.lab/password:ro" server init-local
 elif [ "$action" = init ]; then
     compose run --rm --no-deps -T -v "$dir/admin.secret:/etc/meridian/admin.secret:ro" server init-admin
     exit 0
 fi
 compose up -d --no-build --wait
 # The optional local OpenResty tunnel can reach only the console.
-if [ "$mode" = local ] && docker network inspect openresty-meridian-edge >/dev/null 2>&1; then
+if [ "$project" = meridian-local ] && docker network inspect openresty-meridian-edge >/dev/null 2>&1; then
     console=$(compose ps -q console)
     if [ "$(docker inspect -f '{{with index .NetworkSettings.Networks "openresty-meridian-edge"}}yes{{end}}' "$console")" != yes ]; then
         docker network connect --alias meridian-console openresty-meridian-edge "$console"
@@ -106,6 +117,6 @@ probe() {
 probe "http://127.0.0.1:${MERIDIAN_MACHINE_PORT:-6622}/ready"
 probe "http://127.0.0.1:${MERIDIAN_CONSOLE_PORT:-8608}/"
 if [ "$mode" = local ]; then
-    probe http://127.0.0.1:6621/ready
-    echo "Meridian http://meridian.localhost:8608  |  本机口令文件 $PWD/.lab/password"
+    probe "http://127.0.0.1:${MERIDIAN_ADMIN_PORT:-6621}/ready"
+    echo "Meridian http://meridian.localhost:${MERIDIAN_CONSOLE_PORT:-8608}  |  本机口令文件 $password"
 fi

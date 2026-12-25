@@ -1,0 +1,102 @@
+#!/bin/sh
+# Disposable Linux end-to-end suite. Never use an existing host or database.
+set -eu
+umask 077
+unset MODE MERIDIAN_DOCKER_DIR MERIDIAN_DATA_NETWORK MERIDIAN_OPERATIONS_FILE
+dir=$(mktemp -d /tmp/meridian-compose.XXXXXXXX)
+suffix=$(openssl rand -hex 6)
+stack=meridian-test-$suffix
+export MERIDIAN_SANDBOX_DIR="$dir/$stack" MERIDIAN_COMPOSE_FIXTURE="mdnphase1$suffix"
+export MERIDIAN_MACHINE_PORT=16622 MERIDIAN_ADMIN_PORT=16621 MERIDIAN_CONSOLE_PORT=18608
+export MERIDIAN_DEPLOYMENT=local-test MERIDIAN_E2E_ORIGIN=http://meridian.localhost:18608
+export MERIDIAN_ORIGIN="$MERIDIAN_E2E_ORIGIN" MERIDIAN_ADMIN_BIND=127.0.0.1:16621 MERIDIAN_MACHINE_BIND=127.0.0.1:16622
+export MERIDIAN_COMPOSE_DIR="$dir/sample" MERIDIAN_PASSWORD_FILE="$MERIDIAN_SANDBOX_DIR/password"
+export MERIDIAN_E2E_PASSWORD_FILE="$MERIDIAN_PASSWORD_FILE"
+export MERIDIAN_CONFIG_FILE="$MERIDIAN_SANDBOX_DIR/config.yml" MERIDIAN_MASTER_FILE="$MERIDIAN_SANDBOX_DIR/key"
+mkdir "$MERIDIAN_COMPOSE_DIR" "$MERIDIAN_SANDBOX_DIR"
+sample() {
+    docker compose -p "$MERIDIAN_COMPOSE_FIXTURE" -f "$MERIDIAN_COMPOSE_DIR/compose.yml" "$@"
+}
+cleanup() {
+    if [ -n "${agent:-}" ]; then kill "$agent" 2>/dev/null || true; wait "$agent" || true; fi
+    sample down -v >/dev/null 2>&1 || true
+    docker compose -p "$stack" -f deploy/compose.production.yml down -v >/dev/null 2>&1 || true
+    docker rm -fv "$stack-pg" "$stack-redis" >/dev/null 2>&1 || true
+    docker network rm "$stack-data" >/dev/null 2>&1 || true
+    docker image rm "$stack-server:local" "$stack-ui:local" >/dev/null 2>&1 || true
+    rm -rf "$dir"
+}
+trap cleanup EXIT
+cat >"$MERIDIAN_COMPOSE_DIR/compose.yml" <<'YAML'
+services:
+  cache:
+    image: redis:7-alpine
+    environment:
+      MODE: ${MODE}
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      timeout: 1s
+      retries: 3
+  unchanged:
+    image: redis:7-alpine
+YAML
+printf 'MODE=base\nLOCAL_TOKEN=%s\n' "$(openssl rand -hex 32)" >"$MERIDIAN_COMPOSE_DIR/.env"
+printf '{"%s":{"dir":"%s","files":["compose.yml"],"public_env":["MODE"]}}\n' "$MERIDIAN_COMPOSE_FIXTURE" "$MERIDIAN_COMPOSE_DIR" >"$dir/projects.json"
+for file in key password agent second; do openssl rand -hex 32 >"$MERIDIAN_SANDBOX_DIR/$file"; done
+cargo build --locked -p meridian
+docker network create "$stack-data" >/dev/null
+export POSTGRES_PASSWORD=$(openssl rand -hex 24)
+docker run -d --name "$stack-pg" --network "$stack-data" --network-alias db -e POSTGRES_DB=meridian -e POSTGRES_PASSWORD postgres:16 >/dev/null
+docker run -d --name "$stack-redis" --network "$stack-data" --network-alias cache redis:7-alpine >/dev/null
+python3 - <<'PY'
+import os
+from pathlib import Path
+cfg = Path("backend/config.example.yml").read_text().replace("localhost:8608","localhost:18608")
+cfg = cfg.replace("postgres@127.0.0.1:35471","postgres:"+os.environ["POSTGRES_PASSWORD"]+"@db:5432")
+Path(os.environ["MERIDIAN_CONFIG_FILE"]).write_text(cfg.replace("127.0.0.1:35472","cache:6379"))
+PY
+unset POSTGRES_PASSWORD
+sample up -d --wait
+make docker
+cli() {
+    docker run --rm --user "$(id -u):$(id -g)" --network "$stack-data" -e MERIDIAN_COMPOSE=1 -e MERIDIAN_LOCAL_DOCKER=1 \
+        -e MERIDIAN_CONFIG_FILE=/etc/meridian/config.yml -v "$MERIDIAN_CONFIG_FILE:/etc/meridian/config.yml:ro" \
+        -v "$MERIDIAN_SANDBOX_DIR:/etc/.lab:ro" "$stack-server:local" "$@"
+}
+cli migrate
+cli add-user observer
+set -- $(PYTHONPATH=tests python3 - <<'PY'
+from integration import admin, session
+user=session("developer")
+for name,port in [("Fixture",2376),("Second",2377)]:
+    item = dict(name=name,address=f"127.0.0.1:{port}",profile="default")
+    print(admin(user,"dockerhost",dict(deployment="local-test",op="create",item=item))["id"])
+PY
+)
+cli bind-agent "$1" /etc/.lab/agent
+cli bind-agent "$2" /etc/.lab/second
+MERIDIAN_CONFIG_FILE="$dir/no-server-config" target/debug/meridian agent "http://$MERIDIAN_MACHINE_BIND" "$MERIDIAN_SANDBOX_DIR/agent" "$dir/projects.json" &
+agent=$!
+# Same project name on a second host. Its agent must see only its own jobs.
+PYTHONPATH=tests python3 - <<'PY'
+from integration import admin, session
+from pathlib import Path
+import os, requests
+base="http://"+os.environ["MERIDIAN_MACHINE_BIND"]+"/internal/v1/compose/"
+token=Path(os.environ["MERIDIAN_SANDBOX_DIR"],"second").read_text().strip()
+assert requests.post(base+"next", json={}, timeout=10).status_code==401
+headers={"Authorization":"Bearer "+token}
+name=os.environ["MERIDIAN_COMPOSE_FIXTURE"]
+assert requests.post(base+"next", json={"projects":[name]}, headers=headers, timeout=10).ok
+user=session("developer")
+ctx=dict(deployment="local-test")
+a,b=admin(user,"compose",ctx)["hosts"]
+assert a["projects"] == b["projects"] == [name]
+job=admin(user,"composeaction",dict(ctx,op="import",host=a["id"],revision=a["revision"],project=name,base=None))
+assert requests.post(base+"finish",json=job,headers=headers,timeout=10).status_code==409
+other=dict(ctx,host=b["id"],revision=b["revision"],project=name)
+assert admin(user,"compose",other)["document"] is None
+admin(user,"composeaction",dict(other,op="preview",base=None,target=job["id"]),409)
+PY
+(cd frontend/apps/console && node_modules/.bin/playwright test tests/compose.spec.ts --output="$dir/results" --reporter=list)

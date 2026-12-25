@@ -37,7 +37,9 @@ server: ## 使用 CONFIG 启动 Rust 服务，默认 backend/config.yml
 web: ## 启动本机控制台
 web: meridian-ui
 
+ifndef MERIDIAN_SANDBOX_DIR
 docker docker-build: config-init
+endif
 docker: ## 增量构建 API 和控制台镜像，启动本机 Meridian
 	@sh deploy/docker.sh local up
 

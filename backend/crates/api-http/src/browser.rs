@@ -58,6 +58,8 @@ browser_posts! {
     Docker => "/config/docker",
     DockerHost => "/config/dockerhost",
     DockerAction => "/config/dockeraction",
+    Compose => "/config/compose",
+    ComposeAction => "/config/composeaction",
     Backup => "/config/backup",
     Audit => "/config/audit",
 }

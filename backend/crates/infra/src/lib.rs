@@ -1,6 +1,9 @@
 mod accounts;
 mod admin;
+#[cfg(unix)]
+pub mod agent;
 mod batch;
+mod compose;
 pub mod crypto;
 mod delivery;
 mod docker;
@@ -39,6 +42,7 @@ pub struct Service {
     pub deployment: String,
     cache: redis::Client,
     commands: Arc<tokio::sync::OnceCell<redis::aio::ConnectionManager>>,
+    compose_wake: Arc<tokio::sync::Notify>,
     wake: Arc<waiters::Waiters>,
     reads: Arc<waiters::SnapshotReads>,
     sync_stats: Arc<operations::SyncStats>,
@@ -164,6 +168,7 @@ impl Service {
             deployment,
             cache: redis::Client::open(cache).context("invalid Redis URL")?,
             commands: Default::default(),
+            compose_wake: Default::default(),
             wake: Default::default(),
             reads: Default::default(),
             sync_stats: Default::default(),

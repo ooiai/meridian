@@ -18,6 +18,7 @@ const search = z.object({
       "alerts",
       "notifications",
       "docker",
+      "compose",
       "operations",
       "audit",
     ])

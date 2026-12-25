@@ -1,3 +1,4 @@
+pub mod compose;
 mod docker;
 pub use docker::{DockerAction, DockerHost};
 mod field_order;

@@ -5,6 +5,7 @@ export type Tab =
   | "source"
   | "overview"
   | "docker"
+  | "compose"
   | "operations"
   | "alerts"
   | "notifications"

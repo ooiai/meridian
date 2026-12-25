@@ -169,6 +169,7 @@ async fn admin(
             Backup
                 | DockerHost
                 | DockerAction
+                | ComposeAction
                 | Reorder
                 | Cancel
                 | Provision
@@ -204,6 +205,7 @@ async fn admin(
                 s.manage_member(uid, &v).await
             }
             Operations | Backup => s.operations(uid, &v, op == Backup).await,
+            Compose | ComposeAction => s.compose(uid, &v, op == ComposeAction).await,
             DockerHost => s.docker_host(uid, &v).await,
             Docker | DockerAction => s.docker(uid, &v, op == DockerAction).await,
             Notifications => s.notifications(uid, &v, false).await,
@@ -357,6 +359,18 @@ async fn metrics(State(a): State<Admin>, h: HeaderMap) -> Response {
         .into_response()
 }
 
+async fn compose_agent(
+    State(s): State<Service>,
+    Path(op): Path<String>,
+    h: HeaderMap,
+    Json(v): Json<Value>,
+) -> Response {
+    let token = value(&h, "authorization")
+        .strip_prefix("Bearer ")
+        .unwrap_or_default();
+    response(s.compose_agent(token, &op, &v).await)
+}
+
 async fn enroll(State(s): State<Service>, h: HeaderMap, Json(v): Json<Value>) -> Response {
     let Some(token) = value(&h, "authorization").strip_prefix("Bearer ") else {
         return response(Err(anyhow::anyhow!("unauthorized")));
@@ -434,6 +448,10 @@ pub async fn serve(
             post(machine).layer(Extension(shutdown.clone())),
         )
         .layer(DefaultBodyLimit::max(16384))
+        .route(
+            "/internal/v1/compose/{op}",
+            post(compose_agent).layer(DefaultBodyLimit::max(1200000)),
+        )
         .with_state(s.clone())
         .merge(health);
     let a = tokio::net::TcpListener::bind(admin_bind).await?;

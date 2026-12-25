@@ -1,3 +1,4 @@
+import { ComposePanel } from "./compose-panel";
 import { DockerPanel } from "./docker-panel";
 import { Operations } from "./operations";
 import { AlertCenter } from "./alert-center";
@@ -324,7 +325,8 @@ export function Workspace(props: Props) {
     active === "projects" ||
     active === "members" ||
     active === "operations" ||
-    active === "docker";
+    active === "docker" ||
+    active === "compose";
   const switchTo = (id: string, tab: Tab) => {
     if (tab === props.tab && !props.detail && id === target?.scope.cluster)
       return;
@@ -532,6 +534,19 @@ export function Workspace(props: Props) {
           </SidebarHeader>
           <SidebarContent>
             {sections.map(([cn, en, ids]) => {
+              const visible = tabs.filter(
+                ([id]) =>
+                  ids.some((key) => key === id) &&
+                  (s.admin ||
+                    (s.owner && (id === "members" || id === "projects")) ||
+                    (id !== "projects" &&
+                      id !== "members" &&
+                      id !== "docker" &&
+                      id !== "compose" &&
+                      id !== "operations" &&
+                      id !== "notifications")),
+              );
+              if (!visible.length) return null;
               const heading = lang === "zh" ? cn : en;
               return (
                 <SidebarGroup
@@ -548,40 +563,28 @@ export function Workspace(props: Props) {
                       className="gap-1"
                       aria-label={heading || t.workspace}
                     >
-                      {tabs
-                        .filter(
-                          ([id]) =>
-                            ids.some((key) => key === id) &&
-                            (s.admin ||
-                              (s.owner &&
-                                (id === "members" || id === "projects")) ||
-                              (id !== "projects" &&
-                                id !== "members" &&
-                                id !== "docker" &&
-                                id !== "operations" &&
-                                id !== "notifications")),
-                        )
-                        .map(([id, zh, label, Icon]) => (
-                          <WorkspaceMenuItem
-                            key={id}
-                            icon={Icon}
-                            label={lang === "zh" ? zh : label}
-                            active={id === active}
-                            disabled={
-                              id !== "overview" &&
-                              id !== "docker" &&
-                              id !== "operations" &&
-                              id !== "projects" &&
-                              id !== "members" &&
-                              !target?.capabilities.includes(
-                                id === "audit" ? "audit" : "read",
-                              )
-                            }
-                            onClick={() =>
-                              switchTo(target?.scope.cluster ?? "", id)
-                            }
-                          />
-                        ))}
+                      {visible.map(([id, zh, label, Icon]) => (
+                        <WorkspaceMenuItem
+                          key={id}
+                          icon={Icon}
+                          label={lang === "zh" ? zh : label}
+                          active={id === active}
+                          disabled={
+                            id !== "overview" &&
+                            id !== "docker" &&
+                            id !== "compose" &&
+                            id !== "operations" &&
+                            id !== "projects" &&
+                            id !== "members" &&
+                            !target?.capabilities.includes(
+                              id === "audit" ? "audit" : "read",
+                            )
+                          }
+                          onClick={() =>
+                            switchTo(target?.scope.cluster ?? "", id)
+                          }
+                        />
+                      ))}
                     </SidebarMenu>
                   </SidebarGroupContent>
                 </SidebarGroup>
@@ -749,9 +752,13 @@ export function Workspace(props: Props) {
                 {lang === "zh" ? "重试" : "Retry"}
               </Button>
             </Empty>
-          ) : props.tab === "operations" || props.tab === "docker" ? (
+          ) : props.tab === "operations" ||
+            props.tab === "docker" ||
+            props.tab === "compose" ? (
             s.admin ? (
-              props.tab === "docker" ? (
+              props.tab === "compose" ? (
+                <ComposePanel session={s} scopeKey={key} zh={lang === "zh"} />
+              ) : props.tab === "docker" ? (
                 <DockerPanel session={s} scopeKey={key} zh={lang === "zh"} />
               ) : (
                 <Operations session={s} scopeKey={key} zh={lang === "zh"} />

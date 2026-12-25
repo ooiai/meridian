@@ -227,7 +227,7 @@ docker compose -p stackloom-managed -f /private/stackloom.json up -d
 
 ## 多服务器 Docker 管理
 
-平台管理员从「系统管理 → Docker 管理」选择服务器。此页按 Meridian 部署隔离，与顶部项目选择器无关。默认不接入任何服务器。只在进入页面、切换服务器、手动刷新或执行操作后读取状态。
+平台管理员从「容器管理 → Docker 管理」选择服务器。此页按 Meridian 部署隔离，与顶部项目选择器无关。默认不接入任何服务器。只在进入页面、切换服务器、手动刷新或执行操作后读取状态。
 
 1. 在每台主机配置[受保护的 Docker Engine 接口](https://docs.docker.com/engine/security/protect-access/)，须支持 API v1.44。使用双向 TLS，防火墙只允许 Meridian 服务端来源。服务端证书的 IP SAN 必须包含所填内网 IP。禁止开放未认证的 Docker API。Docker 客户端私钥具有很高权限，建议在主机端用授权插件或受限代理限制允许的操作。
 2. 一次性准备双向 TLS 证书档案。本机 `make docker` 默认将 `.lab/docker-hosts/` 只读挂载给 API。自定义或生产部署用 `MERIDIAN_DOCKER_DIR` 指向专用绝对目录。原生服务也支持此变量。在目录下建立档案子目录，例如 `default/`，存放 `ca.pem`、客户端 `cert.pem` 和客户端 `key.pem`，仅授权服务账号读取。禁止放入 CA 私钥、Docker 服务端私钥或其他文件。档案名用小写字母开头，后续允许小写字母、数字和短横线，最长 63 个字符。信任关系相同的服务器可复用档案。首次切换挂载目录时需要重新部署，之后在同一目录添加或轮换档案只需刷新页面。控制台不会接触私钥。
@@ -240,3 +240,53 @@ docker compose -p stackloom-managed -f /private/stackloom.json up -d
 服务器列表存放在 PostgreSQL，无需在后端维护地址或重启。升级时如果证书目录存在旧版 `hosts.json`，首次启动会按部署一次性导入，旧标识沿用为名称和证书档案名。成功后可移走该文件，后续修改以控制台为准。备份数据库时单独妥善备份证书目录。
 
 写入需要最近 15 分钟内的身份验证。启动适用于已创建或已停止的容器，停止和重启仅适用于运行中容器，沿用 Docker 的停止等待设置。清除仅删除已停止的容器及其可写层，不传强制删除或删卷参数，不清理镜像。操作超时后 Docker 可能仍在执行，请刷新核实后再操作。平台审计表 `audit_events` 中的 `docker.request` 和 `docker.result` 通过 `metadata.operation` 关联，`confirmed` 表示是否收到 Docker 成功确认。平台事件不属于某一集群。
+
+## Compose 编排
+
+「容器管理 → Compose 编排」按部署、服务器 ID、服务器修订号和 Compose 项目名隔离。只对平台管理员开放。每台 Linux 主机运行一个 Agent，主动连接 Meridian 机器 API。管理服务和控制台不需要挂载 Docker socket。原有 Docker 容器操作独立运行。
+
+### 首次接入
+
+1. 在「Docker 管理」添加服务器。已有记录可直接复用。在「Compose 编排」服务器选择器查看编号。编辑服务器会使原 Agent 绑定失效，需要用新修订重新绑定和接管。
+2. 在可信环境运行 `cargo build --release --locked -p meridian`。服务端和 Agent 共用 `target/release/meridian`。服务端用 `meridian serve`，Agent 用 `meridian agent`。目标主机只需安装同一个二进制文件，无需复制服务端配置、数据库口令或根密钥。使用有权运行本机 Docker、拥有项目文件的专用账号。要求系统已安装 Docker CLI 和支持 `config --hash '*'`、`up --wait` 的 Compose 插件。
+3. 为每台主机单独生成令牌文件。用安全通道把同一文件交给该主机的 Agent 和对应部署的管理 CLI。文件只允许相关服务账号读取。绑定时用实际服务器编号替换 `HOST_ID`，使用和运行服务相同的配置及密钥。CLI 只保存令牌摘要。再次绑定新令牌会使旧令牌失效。
+
+```sh
+umask 077
+openssl rand -hex 32 > agent.token
+meridian bind-agent "$HOST_ID" /run/meridian/agent.token
+```
+
+4. 在目标机使用 `docker compose ls --all` 核对实际项目名、目录和文件顺序。逐一审阅 YAML 和注释，确保可以给平台管理员查看。禁止在其中写入口令和密钥。将机密值保留在服务器的 `.env`，通过变量引用。只在 `public_env` 中声明允许控制台读取、修改或删除的非敏感变量。授权清单和令牌保存在项目目录之外。清单设为 `{}` 时 Agent 保持在线，不开放任何项目。示例 `/etc/meridian/projects.json` 如下。
+
+```json
+{
+  "aiyf": {
+    "dir": "/srv/aiyf",
+    "files": ["compose.yml", "compose.production.yml"],
+    "public_env": ["MODE", "IMAGE_TAG"]
+  }
+}
+```
+
+5. 在目标机运行 Agent。跨主机使用受信 HTTPS 机器入口。仅本机允许 `http://127.0.0.1:6622`。机器入口需允许 `POST /internal/v1/compose/next` 和 `POST /internal/v1/compose/finish`，不得转发至浏览器代理。修改授权清单后重启 Agent。
+
+```sh
+meridian agent "$MACHINE_ORIGIN" /etc/meridian/agent.token /etc/meridian/projects.json
+```
+
+已有主机保留原令牌、清单和绑定。更新服务的启动命令后仅重启 Agent。需保留旧命令时，可在原 `meridian-agent` 路径创建指向新版 `meridian` 的符号链接，原来的三个参数保持不变。服务名称仍可用 `meridian-agent.service`。在宿主机运行 Agent，服务端容器无需 Docker CLI 或 Docker socket。
+
+### 使用与恢复
+
+- 刷新服务器，选定项目后点击「只读接管」。Agent 检查容器的 Compose 标签、文件顺序、工作目录和服务配置摘要。接管只记录基线。重新接管会产生新基线。
+- 编辑 YAML 或 `.env`，点「校验并预览」。当前文件和候选文件可并排查看。核对受影响服务后确认部署。预览不会执行 `up`。部署前重新校验原文件及运行状态，发现变化会拒绝覆盖。页面按需刷新。耗时任务可稍后点「刷新记录」。
+- 同一主机同一时间只接受一个写任务。Agent 只对配置变化的服务执行 `up -d --no-deps --no-build --pull never --wait`。请提前准备镜像，使用固定摘要保证镜像可复现。受影响的容器可能重建。不会执行 `down`、清卷或清理孤立容器。
+- 在版本记录选择「预览回滚」，确认后生成新版本。恢复范围为 YAML 和授权的普通变量，不含私密变量、数据卷、数据库内容或镜像仓库。版本内容加密保存，审计通过 `compose.request` 和 `compose.result` 的任务编号关联。
+- 应用失败后 Agent 尝试恢复原文件及服务。文件逐个原子替换，多文件变更不具备跨文件事务。主机掉电、Agent 退出、超时或恢复失败时，先核对项目目录、可能保留的 `.meridian-*` 临时目录及实际容器。不要盲目重试，恢复一致后重新接管。Meridian 不自动重派已领取的部署任务。
+
+### 第一阶段范围
+
+仅支持同目录 1–8 个普通 YAML 文件，每服务一个运行中容器，使用简单的单行 `KEY=value` 变量。只支持已有服务集合和本机已有镜像。支持常用服务选项及项目内普通命名卷。未授权的变量不回传。禁止符号链接、硬链接、宿主机挂载、特权模式、外部文件引用、构建、Compose 控制变量和多行或插值赋值。部分复杂项目会被拒绝接管。Agent 的敏感词检查无法识别所有机密，授权前应人工检查。
+
+独立验收在仓库根运行 `CHROME_PATH=/usr/bin/google-chrome sh tests/compose-lifecycle.sh`。预留 16621、16622、18608。脚本会构建独立镜像，启动临时 PostgreSQL、Redis 和两个测试服务，并在退出时清理本次资源。正常 `make docker` 仍更新本机默认部署。

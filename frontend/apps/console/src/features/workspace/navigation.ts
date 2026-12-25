@@ -1,6 +1,7 @@
 import {
   Activity,
   Container,
+  Layers,
   Layers3,
   History,
   Radio,
@@ -24,6 +25,7 @@ export const tabs = [
   ["projects", "项目管理", "Projects", FolderKanban],
   ["members", "成员与权限", "Members & access", UsersRound],
   ["docker", "Docker 管理", "Docker management", Container],
+  ["compose", "Compose 编排", "Compose projects", Layers],
   ["operations", "系统状态", "System status", Activity],
   ["audit", "审计日志", "Audit", ClipboardList],
 ] as const;
@@ -36,10 +38,11 @@ export const sections = [
     "Applications",
     ["instances", "clients", "alerts", "notifications"],
   ],
+  ["容器管理", "Containers", ["docker", "compose"]],
   [
     "系统管理",
     "Administration",
-    ["projects", "members", "docker", "audit", "operations"],
+    ["projects", "members", "audit", "operations"],
   ],
 ] as const;
 

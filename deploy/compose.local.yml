@@ -4,9 +4,9 @@ services:
     environment:
       MERIDIAN_LOCAL_DOCKER: "1"
     ports:
-      - "127.0.0.1:6621:6621"
+      - "127.0.0.1:${MERIDIAN_ADMIN_PORT:-6621}:6621"
     networks: [default, bundled]
 networks:
   bundled:
     external: true
-    name: meridian-local-data
+    name: ${MERIDIAN_LOCAL_NETWORK:-meridian-local-data}
