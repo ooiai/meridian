@@ -23,6 +23,7 @@ fn only_server_role_needs_server_config() {
         "projects.json",
     ];
     for message in [
+        rejected("meridian", &[&["agent"][..], &args[..2]].concat()),
         rejected("meridian", &[&["agent"][..], &args].concat()),
         rejected("/opt/bin/meridian-agent", &args),
     ] {

@@ -1232,6 +1232,7 @@ dependencies = [
  "hex",
  "hmac",
  "lettre",
+ "libc",
  "md-5",
  "meridian-config-protocol",
  "meridian-domain",

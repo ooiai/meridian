@@ -1,3 +1,4 @@
+import { replaceCode } from "./code-editor";
 import { test, expect } from "@playwright/test";
 import { readFileSync } from "node:fs";
 test("login, select cluster, edit, preview, publish, verify two replicas, logout", async ({
@@ -68,26 +69,32 @@ test("login, select cluster, edit, preview, publish, verify two replicas, logout
     environment: "dev",
     application: "app",
     cluster: "other",
-    schema: JSON.stringify({
+  })) {
+    await modal.locator(`[name="${name}"]`).fill(value);
+  }
+  await replaceCode(
+    modal.getByRole("textbox", { name: "字段规则 JSON" }),
+    JSON.stringify({
       runtime: {
         required: true,
         fields: { title: { kind: "string", mode: "hot", editable: true } },
       },
     }),
-  })) {
-    await modal.locator('[name="' + name + '"]').fill(value);
-  }
+  );
   await modal.getByRole("button", { name: "确认" }).click();
   await page
     .getByRole("alertdialog")
     .getByRole("button", { name: "确认" })
     .click();
   await expect(modal).toHaveCount(0);
+  await page.getByRole("button", { name: "配置管理" }).click();
   await scope.click();
   await page
     .getByRole("option", { name: project + " / dev / app / other" })
     .click();
   await expect(page.getByLabel("subject_prefix")).toHaveCount(0);
+  await page.goBack();
+  await expect(page.getByLabel("subject_prefix")).toHaveValue(previous);
   await page.goBack();
   await expect(page.getByRole("heading", { name: "项目管理" })).toBeVisible();
   await page.goBack();

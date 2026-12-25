@@ -1,3 +1,4 @@
+import { PageHeader, PageSkeleton } from "./page-header";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -28,8 +29,6 @@ import {
   ItemMedia,
 } from "@/shared/ui/item";
 import { Empty, EmptyTitle } from "@/shared/ui/empty";
-import { Spinner } from "@/shared/ui/spinner";
-import { Skeleton } from "@/shared/ui/skeleton";
 import {
   Table,
   TableHead,
@@ -68,6 +67,14 @@ export function Operations({
   zh: boolean;
 }) {
   const t = (cn: string, en: string) => (zh ? cn : en);
+  const columns = [
+    t("提交时间", "Submitted"),
+    t("发起人", "By"),
+    t("状态", "State"),
+    t("备份文件", "Archive"),
+    t("大小", "Size"),
+    t("发布版本数", "Releases"),
+  ];
   const { confirmation, confirmAction } = useConfirmation(zh);
   const write = useWrite();
   const [error, setError] = useState(false);
@@ -78,20 +85,22 @@ export function Operations({
     queryFn: ({ signal }) =>
       api<System>("config/operations", context, session.csrf, signal),
   });
-  if (query.isPending) return <Skeleton className="h-64 w-full" />;
+  if (query.isPending) return <PageSkeleton />;
   if (query.isError)
     return (
-      <Alert variant="destructive">
-        <AlertDescription>
-          {t(
-            "系统状态暂不可用，请检查管理服务和数据库。",
-            "Check the management API and database.",
-          )}
-          <Button variant="outline" onClick={() => void query.refetch()}>
-            {t("重试", "Retry")}
-          </Button>
-        </AlertDescription>
-      </Alert>
+      <section className="workspace-panel">
+        <Alert variant="destructive">
+          <AlertDescription>
+            {t(
+              "系统状态暂不可用，请检查管理服务和数据库。",
+              "Check the management API and database.",
+            )}
+            <Button variant="outline" onClick={() => void query.refetch()}>
+              {t("重试", "Retry")}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      </section>
     );
   const { metrics: m, jobs, sso, scrape } = query.data;
   const states = {
@@ -115,21 +124,13 @@ export function Operations({
   return (
     <section className="workspace-panel">
       {confirmation}
-      <div className="title flex-wrap">
-        <Activity />
-        <h1>{t("系统状态", "System status")}</h1>
-        <Badge variant="outline">{session.deployment}</Badge>
-        <Button
-          className="ml-auto"
-          variant="outline"
-          disabled={busy || query.isFetching}
-          onClick={() => void query.refetch()}
-        >
-          {query.isFetching && <Spinner data-icon="inline-start" />}
-          {t("刷新", "Refresh")}
-        </Button>
-      </div>
-      <ItemGroup className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <PageHeader
+        section="operations"
+        zh={zh}
+        refreshing={busy || query.isFetching}
+        onRefresh={() => void query.refetch()}
+      />
+      <ItemGroup className="health-stats grid grid-cols-2 gap-3 xl:grid-cols-4">
         {[
           {
             icon: Radio,
@@ -148,7 +149,7 @@ export function Operations({
           },
           {
             icon: TriangleAlert,
-            label: t("当前告警", "Open incidents"),
+            label: t("全局未恢复告警", "Open incidents across clusters"),
             value: m.open_alerts,
           },
         ].map(({ icon: Icon, label, value }) => (
@@ -310,46 +311,47 @@ export function Operations({
             </Alert>
           )}
           {jobs.length ? (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  {[
-                    t("提交时间", "Submitted"),
-                    t("发起人", "By"),
-                    t("状态", "State"),
-                    t("备份文件", "Archive"),
-                    t("大小", "Size"),
-                    t("发布版本数", "Releases"),
-                  ].map((h) => (
-                    <TableHead key={h}>{h}</TableHead>
-                  ))}
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {jobs.map((j) => (
-                  <TableRow key={j.id}>
-                    <TableCell>{localTime(j.created)}</TableCell>
-                    <TableCell>
-                      {j.actor ?? t("自动任务", "Automatic")}
-                    </TableCell>
-                    <TableCell>
-                      <Badge
-                        variant={
-                          j.state === "failed" ? "destructive" : "secondary"
-                        }
-                      >
-                        {states[j.state]}
-                      </Badge>
-                    </TableCell>
-                    <TableCell>{j.archive ?? "—"}</TableCell>
-                    <TableCell>
-                      {j.bytes ? Math.ceil(j.bytes / 1024) + " KiB" : "—"}
-                    </TableCell>
-                    <TableCell>{j.releases ?? "—"}</TableCell>
+            <div className="@container/records">
+              <Table className="records">
+                <TableHeader>
+                  <TableRow>
+                    {columns.map((h) => (
+                      <TableHead key={h}>{h}</TableHead>
+                    ))}
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                </TableHeader>
+                <TableBody>
+                  {jobs.map((j) => (
+                    <TableRow key={j.id}>
+                      <TableCell data-label={columns[0]}>
+                        {localTime(j.created)}
+                      </TableCell>
+                      <TableCell data-label={columns[1]}>
+                        {j.actor ?? t("自动任务", "Automatic")}
+                      </TableCell>
+                      <TableCell data-label={columns[2]}>
+                        <Badge
+                          variant={
+                            j.state === "failed" ? "destructive" : "secondary"
+                          }
+                        >
+                          {states[j.state]}
+                        </Badge>
+                      </TableCell>
+                      <TableCell data-label={columns[3]}>
+                        {j.archive ?? "—"}
+                      </TableCell>
+                      <TableCell data-label={columns[4]}>
+                        {j.bytes ? Math.ceil(j.bytes / 1024) + " KiB" : "—"}
+                      </TableCell>
+                      <TableCell data-label={columns[5]}>
+                        {j.releases ?? "—"}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
           ) : (
             <Empty>
               <EmptyTitle>{t("暂无备份记录", "No backups yet")}</EmptyTitle>

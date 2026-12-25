@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { replaceCode } from "./code-editor";
 
 const origin =
   process.env.MERIDIAN_E2E_ORIGIN ?? "http://meridian.localhost:8608";
@@ -273,6 +274,42 @@ test("group filter, typed edits, draft cancellation and read-only project", asyn
   await expect(checked).not.toBeChecked();
 });
 
+test("new project submits the JSON schema from the CodeMirror editor", async ({
+  page,
+}) => {
+  const schema = {
+    runtime: {
+      required: true,
+      fields: { title: { kind: "string", mode: "hot", editable: true } },
+    },
+  };
+  const requests: unknown[] = [];
+  await page.route("**/apiv1/config/provision", (route) => {
+    requests.push(route.request().postDataJSON().schema);
+    return route.fulfill({ json: {} });
+  });
+  await page.getByRole("button", { name: "项目管理" }).click();
+  await page.getByRole("button", { name: "新建项目" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("tab", { name: "字段规则 JSON" }).click();
+  for (const name of ["project", "environment", "application", "cluster"]) {
+    await dialog.locator(`[name="${name}"]`).fill(name);
+  }
+  const editor = dialog.getByRole("textbox", { name: "字段规则 JSON" });
+  await replaceCode(editor, "{");
+  const submit = dialog.getByRole("button", { name: "确认" });
+  await submit.click();
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
+  await replaceCode(editor, JSON.stringify(schema));
+  await submit.click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "确认" })
+    .click();
+  await expect(dialog).toHaveCount(0);
+  expect(requests).toEqual([schema]);
+});
+
 test("member grants require confirmation and submit only selected permissions", async ({
   page,
 }) => {
@@ -296,7 +333,10 @@ test("member grants require confirmation and submit only selected permissions", 
   await dialog.getByRole("checkbox", { name: "audit" }).check();
   await dialog.getByRole("button", { name: "确认" }).click();
   const confirm = page.getByRole("alertdialog");
-  await expect(confirm).toContainText("alpha / dev / app / default");
+  const scope = confirm.locator(".scope-details");
+  await expect(scope).toContainText("alpha");
+  await expect(scope.locator('[data-slot="badge"]')).toHaveText("dev");
+  await expect(scope).toContainText("app / default");
   await expect(confirm).toContainText("viewer");
   await expect(confirm).toContainText("读取配置、查看审计");
   await expect(confirm).toContainText("24 小时");
@@ -337,7 +377,9 @@ test("collapsed sidebar keeps active, disabled and translated menu labels", asyn
   await sidebar.getByRole("button", { name: "EN" }).click();
   await page.getByRole("button", { name: "Toggle sidebar" }).click();
   await expect(sidebar).toHaveAttribute("data-state", "expanded");
-  await expect(sidebar.getByRole("button", { name: "Projects" })).toBeVisible();
+  await expect(
+    sidebar.getByRole("button", { name: "Projects", exact: true }),
+  ).toBeVisible();
 });
 
 test("mobile drawer closes for authorization and draft confirmation", async ({
@@ -357,6 +399,7 @@ test("mobile drawer closes for authorization and draft confirmation", async ({
   await expect(drawer).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(drawer).toBeHidden();
+  await page.getByRole("button", { name: /runtime/ }).click();
   await checked.check();
   await toggle.click();
   await drawer.getByRole("button", { name: "工作台" }).click();
@@ -377,6 +420,85 @@ test("mobile drawer closes for authorization and draft confirmation", async ({
     .getByRole("button", { name: "取消" })
     .click();
   await expect(toggle).toBeEnabled();
+});
+
+test("notification scope matches the picker and wraps without hiding production", async ({
+  page,
+}) => {
+  const dev = {
+    ...session.items[0],
+    environment: "development",
+    application: "monolith",
+  };
+  const live = {
+    ...session.items[1],
+    production: true,
+    environment: "live",
+    application: "worker".repeat(10),
+  };
+  await page.route("**/apiv1/auth/session", (route) =>
+    route.fulfill({ json: { ...session, items: [dev, live] } }),
+  );
+  await page.reload();
+  await page.route("**/apiv1/config/notifications", (route) =>
+    route.fulfill({
+      json: { revision: "1", channels: [], rules: [], history: [] },
+    }),
+  );
+  await page.getByRole("button", { name: "告警通知" }).click();
+  const title = page
+    .locator('[data-slot="card-title"]')
+    .filter({ hasText: "alpha" });
+  const summary = title.locator(".scope-details");
+  const badge = summary.locator('[data-slot="badge"]');
+  await expect(badge).toHaveText("development");
+  await expect(summary).toContainText("monolith / default");
+  await expect(summary.locator("svg")).toHaveCount(1);
+  await expect(title.getByRole("button")).toHaveCount(0);
+  const frame = (el: Element) => {
+    const style = getComputedStyle(el);
+    return [
+      style.backgroundColor,
+      style.border,
+      style.borderRadius,
+      style.padding,
+      style.font,
+      style.color,
+      style.gap,
+      style.height,
+    ];
+  };
+  await page.evaluate(() => document.fonts.ready);
+  for (const width of [1440, 768, 390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    const picker = page.locator("#scope");
+    await expect(async () => {
+      expect(await summary.evaluate(frame)).toEqual(
+        await picker.evaluate(frame),
+      );
+    }).toPass({ timeout: 3000 });
+    expect(await badge.evaluate((el) => el.clientHeight)).toBe(
+      await picker
+        .locator('[data-slot="badge"]')
+        .evaluate((el) => el.clientHeight),
+    );
+    expect(await summary.evaluate((el) => el.tabIndex)).toBe(-1);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  await page.getByRole("combobox", { name: "项目与集群" }).click();
+  await page.getByRole("option", { name: /beta/ }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const selected = page
+    .locator('[data-slot="card-title"]')
+    .filter({ hasText: "beta" });
+  await expect(selected.locator('[data-variant="destructive"]')).toHaveText(
+    "生产 · live",
+  );
+  await expect(selected).toContainText(live.application + " / default");
+  expect(
+    await selected.evaluate((node) => node.scrollWidth <= node.clientWidth),
+  ).toBe(true);
 });
 
 test("scope search, keyboard selection and recent access follow cluster IDs", async ({
@@ -485,6 +607,7 @@ test("release state, contract restrictions and audit detail stay distinct", asyn
           mode: "hot",
           contract: i === 2 ? "1" : "2",
           reason: "update",
+          author: "operator",
           event: "activated",
         })),
       },
@@ -519,6 +642,18 @@ test("release state, contract restrictions and audit detail stay distinct", asyn
   await expect(restore).toHaveCount(2);
   await expect(restore.first()).toBeEnabled();
   await expect(restore.last()).toBeDisabled();
+  await page.setViewportSize({ width: 320, height: 700 });
+  const details = current.getByRole("button", { name: "查看详情" });
+  const compare = current.getByRole("button", { name: "版本对比" });
+  await expect(details).toBeVisible();
+  const center = (el: Element) =>
+    el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2;
+  expect(
+    Math.abs(
+      (await details.evaluate(center)) - (await compare.evaluate(center)),
+    ),
+  ).toBeLessThan(2);
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByRole("button", { name: "审计日志" }).click();
   await expect(page.locator("tbody")).not.toContainText("release_id");
   await page.getByPlaceholder("筛选当前页").fill("runtime.enabled");
@@ -582,7 +717,9 @@ test("activation review shows candidate and impact without import access", async
   );
   await page.getByRole("button", { name: "刷新" }).click();
   await expect(page.getByText(/worker-4/)).toBeVisible({ timeout: 3000 });
-  await expect(page.locator("ins")).toContainText("east");
+  await expect(page.locator(".cm-merge-b .cm-changedLine")).toContainText(
+    "east",
+  );
   await expect(page.getByText(/内容已脱敏/)).toBeVisible();
   const activate = page.getByRole("button", { name: "激活", exact: true });
   await expect(activate).toBeDisabled();
@@ -682,8 +819,8 @@ test("Docker state filter combines with search without fetching", async ({
     state,
     id: String(i).repeat(64),
     name: "worker-" + i,
-    image: "sample",
-    actions: [],
+    image: "sample-" + "a".repeat(96),
+    actions: i ? ["start", "remove"] : ["stop", "restart"],
   }));
   let reads = 0;
   await page.route("**/apiv1/config/docker", (route) => {
@@ -715,4 +852,111 @@ test("Docker state filter combines with search without fetching", async ({
   await expect(status).toHaveText("全部状态");
   await expect(search).toHaveValue("");
   await expect(rows).toHaveCount(2);
+
+  await expect(page.locator("#scope")).toHaveCount(0);
+  await page.setViewportSize({ width: 320, height: 640 });
+  expect(await search.evaluate((el) => el.clientWidth)).toBeGreaterThan(225);
+  await expect(
+    rows.first().getByRole("button", { name: "重启" }),
+  ).toBeVisible();
+  expect(
+    await page
+      .locator('[data-slot="table-container"]')
+      .evaluate((el) => el.scrollWidth - el.clientWidth),
+  ).toBe(0);
+  await rows
+    .first()
+    .getByRole("button", { name: /更多操作/ })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "停止", exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+});
+
+test("compact groups retain edits across disclosure and tablet navigation", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  const group = page.getByRole("button", { name: /runtime/ });
+  const field = page.getByRole("checkbox", { name: "enabled" });
+  await expect(group).toHaveAttribute("aria-expanded", "false");
+  await group.click();
+  await field.check();
+  await group.click();
+  await expect(field).toBeHidden();
+  await group.click();
+  await expect(field).toBeChecked();
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await page.getByRole("button", { name: "切换侧边栏" }).click();
+  const drawer = page.locator('[data-slot="sidebar"][data-mobile]');
+  await expect(drawer.locator('[aria-current="page"]')).toBeInViewport();
+  await page.keyboard.press("Escape");
+  await expect(field).toBeChecked();
+});
+
+test("credential form keeps actions reachable in portrait and landscape", async ({
+  page,
+}) => {
+  await page.route("**/apiv1/auth/session", (route) =>
+    route.fulfill({
+      json: {
+        ...session,
+        items: [{ ...session.items[0], capabilities: ["read", "issue"] }],
+      },
+    }),
+  );
+  await page.route("**/apiv1/config/clients", (route) =>
+    route.fulfill({ json: { ...config, items: [] } }),
+  );
+  await page.goto(origin + "?tab=clients");
+  const dialog = page.getByRole("dialog");
+  for (const [width, height] of [
+    [320, 568],
+    [667, 375],
+    [768, 1024],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await page.getByRole("button", { name: "签发凭据" }).click();
+    await expect(dialog).toBeInViewport({ ratio: 0.99 });
+    const cancel = dialog.getByRole("button", { name: "取消" });
+    await expect(cancel).toBeInViewport({ ratio: 0.99 });
+    expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(
+      0,
+    );
+    await cancel.click();
+    await expect(dialog).toBeHidden();
+  }
+});
+
+test("grant scope keeps a normal environment badge on narrow screens", async ({
+  page,
+}) => {
+  await page.route("**/apiv1/config/directory", (route) =>
+    route.fulfill({
+      json: {
+        projects: [],
+        members: [{ id: "3", login: "viewer", enabled: true }],
+        clusters: [
+          {
+            ...session.items[0],
+            environment: "development",
+            application: "monolith",
+            enabled: true,
+            scope: { cluster: "11", project: "1" },
+          },
+        ],
+        grants: [],
+      },
+    }),
+  );
+  await page.getByRole("button", { name: "成员与权限" }).click();
+  await page.getByRole("button", { name: "添加授权" }).click();
+  const badge = page.locator('#cluster [data-slot="badge"]');
+  await expect(badge).toHaveText("development");
+  await page.evaluate(() => document.fonts.ready);
+  for (const width of [320, 390, 768]) {
+    await page.setViewportSize({ width, height: 812 });
+    expect(await badge.evaluate((el) => el.offsetHeight)).toBe(20);
+  }
 });

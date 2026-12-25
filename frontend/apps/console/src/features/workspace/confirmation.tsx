@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { type ReactNode, useCallback, useState } from "react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -12,13 +12,13 @@ import {
 
 export function useConfirmation(zh: boolean) {
   const [request, setRequest] = useState<{
-    message: string;
+    message: ReactNode;
     proceed: () => void;
     title?: string;
   }>();
   const dismiss = useCallback(() => setRequest(undefined), []);
   const confirmAction = (
-    message: string,
+    message: ReactNode,
     proceed: () => void,
     title?: string,
   ) => setRequest({ message, proceed, title });
@@ -37,7 +37,7 @@ export function Confirmation({
 }: {
   zh: boolean;
   title?: string;
-  message: string;
+  message: ReactNode;
   proceed: () => void;
   dismiss: () => void;
 }) {

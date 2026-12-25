@@ -1,5 +1,14 @@
+pub mod directory;
+pub mod env;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
+
+pub const COMPOSE_FILES: [&str; 4] = [
+    "compose.yaml",
+    "compose.yml",
+    "docker-compose.yaml",
+    "docker-compose.yml",
+];
 
 pub fn project_name(name: &str) -> bool {
     !name.is_empty()
@@ -10,11 +19,15 @@ pub fn project_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
-#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Document {
     pub files: Vec<File>,
     pub env: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_env: Option<env::Environment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub directories: Vec<String>,
 }
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -43,4 +56,29 @@ impl Document {
             .map(|f| &f.name)
             .eq(other.files.iter().map(|f| &f.name))
     }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Discovery {
+    pub key: String,
+    pub total: usize,
+    pub running: usize,
+    pub blocked: bool,
+}
+
+impl Discovery {
+    pub fn valid(&self) -> bool {
+        self.key.len() == 64
+            && self.key.bytes().all(|b| b.is_ascii_hexdigit())
+            && self.total > 0
+            && self.running <= self.total
+    }
+}
+
+pub fn protected(name: &str) -> bool {
+    matches!(
+        name,
+        "meridian" | "meridian-local" | "meridian-production" | "openresty"
+    )
 }

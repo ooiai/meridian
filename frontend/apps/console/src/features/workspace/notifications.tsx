@@ -1,3 +1,5 @@
+import { PageHeader, PageSkeleton } from "./page-header";
+import { ScopeSummary } from "./scope-picker";
 import { failureText } from "./messages";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -8,7 +10,6 @@ import {
   Webhook,
   Plus,
   Send,
-  RotateCw,
 } from "lucide-react";
 import { api, type Target, type Session } from "@/shared/api";
 import { Alert, AlertDescription } from "@/shared/ui/alert";
@@ -39,7 +40,6 @@ import {
   TableHeader,
   TableRow,
 } from "@/shared/ui/table";
-import { Spinner } from "@/shared/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/shared/ui/tabs";
 import { useConfirmation } from "./confirmation";
 import { useWrite } from "./protected-writes";
@@ -97,6 +97,13 @@ export function Notifications({
   zh: boolean;
 }) {
   const t = (cn: string, en: string) => (zh ? cn : en);
+  const columns = [
+    t("发送时间", "Sent at"),
+    t("通知渠道", "Channel"),
+    t("规则", "Rule"),
+    t("类型", "Event"),
+    t("结果", "Result"),
+  ];
   const label = (key: string) => messages[key]?.[zh ? 0 : 1] ?? key;
   const { confirmation, confirmAction } = useConfirmation(zh);
   const write = useWrite();
@@ -112,17 +119,19 @@ export function Notifications({
       api<Settings>("config/notifications", context, session.csrf, signal),
   });
   const settings = query.data;
-  if (query.isPending) return <Spinner className="m-auto" />;
+  if (query.isPending) return <PageSkeleton />;
   if (!settings || query.isError)
     return (
-      <Alert variant="destructive">
-        <AlertDescription>
-          {t("无法加载通知配置。", "Could not load settings.")}
-          <Button variant="outline" onClick={() => void query.refetch()}>
-            {t("重试", "Retry")}
-          </Button>
-        </AlertDescription>
-      </Alert>
+      <section className="workspace-panel">
+        <Alert variant="destructive">
+          <AlertDescription>
+            {t("无法加载通知配置。", "Could not load settings.")}
+            <Button variant="outline" onClick={() => void query.refetch()}>
+              {t("重试", "Retry")}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      </section>
     );
   const { channels, rules, history, revision } = settings;
   const reset = () => {
@@ -268,31 +277,18 @@ export function Notifications({
     );
   return (
     <section className="workspace-panel">
-      <div className="title flex-wrap gap-2">
-        <h1>{t("告警通知", "Notifications")}</h1>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={busy || query.isFetching}
-          onClick={() => void query.refetch()}
-        >
-          {busy || query.isFetching ? (
-            <Spinner />
-          ) : (
-            <RotateCw data-icon="inline-start" />
-          )}
-          {t("刷新", "Refresh")}
-        </Button>
-      </div>
+      <PageHeader
+        section="notifications"
+        zh={zh}
+        refreshing={busy || query.isFetching}
+        onRefresh={() => void query.refetch()}
+      >
+        {newButton}
+      </PageHeader>
       <Card>
         <CardHeader>
           <CardTitle className="wrap-anywhere">
-            {[
-              target.project,
-              target.environment,
-              target.application,
-              target.cluster,
-            ].join(" / ")}
+            <ScopeSummary target={target} zh={zh} />
           </CardTitle>
           <CardDescription>
             {t(
@@ -338,7 +334,6 @@ export function Notifications({
                   {t("发送记录", "History")}
                 </TabsTrigger>
               </TabsList>
-              {newButton}
             </div>
             <TabsContent value="channel">
               <ItemGroup className="gap-3">
@@ -458,44 +453,46 @@ export function Notifications({
                   ),
                 )
               ) : (
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      {[
-                        t("发送时间", "Sent at"),
-                        t("通知渠道", "Channel"),
-                        t("规则", "Rule"),
-                        t("类型", "Event"),
-                        t("结果", "Result"),
-                      ].map((h) => (
-                        <TableHead key={h}>{h}</TableHead>
-                      ))}
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {history.map((row, i) => (
-                      <TableRow key={i}>
-                        <TableCell>{localTime(row.time)}</TableCell>
-                        <TableCell>
-                          {row.channel} · {kinds[row.kind][zh ? 0 : 1]}
-                        </TableCell>
-                        <TableCell>{row.rule || "—"}</TableCell>
-                        <TableCell>{label(row.event)}</TableCell>
-                        <TableCell>
-                          <Badge
-                            variant={
-                              row.result === "sent"
-                                ? "secondary"
-                                : "destructive"
-                            }
-                          >
-                            {label(row.result)}
-                          </Badge>
-                        </TableCell>
+                <div className="@container/records">
+                  <Table className="records">
+                    <TableHeader>
+                      <TableRow>
+                        {columns.map((h) => (
+                          <TableHead key={h}>{h}</TableHead>
+                        ))}
                       </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
+                    </TableHeader>
+                    <TableBody>
+                      {history.map((row, i) => (
+                        <TableRow key={i}>
+                          <TableCell data-label={columns[0]}>
+                            {localTime(row.time)}
+                          </TableCell>
+                          <TableCell data-label={columns[1]}>
+                            {row.channel} · {kinds[row.kind][zh ? 0 : 1]}
+                          </TableCell>
+                          <TableCell data-label={columns[2]}>
+                            {row.rule || "—"}
+                          </TableCell>
+                          <TableCell data-label={columns[3]}>
+                            {label(row.event)}
+                          </TableCell>
+                          <TableCell data-label={columns[4]}>
+                            <Badge
+                              variant={
+                                row.result === "sent"
+                                  ? "secondary"
+                                  : "destructive"
+                              }
+                            >
+                              {label(row.result)}
+                            </Badge>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
               )}
             </TabsContent>
           </Tabs>

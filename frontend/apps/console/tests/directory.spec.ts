@@ -151,6 +151,7 @@ test("project directory, cluster template, freeze, grant, edit and revoke", asyn
   await expect(
     page.getByRole("row").filter({ hasText: project }),
   ).toContainText("启用");
+  await button("工作台").click();
   await page.getByRole("combobox", { name: "项目与集群" }).click();
   await expect(
     page.getByRole("option", { name: project + " / dev / app / primary" }),

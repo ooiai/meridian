@@ -1,5 +1,6 @@
+import { PageHeader } from "./page-header";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, GitBranch, Radio, Clock3, RotateCw } from "lucide-react";
+import { ArrowRight, GitBranch, Radio, Clock3 } from "lucide-react";
 import {
   api,
   type Page,
@@ -7,7 +8,6 @@ import {
   type Target,
   type Tab,
 } from "@/shared/api";
-import { Spinner } from "@/shared/ui/spinner";
 import { Badge } from "@/shared/ui/badge";
 import { Button } from "@/shared/ui/button";
 import {
@@ -111,35 +111,27 @@ export function Overview({
   );
   return (
     <section className="workspace-panel">
-      <div className="title flex-wrap">
-        <h1>{zh ? "工作台" : "Overview"}</h1>
-        <div className="flex gap-2">
-          <Button
-            variant="outline"
-            size="icon"
-            aria-label={zh ? "刷新" : "Refresh"}
-            disabled={refreshing}
-            onClick={() => {
-              refreshAccess();
-              if (!canRead) return;
-              void credentials.refetch();
-              void history.refetch();
-              void instances.refetch();
-            }}
-          >
-            {refreshing ? <Spinner /> : <RotateCw />}
+      <PageHeader
+        section="overview"
+        zh={zh}
+        refreshing={refreshing}
+        onRefresh={() => {
+          refreshAccess();
+          if (!canRead) return;
+          void credentials.refetch();
+          void history.refetch();
+          void instances.refetch();
+        }}
+      >
+        {canRead ? (
+          <Button onClick={() => select(id, "current")}>
+            {zh ? "管理配置" : "Configure"}
+            <ArrowRight data-icon="inline-end" />
           </Button>
-          {canRead ? (
-            <Button onClick={() => select(id, "current")}>
-              {zh ? "管理配置" : "Configure"}
-              <ArrowRight data-icon="inline-end" />
-            </Button>
-          ) : (
-            session.admin &&
-            more("projects", zh ? "管理项目" : "Manage projects")
-          )}
-        </div>
-      </div>
+        ) : (
+          session.admin && more("projects", zh ? "管理项目" : "Manage projects")
+        )}
+      </PageHeader>
       {!canRead ? (
         empty(
           !target

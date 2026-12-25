@@ -1,3 +1,5 @@
+mod directory;
+mod discovery;
 mod project;
 
 use anyhow::{Context, Result, ensure};
@@ -7,21 +9,31 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::Path, time::Duration};
 use tokio::time::sleep;
 
-pub async fn run(endpoint: &str, token_file: &Path, manifest: &Path) -> Result<()> {
+pub async fn run(endpoint: &str, token_file: &Path, manifest: Option<&Path>) -> Result<()> {
     let url = reqwest::Url::parse(endpoint).context("invalid machine API URL")?;
     ensure!(
         url.scheme() == "https" || (url.scheme() == "http" && url.host_str() == Some("127.0.0.1")),
         "HTTPS required"
     );
+    let _ = directory::TOKEN_PATH.set(
+        token_file
+            .canonicalize()
+            .context("cannot read agent token file")?,
+    );
     let secret = fs::read_to_string(token_file).context("cannot read agent token file")?;
-    let projects: BTreeMap<String, Project> =
-        serde_json::from_slice(&fs::read(manifest).context("cannot read project manifest")?)
-            .map_err(|_| anyhow::anyhow!("invalid manifest"))?;
-    // Empty allowlist keeps the host online without granting project access.
-    ensure!(projects.len() <= 100, "invalid project count");
-    for (name, project) in &projects {
-        project.check(name)?;
-    }
+    // Explicit old invocations remain restricted to their original allowlist.
+    let legacy: Option<BTreeMap<String, Project>> = if let Some(path) = manifest {
+        let projects: BTreeMap<String, Project> =
+            serde_json::from_slice(&fs::read(path).context("cannot read project manifest")?)
+                .map_err(|_| anyhow::anyhow!("invalid manifest"))?;
+        ensure!(projects.len() <= 100, "invalid project count");
+        for (name, project) in &projects {
+            project.check(name)?;
+        }
+        Some(projects)
+    } else {
+        None
+    };
     let client = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(20))
@@ -34,8 +46,25 @@ pub async fn run(endpoint: &str, token_file: &Path, manifest: &Path) -> Result<(
             )
             .bearer_auth(secret.trim())
     };
-    let inventory = json!({"projects":projects.keys().collect::<Vec<_>>()});
+    let mut scan = true;
     loop {
+        let mut inventory = if let Some(projects) = &legacy {
+            json!({"projects":projects.keys().collect::<Vec<_>>()})
+        } else if scan {
+            match discovery::discover().await {
+                Ok(entries) => {
+                    json!({"projects":entries.into_iter().map(|(k,e)|(k,e.info)).collect::<BTreeMap<_,_>>()})
+                }
+                Err(_) => {
+                    eprintln!("Compose discovery unavailable");
+                    sleep(Duration::from_secs(5)).await;
+                    continue;
+                }
+            }
+        } else {
+            json!({})
+        };
+        inventory["directory_support"] = json!(legacy.is_none());
         let next = async {
             post("next")
                 .json(&inventory)
@@ -51,19 +80,54 @@ pub async fn run(endpoint: &str, token_file: &Path, manifest: &Path) -> Result<(
             sleep(Duration::from_secs(5)).await;
             continue;
         };
+        scan = job["discover"] == true;
         if job["id"].is_null() {
             continue;
         }
         let name = job["project"].as_str().unwrap_or_default();
-        let result = match projects.get(name) {
-            Some(project) => project.run(name, &job).await,
-            None => Err(anyhow::anyhow!("unavailable")),
-        };
+        let result = async {
+            ensure!(!meridian_domain::compose::protected(name), "protected");
+            if let Some(projects) = &legacy {
+                return projects
+                    .get(name)
+                    .context("unavailable")?
+                    .run(name, &job)
+                    .await;
+            }
+            match job["action"].as_str() {
+                Some("browse") => {
+                    let req = serde_json::from_value(job["request"].clone())?;
+                    return tokio::task::spawn_blocking(move || {
+                        directory::execute(Path::new("/"), req)
+                    })
+                    .await?;
+                }
+                Some("inspect" | "validate" | "launch") => {
+                    return project::launch::run(name, &job).await;
+                }
+                _ => {}
+            }
+            // Resolve the local path anew before every action, including import.
+            let entry = discovery::discover()
+                .await?
+                .remove(name)
+                .context("unavailable")?;
+            ensure!(!entry.info.blocked && job["key"] == entry.info.key, "drift");
+            let project = entry.project.context("unavailable")?;
+            if job["action"] == "directory" {
+                project.check(name)?;
+                let req = serde_json::from_value(job["request"].clone())?;
+                return tokio::task::spawn_blocking(move || directory::execute(&project.dir, req))
+                    .await?;
+            }
+            project.run(name, &job).await
+        }
+        .await;
         // Neither command output, file contents nor transport errors go to logs.
         let mut reply = result.unwrap_or_else(|err| {
             let code = err.to_string();
             json!({"detail":match code.as_str(){
-                "drift"|"unavailable"|"restored"|"recovery_required"=>code.as_str(),_=>"invalid"
+                "occupied"|"missing"|"port"|"pull"|"launch_failed"|"drift"|"exists"|"unavailable"|"restored"|"recovery_required"|"mount"|"secret"|"stopped"|"unsupported"=>code.as_str(),_=>"invalid"
             }})
         });
         reply["id"] = job["id"].clone();

@@ -1,3 +1,5 @@
+import { PageHeader } from "./page-header";
+import { ScopeSummary } from "./scope-picker";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type Session, type Target, type Page } from "@/shared/api";
@@ -36,6 +38,7 @@ import {
   EmptyTitle,
   EmptyDescription,
 } from "@/shared/ui/empty";
+import { Card, CardContent } from "@/shared/ui/card";
 import { Tabs, TabsList, TabsTrigger } from "@/shared/ui/tabs";
 import { Spinner } from "@/shared/ui/spinner";
 import { useWrite } from "./protected-writes";
@@ -85,12 +88,7 @@ export function RenewalPolicy({
         <DialogHeader>
           <DialogTitle>{t("凭据自动续期", "Automatic renewal")}</DialogTitle>
           <DialogDescription>
-            {[
-              target.project,
-              target.environment,
-              target.application,
-              target.cluster,
-            ].join(" / ")}
+            <ScopeSummary target={target} zh={zh} />
           </DialogDescription>
         </DialogHeader>
         <form
@@ -282,167 +280,168 @@ export function AlertCenter({
   }
   return (
     <section className="workspace-panel">
-      <div className="title flex-wrap">
-        <div className="grid gap-1">
-          <h1>{t("告警中心", "Alert center")}</h1>
-          <p className="text-sm text-muted-foreground">
-            {target.project} / {target.environment} / {target.application} /{" "}
-            {target.cluster} · {t("最近检查", "Last scan")}{" "}
-            {localTime(data?.checked)}
-          </p>
-        </div>
-        <Button
-          variant="outline"
-          disabled={busy || query.isFetching}
-          onClick={() => void query.refetch()}
-        >
-          {query.isFetching && <Spinner data-icon="inline-start" />}
-          {t("刷新", "Refresh")}
-        </Button>
-      </div>
-      <Tabs
-        value={tab}
-        onValueChange={(v) => {
-          view(v);
-          page([]);
-          fail("");
-        }}
-      >
-        <TabsList>
-          <TabsTrigger value="active">{t("当前告警", "Active")}</TabsTrigger>
-          <TabsTrigger value="closed">{t("恢复记录", "Resolved")}</TabsTrigger>
-        </TabsList>
-      </Tabs>
-      <FieldDescription>
-        {t(
-          "确认表示已接手，静默暂停对应通知。未确认满一小时会升级，异常解除后自动归档。",
-          "Acknowledge to take ownership. Mute pauses matching notifications. Unacknowledged incidents escalate after one hour and close automatically on recovery.",
-        )}
-      </FieldDescription>
-      {(error || query.isError) && (
-        <Alert variant="destructive">
-          <AlertDescription>
-            {error || t("告警数据暂不可用。", "Alerts unavailable.")}
-          </AlertDescription>
-        </Alert>
-      )}
-      {query.isPending ? (
-        <Spinner />
-      ) : (
-        data &&
-        !query.isError &&
-        (!data.items.length ? (
-          <Empty>
-            <EmptyHeader>
-              <EmptyTitle>
-                {closed
-                  ? t("暂无恢复记录", "No recoveries")
-                  : t("暂无当前告警", "No current alerts")}
-              </EmptyTitle>
-              <EmptyDescription>
-                {t(
-                  "检查覆盖实例状态、凭据到期及续期异常。",
-                  "Monitoring instances, credential expiry and renewal failures.",
-                )}
-              </EmptyDescription>
-            </EmptyHeader>
-          </Empty>
-        ) : (
-          <ItemGroup className="gap-3">
-            {data.items.map((item) => {
-              const mute = item.muted
-                ? t("取消静默", "Resume")
-                : t("静默 1 小时", "Mute 1 hour");
-              const ack = t("确认处理", "Acknowledge");
-              return (
-                <Item key={item.id} variant="outline" className="flex-wrap">
-                  <ItemContent className="min-w-0">
-                    <ItemTitle className="flex-wrap wrap-anywhere">
-                      {item.instance}
-                      <Badge
-                        variant={
-                          closed || item.event === "soon"
-                            ? "secondary"
-                            : "destructive"
-                        }
-                      >
-                        {recordLabel(item.event, zh)}
-                      </Badge>
-                      {item.escalated && (
-                        <Badge variant="destructive">
-                          {t("已升级", "Escalated")}
-                        </Badge>
-                      )}
-                      {item.ack && (
-                        <Badge variant="outline">
-                          {t("已确认", "Acknowledged")} · {item.ack}
-                        </Badge>
-                      )}
-                    </ItemTitle>
-                    <ItemDescription className="line-clamp-none">
-                      {localTime(item.opened)} →{" "}
-                      {closed
-                        ? localTime(item.resolved)
-                        : t("持续中", "Ongoing")}{" "}
-                      · {Math.floor(item.seconds / 60)} {t("分", "min")}{" "}
-                      {item.seconds % 60} {t("秒", "s")}
-                      {item.muted &&
-                        !closed &&
-                        " · " +
-                          t("静默至 ", "Muted until ") +
-                          localTime(item.muted)}
-                      {item.ack_at &&
-                        " · " +
-                          t("确认于 ", "Acknowledged ") +
-                          localTime(item.ack_at)}
-                    </ItemDescription>
-                  </ItemContent>
-                  {!closed && manage && (
-                    <ItemActions>
-                      {!item.ack && (
-                        <Button
-                          size="sm"
-                          disabled={busy}
-                          onClick={() => change(item, "ack", ack)}
-                        >
-                          {ack}
-                        </Button>
-                      )}
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={busy}
-                        onClick={() =>
-                          change(item, item.muted ? "resume" : "mute", mute)
-                        }
-                      >
-                        {mute}
-                      </Button>
-                    </ItemActions>
-                  )}
-                </Item>
-              );
-            })}
-          </ItemGroup>
-        ))
-      )}
-      {(cursor.length > 0 || data?.more) && (
-        <div className="flex gap-2">
-          <Button
-            variant="outline"
-            disabled={!cursor.length}
-            onClick={() => page(cursor.slice(0, -1))}
+      <PageHeader
+        section="alerts"
+        zh={zh}
+        refreshing={busy || query.isFetching}
+        onRefresh={() => void query.refetch()}
+        description={
+          <>
+            {t("最近检查", "Last scan")} {localTime(data?.checked)}
+          </>
+        }
+      />
+      <Card>
+        <CardContent className="flex min-w-0 flex-col gap-4">
+          <Tabs
+            value={tab}
+            onValueChange={(v) => {
+              view(v);
+              page([]);
+              fail("");
+            }}
           >
-            {t("上一页", "Previous")}
-          </Button>
-          <Button
-            disabled={!data?.more}
-            onClick={() => page([...cursor, data!.items.at(-1)!.id])}
-          >
-            {t("下一页", "Next")}
-          </Button>
-        </div>
-      )}
+            <TabsList>
+              <TabsTrigger value="active">
+                {t("当前告警", "Active")}
+              </TabsTrigger>
+              <TabsTrigger value="closed">
+                {t("恢复记录", "Resolved")}
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
+          <FieldDescription>
+            {t(
+              "确认表示已接手，静默暂停对应通知。未确认满一小时会升级，异常解除后自动归档。",
+              "Acknowledge to take ownership. Mute pauses matching notifications. Unacknowledged incidents escalate after one hour and close automatically on recovery.",
+            )}
+          </FieldDescription>
+          {(error || query.isError) && (
+            <Alert variant="destructive">
+              <AlertDescription>
+                {error || t("告警数据暂不可用。", "Alerts unavailable.")}
+              </AlertDescription>
+            </Alert>
+          )}
+          {query.isPending ? (
+            <Spinner />
+          ) : (
+            data &&
+            !query.isError &&
+            (!data.items.length ? (
+              <Empty>
+                <EmptyHeader>
+                  <EmptyTitle>
+                    {closed
+                      ? t("暂无恢复记录", "No recoveries")
+                      : t("暂无当前告警", "No current alerts")}
+                  </EmptyTitle>
+                  <EmptyDescription>
+                    {t(
+                      "检查覆盖实例状态、凭据到期及续期异常。",
+                      "Monitoring instances, credential expiry and renewal failures.",
+                    )}
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <ItemGroup className="gap-3">
+                {data.items.map((item) => {
+                  const mute = item.muted
+                    ? t("取消静默", "Resume")
+                    : t("静默 1 小时", "Mute 1 hour");
+                  const ack = t("确认处理", "Acknowledge");
+                  return (
+                    <Item key={item.id} variant="outline" className="flex-wrap">
+                      <ItemContent className="min-w-0">
+                        <ItemTitle className="flex-wrap wrap-anywhere">
+                          {item.instance}
+                          <Badge
+                            variant={
+                              closed || item.event === "soon"
+                                ? "secondary"
+                                : "destructive"
+                            }
+                          >
+                            {recordLabel(item.event, zh)}
+                          </Badge>
+                          {item.escalated && (
+                            <Badge variant="destructive">
+                              {t("已升级", "Escalated")}
+                            </Badge>
+                          )}
+                          {item.ack && (
+                            <Badge variant="outline">
+                              {t("已确认", "Acknowledged")} · {item.ack}
+                            </Badge>
+                          )}
+                        </ItemTitle>
+                        <ItemDescription className="line-clamp-none">
+                          {localTime(item.opened)} →{" "}
+                          {closed
+                            ? localTime(item.resolved)
+                            : t("持续中", "Ongoing")}{" "}
+                          · {Math.floor(item.seconds / 60)} {t("分", "min")}{" "}
+                          {item.seconds % 60} {t("秒", "s")}
+                          {item.muted &&
+                            !closed &&
+                            " · " +
+                              t("静默至 ", "Muted until ") +
+                              localTime(item.muted)}
+                          {item.ack_at &&
+                            " · " +
+                              t("确认于 ", "Acknowledged ") +
+                              localTime(item.ack_at)}
+                        </ItemDescription>
+                      </ItemContent>
+                      {!closed && manage && (
+                        <ItemActions className="flex-wrap">
+                          {!item.ack && (
+                            <Button
+                              size="sm"
+                              disabled={busy}
+                              onClick={() => change(item, "ack", ack)}
+                            >
+                              {ack}
+                            </Button>
+                          )}
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() =>
+                              change(item, item.muted ? "resume" : "mute", mute)
+                            }
+                          >
+                            {mute}
+                          </Button>
+                        </ItemActions>
+                      )}
+                    </Item>
+                  );
+                })}
+              </ItemGroup>
+            ))
+          )}
+          {(cursor.length > 0 || data?.more) && (
+            <div className="flex gap-2">
+              <Button
+                variant="outline"
+                disabled={!cursor.length}
+                onClick={() => page(cursor.slice(0, -1))}
+              >
+                {t("上一页", "Previous")}
+              </Button>
+              <Button
+                disabled={!data?.more}
+                onClick={() => page([...cursor, data!.items.at(-1)!.id])}
+              >
+                {t("下一页", "Next")}
+              </Button>
+            </div>
+          )}
+        </CardContent>
+      </Card>
       {confirmation}
     </section>
   );

@@ -1,7 +1,12 @@
+import { PageHeader } from "./page-header";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Layers,
+  Server,
+  Boxes,
+  ShieldCheck,
+  Plus,
   RefreshCw,
   FileCheck2,
   History,
@@ -43,20 +48,25 @@ import {
   TableHead,
   TableCell,
 } from "@/shared/ui/table";
-import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/shared/ui/tabs";
-import { Textarea } from "@/shared/ui/textarea";
+import { Tabs, TabsList, TabsTrigger } from "@/shared/ui/tabs";
+import { ComposeFiles, type Files } from "./compose-files";
+import "./compose.css";
+import { ComposeLaunch } from "./compose-launch";
+import { mountLines } from "./compose-mounts";
+import type { Changes } from "./compose-secrets";
 import { useConfirmation } from "./confirmation";
 import { useWrite } from "./protected-writes";
 import { VerificationCancelled } from "./password-dialog";
 
-type Host = {
+export type Host = {
+  launch_key?: string;
   id: string;
   revision: string;
   name: string;
   online: boolean;
-  projects: string[];
+  projects: string[] | Record<string, Info>;
+  managed: { name: string; key: string; base: string }[];
 };
-type Files = { files: { name: string; text: string }[]; env: string };
 type Job = {
   id: string;
   action: "import" | "preview" | "deploy" | "rollback";
@@ -68,6 +78,7 @@ type Job = {
   actor: string;
 };
 type Snapshot = {
+  input_key?: string;
   review: Files | null;
   base: string | null;
   document: Files | null;
@@ -75,14 +86,59 @@ type Snapshot = {
 };
 type Props = { session: Session; scopeKey: string; zh: boolean };
 
+type Info = {
+  key: string;
+  total: number;
+  running: number;
+  blocked: boolean;
+  protected: boolean;
+};
+type Item = Info & { name: string; base?: string; missing?: boolean };
+function projects(host: Host): Item[] {
+  const found: Item[] = Array.isArray(host.projects)
+    ? host.projects.map((name) => ({
+        name,
+        key: "",
+        total: 0,
+        running: 0,
+        blocked: false,
+        protected: false,
+      }))
+    : Object.entries(host.projects).map(([name, info]) => ({ ...info, name }));
+  for (const managed of host.managed) {
+    const entry = found.find(
+      (i) => i.name === managed.name && i.key === managed.key,
+    );
+    if (entry) entry.base = managed.base;
+    else
+      found.push({
+        ...managed,
+        missing: true,
+        total: 0,
+        running: 0,
+        blocked: true,
+        protected: false,
+      });
+  }
+  return found.sort((a, b) => a.name.localeCompare(b.name));
+}
+
 export function ComposePanel(props: Props) {
   const { session, scopeKey, zh } = props;
   const t = (cn: string, en: string) => (zh ? cn : en);
+  const [creating, setCreating] = useState(false);
+  const [launched, setLaunched] = useState("");
   const [selected, select] = useState("");
-  const [project, choose] = useState("");
+  const [opened, open] = useState<Item>();
+  const [filter, setFilter] = useState("all");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
   const { deployment } = session;
+  const write = useWrite();
+  const { confirmation, confirmAction } = useConfirmation(zh);
   const query = useQuery({
     queryKey: ["config", scopeKey, "compose", deployment],
+    gcTime: 0,
     queryFn: ({ signal }) =>
       api<{ hosts: Host[] }>(
         "config/compose",
@@ -93,23 +149,172 @@ export function ComposePanel(props: Props) {
   });
   const hosts = query.data?.hosts ?? [];
   const host = hosts.find((h) => h.id === selected) ?? hosts[0];
-  const name = host?.projects.includes(project) ? project : host?.projects[0];
+  const list = host ? projects(host) : [];
+  const disabled = busy || query.isFetching;
+  const rows = list.filter(
+    (p) => filter === "all" || (filter === "managed") === !!p.base,
+  );
+  async function refresh() {
+    setBusy(true);
+    setError("");
+    try {
+      if (host?.online && !Array.isArray(host.projects))
+        await api(
+          "config/compose",
+          { deployment, host: host.id, revision: host.revision, scan: true },
+          session.csrf,
+        );
+    } catch {
+      setError(
+        t(
+          "发现请求未完成，请检查 Agent 后重试。",
+          "Scan failed. Check the agent and retry.",
+        ),
+      );
+    } finally {
+      await query.refetch();
+      setBusy(false);
+    }
+  }
+  async function change(item: Item, op: "import" | "release") {
+    setBusy(true);
+    setError("");
+    try {
+      await write("config/composeaction", {
+        deployment,
+        host: host.id,
+        revision: host.revision,
+        project: item.name,
+        key: item.key,
+        base: item.base ?? null,
+        op,
+      });
+      await query.refetch();
+      if (op === "import") open(item);
+    } catch (e) {
+      if (!(e instanceof VerificationCancelled))
+        setError(
+          t(
+            "项目已变化或正在执行操作，请重新发现。",
+            "Project changed or busy. Refresh the inventory.",
+          ),
+        );
+    } finally {
+      setBusy(false);
+    }
+  }
+  const labels = [
+    ["all", t("全部项目", "All projects"), list.length],
+    ["managed", t("已接管", "Managed"), list.filter((p) => p.base).length],
+    ["available", t("未接管", "Unmanaged"), list.filter((p) => !p.base).length],
+  ] as const;
   return (
-    <section className="workspace-panel">
-      <div className="title flex-wrap">
-        <Layers />
-        <h1>{t("Compose 编排", "Compose projects")}</h1>
-        <Badge variant="outline">{deployment}</Badge>
-        <Button
-          variant="outline"
-          className="ml-auto"
-          disabled={query.isFetching}
-          onClick={() => void query.refetch()}
-        >
-          <RefreshCw data-icon="inline-start" />
-          {t("刷新服务器", "Refresh hosts")}
-        </Button>
-      </div>
+    <section className="workspace-panel compose-workspace">
+      {confirmation}
+      <PageHeader section="compose" zh={zh}>
+        {opened && host ? (
+          <>
+            <Badge variant="outline">{host.name}</Badge>
+            <Button
+              variant="outline"
+              className="ml-auto"
+              onClick={() => {
+                open(undefined);
+                void query.refetch();
+              }}
+            >
+              {t("返回项目列表", "Back to projects")}
+            </Button>
+          </>
+        ) : (
+          <>
+            {host && (
+              <Select
+                value={host.id}
+                disabled={disabled}
+                onValueChange={(id) => {
+                  select(id);
+                  setLaunched("");
+                  setFilter("all");
+                  setError("");
+                }}
+              >
+                <SelectTrigger
+                  className="min-w-0 max-sm:flex-1 sm:w-56"
+                  aria-label={t("服务器", "Server")}
+                >
+                  <Server className="text-muted-foreground" />
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {hosts.map((h) => (
+                      <SelectItem key={h.id} value={h.id}>
+                        {h.name} · #{h.id}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            )}
+            {host && (
+              <Badge variant="outline" className="gap-1.5 bg-card py-1.5">
+                <span
+                  className={
+                    host.online
+                      ? "size-2 rounded-full bg-emerald-500"
+                      : "size-2 rounded-full bg-muted-foreground"
+                  }
+                />
+                {host.online
+                  ? t("Agent 在线", "Agent online")
+                  : t("Agent 离线", "Agent offline")}
+              </Badge>
+            )}
+            {!creating && (
+              <div className="flex gap-2 max-sm:w-full">
+                <Button
+                  className="max-sm:flex-1"
+                  variant="outline"
+                  disabled={disabled}
+                  onClick={() => void refresh()}
+                >
+                  {disabled ? (
+                    <Spinner data-icon="inline-start" />
+                  ) : (
+                    <RefreshCw data-icon="inline-start" />
+                  )}
+                  {t("重新发现", "Discover")}
+                </Button>
+                <Button
+                  className="max-sm:flex-1"
+                  disabled={disabled || !host?.online || !host.launch_key}
+                  onClick={() => {
+                    setCreating(true);
+                    setError("");
+                    setLaunched("");
+                  }}
+                >
+                  <Plus data-icon="inline-start" />
+                  {t("新建项目", "New project")}
+                </Button>
+              </div>
+            )}
+          </>
+        )}
+      </PageHeader>
+      {error && (
+        <Alert variant="destructive">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+      {launched && !opened && (
+        <Alert>
+          <AlertDescription>
+            {launched} · {t("部署成功，已接管", "Deployed and managed")}
+          </AlertDescription>
+        </Alert>
+      )}
       {query.isPending ? (
         <Skeleton className="h-48 w-full" />
       ) : query.isError ? (
@@ -125,104 +330,249 @@ export function ComposePanel(props: Props) {
             <EmptyDescription>
               {t(
                 "在 Docker 管理中添加服务器，再绑定该主机的 Agent。",
-                "Add a server in Docker management and bind its agent.",
+                "Add a server and bind its agent.",
               )}
             </EmptyDescription>
           </EmptyHeader>
         </Empty>
+      ) : creating ? (
+        <ComposeLaunch
+          key={JSON.stringify([scopeKey, host.id, host.revision])}
+          host={host}
+          session={session}
+          zh={zh}
+          lock={setBusy}
+          close={(name) => {
+            setCreating(false);
+            setBusy(false);
+            if (name) {
+              setLaunched(name);
+              setFilter("all");
+            }
+            void query.refetch();
+          }}
+        />
+      ) : opened ? (
+        <Project
+          {...props}
+          host={host}
+          name={opened.name}
+          identity={opened.key}
+        />
       ) : (
-        <>
-          <Card>
-            <CardContent className="flex flex-wrap items-center gap-3">
-              <Select
-                value={host.id}
-                onValueChange={(id) => {
-                  select(id);
-                  choose("");
-                }}
-              >
-                <SelectTrigger
-                  className="w-full sm:w-56"
-                  aria-label={t("服务器", "Server")}
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    {hosts.map((h) => (
-                      <SelectItem key={h.id} value={h.id}>
-                        {h.name} · #{h.id}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-              <Badge variant={host.online ? "secondary" : "outline"}>
-                {host.online
-                  ? t("Agent 在线", "Agent online")
-                  : t("Agent 离线", "Agent offline")}
+        <Card className="min-w-0">
+          <CardHeader className="gap-2">
+            <CardTitle className="flex flex-wrap items-center gap-2">
+              <Boxes className="size-5 text-primary" />
+              {t("服务器项目", "Compose inventory")}
+              <Badge variant="secondary" className="ml-auto tabular-nums">
+                {list.reduce((sum, p) => sum + p.running, 0)} /{" "}
+                {list.reduce((sum, p) => sum + p.total, 0)}{" "}
+                {t("容器运行中", "containers running")}
               </Badge>
-              {name ? (
-                <Select value={name} onValueChange={choose}>
-                  <SelectTrigger
-                    className="w-full sm:w-64"
-                    aria-label={t("Compose 项目", "Compose project")}
-                  >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      {host.projects.map((p) => (
-                        <SelectItem key={p} value={p}>
-                          {p}
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
-              ) : (
-                <span className="text-sm text-muted-foreground">
-                  {t(
-                    "请绑定 Agent 并在服务器上授权已有项目目录。",
-                    "Bind an agent and allow existing project directories on this host.",
-                  )}
-                </span>
+            </CardTitle>
+            <CardDescription>
+              {t(
+                "发现仅读取 Docker 标签。接管后可管理配置，解除接管保留容器、文件和数据卷。",
+                "Discovery reads Docker labels. Releasing a project preserves containers, files and volumes.",
               )}
-            </CardContent>
-          </Card>
-          {name && (
-            <Project
-              key={[scopeKey, host.id, host.revision, name].join("/")}
-              {...props}
-              host={host}
-              name={name}
-            />
-          )}
-        </>
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-4">
+            <Tabs value={filter} onValueChange={setFilter}>
+              <TabsList className="max-sm:w-full">
+                {labels.map(([id, title, count]) => (
+                  <TabsTrigger key={id} value={id}>
+                    {title}{" "}
+                    <span className="text-xs tabular-nums">{count}</span>
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </Tabs>
+            {!rows.length ? (
+              <Empty>
+                <EmptyHeader>
+                  <EmptyTitle>
+                    {t("没有匹配项目", "No matching projects")}
+                  </EmptyTitle>
+                  <EmptyDescription>
+                    {t(
+                      "检查 Agent 连接，或点击重新发现。",
+                      "Check the agent or refresh discovery.",
+                    )}
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <Table className="compose-inventory">
+                <TableHeader>
+                  <TableRow>
+                    {[
+                      t("项目名称", "Project"),
+                      t("运行状态", "Status"),
+                      t("运行容器", "Containers"),
+                      t("管理状态", "Management"),
+                      t("操作", "Actions"),
+                    ].map((label) => (
+                      <TableHead key={label}>{label}</TableHead>
+                    ))}
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {rows.map((item) => {
+                    const unavailable = item.blocked || item.protected;
+                    const status = item.missing
+                      ? t("未发现", "Missing")
+                      : !item.total
+                        ? "—"
+                        : item.running === item.total
+                          ? t("运行中", "Running")
+                          : item.running === 0
+                            ? t("已停止", "Stopped")
+                            : t("部分运行", "Partial");
+                    return (
+                      <TableRow key={item.name + ":" + item.key}>
+                        <TableCell className="font-medium">
+                          <div className="flex items-center gap-2">
+                            <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-secondary text-primary">
+                              {item.protected ? (
+                                <ShieldCheck className="size-4" />
+                              ) : (
+                                <Layers className="size-4" />
+                              )}
+                            </span>
+                            <span className="break-all whitespace-normal">
+                              {item.name}
+                            </span>
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <Badge
+                            variant="outline"
+                            className={
+                              item.total && item.running === item.total
+                                ? "status-running"
+                                : item.running
+                                  ? "bg-amber-50 text-amber-800"
+                                  : "text-muted-foreground"
+                            }
+                          >
+                            {status}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="tabular-nums">
+                          {item.total ? item.running + " / " + item.total : "—"}
+                        </TableCell>
+                        <TableCell className="text-muted-foreground">
+                          {item.protected
+                            ? t("系统保护", "Protected")
+                            : item.base
+                              ? t("已接管", "Managed") + " #" + item.base
+                              : item.blocked
+                                ? t("路径异常", "Invalid paths")
+                                : t("未接管", "Unmanaged")}
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex flex-wrap items-center justify-end gap-2">
+                            {item.base ? (
+                              <>
+                                {!unavailable && (
+                                  <Button
+                                    size="sm"
+                                    disabled={disabled}
+                                    onClick={() => open(item)}
+                                  >
+                                    {t("管理", "Manage")}
+                                  </Button>
+                                )}
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={disabled}
+                                  onClick={() =>
+                                    confirmAction(
+                                      t(
+                                        "仅解除管理关系。历史保留，重新接管时将创建新的基线。不会停止容器或修改文件。",
+                                        "Release management only. History is retained. Containers and files stay untouched.",
+                                      ),
+                                      () => void change(item, "release"),
+                                      t("解除接管 ", "Release ") +
+                                        item.name +
+                                        "？",
+                                    )
+                                  }
+                                >
+                                  {t("解除接管", "Release")}
+                                </Button>
+                              </>
+                            ) : unavailable ? (
+                              <Badge variant="outline">
+                                {item.protected
+                                  ? t("仅查看", "Read only")
+                                  : t("请检查项目路径", "Check paths")}
+                              </Badge>
+                            ) : (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={disabled || !host.online}
+                                onClick={() =>
+                                  confirmAction(
+                                    t(
+                                      "将配置和 .env（含敏感变量）加密保存为初始版本。不会改写文件、启动或重建容器。",
+                                      "Encrypt and save the configuration and .env including secrets. Files and containers stay untouched.",
+                                    ),
+                                    () => void change(item, "import"),
+                                    t("接管 ", "Adopt ") +
+                                      host.name +
+                                      " / " +
+                                      item.name +
+                                      "？",
+                                  )
+                                }
+                              >
+                                {t("接管", "Adopt")}
+                              </Button>
+                            )}
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            )}
+          </CardContent>
+        </Card>
       )}
     </section>
   );
 }
-
 function Project({
   session,
   scopeKey,
   zh,
   host,
   name,
-}: Props & { host: Host; name: string }) {
+  identity,
+}: Props & { host: Host; name: string; identity: string }) {
   const t = (cn: string, en: string) => (zh ? cn : en);
   const write = useWrite();
   const { confirmation, confirmAction } = useConfirmation(zh);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [draft, setDraft] = useState<{ base: string | null; value: Files }>();
+  const [edits, setEdits] = useState<{
+    base: string | null;
+    changes: Changes;
+  }>();
   const [preview, setPreview] = useState<string>();
   const context = {
     deployment: session.deployment,
     host: host.id,
     revision: host.revision,
     project: name,
+    key: identity,
   };
   const query = useQuery({
     queryKey: ["config", scopeKey, "compose", context],
@@ -249,10 +599,36 @@ function Project({
       : draft && draft.base === base
         ? draft.value
         : document;
+  const changes = edits && edits.base === base ? edits.changes : {};
+  const added = ready
+    ? review?.secrets?.filter((k) => !document?.secrets?.includes(k))
+    : Object.keys(changes).filter(
+        (k) => changes[k] !== null && !document?.secrets?.includes(k),
+      );
+  const removed = ready
+    ? document?.secrets?.filter((k) => !review?.secrets?.includes(k))
+    : Object.keys(changes).filter((k) => changes[k] === null);
+  const updated = ready
+    ? review?.updated
+    : Object.keys(changes).filter(
+        (k) => changes[k] !== null && document?.secrets?.includes(k),
+      );
+  const secretDiff = [
+    ...(added ?? []).map((k) => "+ " + k),
+    ...(removed ?? []).map((k) => "− " + k),
+    ...(updated ?? []).map((k) => "↻ " + k),
+  ];
+  const originalMounts = ready && document ? mountLines(document.files) : [];
+  const proposed = ready && doc ? mountLines(doc.files) : [];
+  const mountDiff = [
+    ...originalMounts.filter((m) => !proposed.includes(m)).map((m) => "− " + m),
+    ...proposed.filter((m) => !originalMounts.includes(m)).map((m) => "+ " + m),
+  ];
   const changed =
     !!doc &&
     !!document &&
-    (doc.env !== document.env ||
+    (Object.keys(changes).length > 0 ||
+      doc.env !== document.env ||
       doc.files.some((f, i) => f.text !== document.files[i]?.text));
   const actions = {
     import: t("接管", "Import"),
@@ -268,6 +644,22 @@ function Project({
     expired: t("结果未知", "Unknown"),
   };
   const details: Record<string, string> = {
+    stopped: t(
+      "项目含未运行的容器，仅支持查看。请按原方式启动后重新校验。",
+      "Stopped containers. Start the project before deployment.",
+    ),
+    secret: t(
+      "请在「敏感变量」中更新密钥。含受保护行的 YAML 只读。",
+      "Update secrets in the Secrets tab. Protected YAML is read-only.",
+    ),
+    mount: t(
+      "请使用项目子目录或命名卷。检查目录权限及创建选项，禁止越界路径和软链接。",
+      "Check directory permissions and creation options. Use project subdirectories or named volumes.",
+    ),
+    unsupported: t(
+      "此项目的配置暂不支持在线编辑。容器和文件均未修改。",
+      "Unsupported configuration. Files and containers are unchanged.",
+    ),
     drift: t(
       "文件、容器或项目路径已变化。核对服务器后重新接管。",
       "Files, containers or paths changed. Verify and re-import.",
@@ -296,13 +688,37 @@ function Project({
         base,
         op,
         target,
-        document: op === "preview" && !target ? doc : undefined,
+        document:
+          op === "preview" && !target && doc
+            ? {
+                files: doc.files,
+                env: doc.env
+                  .split("\n")
+                  .filter(
+                    (line) =>
+                      !Object.hasOwn(changes, line.split("=")[0].trim()),
+                  )
+                  .join("\n"),
+              }
+            : undefined,
+        secrets: op === "preview" && !target ? changes : undefined,
         preview: op === "deploy" ? ready?.id : undefined,
       });
       if (op === "preview") setPreview(result.id);
+      else {
+        setEdits(undefined);
+        setDraft(undefined);
+      }
       await query.refetch();
     } catch (e) {
-      if (!(e instanceof VerificationCancelled))
+      if (e instanceof Error && ["400", "422"].includes(e.message)) {
+        setError(
+          t(
+            "检查挂载与变量格式。敏感值请通过「敏感变量」输入。",
+            "Check mounts and variables. Use Secrets for sensitive values.",
+          ),
+        );
+      } else if (!(e instanceof VerificationCancelled))
         setError(
           t(
             "操作未确认。请刷新记录，核对版本及 Agent 状态。",
@@ -339,10 +755,10 @@ function Project({
   return (
     <>
       {confirmation}
-      <Card className="min-w-0">
+      <Card className="compose-workbench">
         <CardHeader>
           <div className="flex flex-wrap items-center gap-2">
-            <CardTitle>{name}</CardTitle>
+            <CardTitle className="break-all">{name}</CardTitle>
             {base && (
               <Badge variant="secondary">
                 {t("当前版本", "Current")} #{base}
@@ -367,8 +783,8 @@ function Project({
                 onClick={() =>
                   confirmAction(
                     t(
-                      "重新读取服务器文件作为新版本。未部署的编辑将丢失。",
-                      "Read server files into a new version and discard edits.",
+                      "重新读取并加密保存配置和 .env（含敏感变量）。未部署的编辑将丢失。",
+                      "Encrypt a new version including .env secrets and discard edits.",
                     ),
                     () => void run("import"),
                   )
@@ -380,8 +796,8 @@ function Project({
           </div>
           <CardDescription>
             {t(
-              "接管仅读取文件。请勿在 YAML 中填写密钥。环境文件仅支持已授权的普通变量，每行写入 KEY=value。",
-              "Import is read-only. Keep secrets out of YAML. In .env, use one approved public KEY=value per line.",
+              "普通变量在 .env 中编辑，密钥在「敏感变量」中管理。保存到草稿后，需预览并确认部署才会生效。",
+              "Edit public variables in .env and private values in Secrets. Preview and deploy to apply drafts.",
             )}
           </CardDescription>
         </CardHeader>
@@ -412,8 +828,8 @@ function Project({
                 </EmptyTitle>
                 <EmptyDescription>
                   {t(
-                    "保存初始版本，保留原容器和数据卷。",
-                    "Capture the initial version and preserve containers and volumes.",
+                    "加密保存配置和 .env（含敏感变量），保留原容器和数据卷。",
+                    "Encrypt the configuration and .env secrets. Preserve containers and volumes.",
                   )}
                 </EmptyDescription>
               </EmptyHeader>
@@ -423,81 +839,10 @@ function Project({
             </Empty>
           ) : (
             <>
-              <Tabs
-                defaultValue={doc.files[0].name}
-                key={base}
-                className="min-w-0 gap-3"
-              >
-                <div className="overflow-x-auto">
-                  <TabsList>
-                    {[...doc.files.map((f) => f.name), ".env"].map((n) => (
-                      <TabsTrigger key={n} value={n}>
-                        {n}
-                      </TabsTrigger>
-                    ))}
-                  </TabsList>
-                </div>
-                {[...doc.files, { name: ".env", text: doc.env }].map(
-                  (file, i) => (
-                    <TabsContent
-                      key={file.name}
-                      value={file.name}
-                      className={ready ? "grid gap-3 md:grid-cols-2" : ""}
-                    >
-                      {ready && document && (
-                        <div className="flex min-w-0 flex-col gap-2">
-                          <Badge variant="outline">
-                            {t("当前版本", "Current")} #{base}
-                          </Badge>
-                          <Textarea
-                            aria-label={
-                              t("当前文件 ", "Current file ") + file.name
-                            }
-                            className="h-80 field-sizing-fixed resize-y bg-muted font-mono text-sm leading-6"
-                            readOnly
-                            spellCheck={false}
-                            value={document.files[i]?.text ?? document.env}
-                          />
-                        </div>
-                      )}
-                      <div className="flex min-w-0 flex-col gap-2">
-                        {ready && (
-                          <Badge variant="secondary">
-                            {ready.target
-                              ? t("回滚版本 #", "Restore #") + ready.target
-                              : t("待部署", "Proposed")}
-                          </Badge>
-                        )}
-                        <Textarea
-                          aria-label={file.name}
-                          value={file.text}
-                          className="h-80 field-sizing-fixed resize-y font-mono text-sm leading-6"
-                          spellCheck={false}
-                          autoComplete="off"
-                          readOnly={busy || pending || !!ready?.target}
-                          onChange={(e) => {
-                            const text = e.target.value;
-                            edit(
-                              file.name === ".env"
-                                ? { ...doc, env: text }
-                                : {
-                                    ...doc,
-                                    files: doc.files.map((f, j) =>
-                                      i === j ? { ...f, text } : f,
-                                    ),
-                                  },
-                            );
-                          }}
-                        />
-                      </div>
-                    </TabsContent>
-                  ),
-                )}
-              </Tabs>
               {ready && (
-                <Alert>
-                  <FileCheck2 />
-                  <AlertDescription>
+                <Alert className="border-emerald-200 bg-emerald-50/50">
+                  <FileCheck2 className="text-emerald-700" />
+                  <AlertDescription className="grid min-w-0 gap-1 wrap-anywhere">
                     {ready.target
                       ? t("回滚到版本 ", "Restore version ") +
                         "#" +
@@ -505,15 +850,79 @@ function Project({
                         " · "
                       : t("校验通过 · ", "Validated · ")}
                     {impact}
+                    {!!mountDiff.length && (
+                      <>
+                        <strong>
+                          {t(
+                            "挂载变更 · 不迁移数据",
+                            "Mount changes · no data migration",
+                          )}
+                        </strong>
+                        {mountDiff.map((m, i) => (
+                          <code className="break-all" key={i}>
+                            {m}
+                          </code>
+                        ))}
+                      </>
+                    )}
+                    {!!secretDiff.length && (
+                      <strong>
+                        {t("敏感变量", "Secrets")} · {secretDiff.join("  ")}
+                      </strong>
+                    )}
                   </AlertDescription>
                 </Alert>
               )}
-              <div className="flex flex-wrap justify-end gap-2">
+              <ComposeFiles
+                key={base}
+                zh={zh}
+                doc={doc}
+                baseline={document ?? undefined}
+                labels={
+                  ready
+                    ? [
+                        t("当前文件", "Current file"),
+                        ready.target
+                          ? t("回滚版本 #", "Restore #") + ready.target
+                          : t("待部署文件", "Proposed"),
+                      ]
+                    : undefined
+                }
+                disabled={disabled}
+                publicKey={query.data?.input_key}
+                directory={(request) =>
+                  write("config/composeaction", {
+                    ...context,
+                    base,
+                    op: "directory",
+                    request,
+                  })
+                }
+                changes={
+                  ready
+                    ? Object.fromEntries([
+                        ...(removed ?? []).map((k) => [k, null]),
+                        ...[...(added ?? []), ...(updated ?? [])].map((k) => [
+                          k,
+                          "",
+                        ]),
+                      ])
+                    : changes
+                }
+                onChange={edit}
+                onSecrets={(next) => {
+                  setEdits({ base: base ?? null, changes: next });
+                  setPreview(undefined);
+                  setError("");
+                }}
+              />
+              <div className="compose-actions">
                 <Button
                   variant="ghost"
                   disabled={busy || (!changed && !preview)}
                   onClick={() => {
                     setDraft(undefined);
+                    setEdits(undefined);
                     setPreview(undefined);
                   }}
                 >
@@ -521,14 +930,26 @@ function Project({
                     ? t("取消回滚", "Cancel rollback")
                     : t("放弃编辑", "Discard")}
                 </Button>
-                <Button
-                  variant="outline"
-                  disabled={disabled || !changed || !!ready}
-                  onClick={() => void run("preview")}
-                >
-                  <FileCheck2 data-icon="inline-start" />
-                  {t("校验并预览", "Validate & preview")}
-                </Button>
+                {ready ? (
+                  !ready.target && (
+                    <Button
+                      variant="outline"
+                      disabled={disabled}
+                      onClick={() => setPreview(undefined)}
+                    >
+                      {t("继续编辑", "Edit draft")}
+                    </Button>
+                  )
+                ) : (
+                  <Button
+                    variant="outline"
+                    disabled={disabled || !changed}
+                    onClick={() => void run("preview")}
+                  >
+                    <FileCheck2 data-icon="inline-start" />
+                    {t("校验并预览", "Validate & preview")}
+                  </Button>
+                )}
                 <Button
                   disabled={disabled || !ready}
                   onClick={() =>
@@ -543,6 +964,19 @@ function Project({
                           : t("部署预览 #", "Deploy preview #") + ready.id) +
                         "\n" +
                         impact +
+                        (mountDiff.length
+                          ? "\n" +
+                            t(
+                              "挂载将切换，原数据不会迁移。",
+                              "Mounts will change. Data will not move.",
+                            )
+                          : "") +
+                        (secretDiff.length
+                          ? "\n" +
+                            t("敏感变量", "Secrets") +
+                            " · " +
+                            secretDiff.join("  ")
+                          : "") +
                         "\n" +
                         t(
                           "受影响服务可能短暂中断。数据卷不会回滚。",
@@ -569,12 +1003,12 @@ function Project({
         <Card className="min-w-0">
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
-              <History />
+              <History className="size-5 text-primary" />
               {t("版本与执行记录", "Versions and activity")}
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <Table>
+            <Table className="compose-history">
               <TableHeader>
                 <TableRow>
                   {[

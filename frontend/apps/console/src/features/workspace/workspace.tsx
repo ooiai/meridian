@@ -100,11 +100,20 @@ function WorkspaceMenuItem({
   disabled?: boolean;
   onClick: () => void;
 }) {
-  const { isMobile, state, setOpenMobile } = useSidebar();
+  const { isMobile, state, openMobile, setOpenMobile } = useSidebar();
+  const item = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!active || (isMobile && !openMobile)) return;
+    const frame = requestAnimationFrame(() =>
+      item.current?.scrollIntoView({ block: "nearest" }),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [active, isMobile, openMobile]);
   return (
     <SidebarMenuItem>
       <SidebarMenuButton
         className="h-10 gap-3 px-3"
+        ref={item}
         isActive={active}
         aria-current={active ? "page" : undefined}
         disabled={disabled}
@@ -528,7 +537,7 @@ export function Workspace(props: Props) {
           <SidebarHeader className="flex-row items-center justify-between px-5 py-5 group-data-[collapsible=icon]:px-2">
             <Brand />
             <SidebarTrigger
-              className="md:hidden"
+              className="lg:hidden"
               aria-label={lang === "zh" ? "关闭侧边栏" : "Close sidebar"}
             />
           </SidebarHeader>
@@ -592,7 +601,7 @@ export function Workspace(props: Props) {
             })}
           </SidebarContent>
           <SidebarFooter className="px-3 pb-4 group-data-[collapsible=icon]:px-2">
-            <SidebarMenu className="gap-1">
+            <SidebarMenu className="account-tools gap-1">
               <WorkspaceMenuItem
                 icon={LockKeyhole}
                 label={lang === "zh" ? "修改密码" : "Change password"}
@@ -700,7 +709,7 @@ export function Workspace(props: Props) {
             </AlertDescription>
           </Alert>
         )}
-        <header className="workspace-bar">
+        <header className="workspace-bar" data-global={global}>
           <SidebarTrigger
             aria-label={lang === "zh" ? "切换侧边栏" : "Toggle sidebar"}
           />
@@ -719,18 +728,15 @@ export function Workspace(props: Props) {
               </BreadcrumbItem>
             </BreadcrumbList>
           </Breadcrumb>
-          <ScopePicker
-            key={[s.deployment, s.login, s.csrf.slice(0, 8)].join("/")}
-            items={s.items}
-            target={target}
-            lang={lang}
-            onSelect={(id) =>
-              switchTo(
-                id,
-                !target ? "overview" : global ? "current" : props.tab,
-              )
-            }
-          />
+          {!global && (
+            <ScopePicker
+              key={[s.deployment, s.login, s.csrf.slice(0, 8)].join("/")}
+              items={s.items}
+              target={target}
+              lang={lang}
+              onSelect={(id) => switchTo(id, !target ? "overview" : props.tab)}
+            />
+          )}
         </header>
         <ProtectedWrites
           key={JSON.stringify([key, props.tab, props.detail])}

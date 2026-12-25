@@ -1,3 +1,5 @@
+import { ScopeSummary } from "./scope-picker";
+import { ConfigDiff } from "./config-diff";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type Target } from "@/shared/api";
@@ -29,13 +31,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/shared/ui/select";
-import {
-  Item,
-  ItemGroup,
-  ItemContent,
-  ItemDescription,
-  ItemTitle,
-} from "@/shared/ui/item";
+import { Item, ItemGroup, ItemContent, ItemTitle } from "@/shared/ui/item";
 import { Spinner } from "@/shared/ui/spinner";
 import { failureText } from "./messages";
 
@@ -123,7 +119,7 @@ export function EnvironmentSync({
           {label}
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
+      <DialogContent className="config-dialog">
         <DialogHeader>
           <DialogTitle>{label}</DialogTitle>
           <DialogDescription>
@@ -196,15 +192,7 @@ export function EnvironmentSync({
               </Select>
               <FieldDescription>
                 {t("目标", "Target")} ·{" "}
-                {[
-                  target.project,
-                  target.environment,
-                  target.application,
-                  target.cluster,
-                ].join(" / ")}{" "}
-                {target.production && (
-                  <Badge variant="destructive">{t("生产", "Production")}</Badge>
-                )}
+                <ScopeSummary target={target} zh={zh} />
               </FieldDescription>
             </Field>
             {source &&
@@ -238,7 +226,18 @@ export function EnvironmentSync({
                         )}
                       </FieldError>
                     )}
-                    <ItemGroup className="gap-2">
+                    <ConfigDiff
+                      zh={zh}
+                      labels={[t("目标值", "Target"), t("来源值", "Source")]}
+                      changes={data.items.map(
+                        ({ path, before, after, missing }) => ({
+                          path,
+                          before: missing ? undefined : before,
+                          after,
+                        }),
+                      )}
+                    />
+                    <ItemGroup className="max-h-60 gap-2 overflow-y-auto">
                       {data.items.map((item) => {
                         const blocked =
                           item.mismatch || (item.new && (!managed || !admin));
@@ -278,12 +277,6 @@ export function EnvironmentSync({
                                   )
                                 )}
                               </ItemTitle>
-                              <ItemDescription className="line-clamp-none wrap-anywhere">
-                                {item.missing
-                                  ? "—"
-                                  : JSON.stringify(item.before)}{" "}
-                                → {JSON.stringify(item.after)}
-                              </ItemDescription>
                             </ItemContent>
                           </Item>
                         );

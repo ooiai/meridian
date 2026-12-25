@@ -16,22 +16,7 @@ import { Empty, EmptyTitle } from "@/shared/ui/empty";
 import { FieldGroup, Field, FieldLabel } from "@/shared/ui/field";
 import { Input } from "@/shared/ui/input";
 import { Spinner } from "@/shared/ui/spinner";
-import {
-  Table,
-  TableHeader,
-  TableRow,
-  TableHead,
-  TableCell,
-  TableBody,
-} from "@/shared/ui/table";
-
-type Change = {
-  path: string;
-  kind: "added" | "removed" | "changed";
-  redacted?: boolean;
-  before?: unknown;
-  after?: unknown;
-};
+import { ConfigDiff, type Change } from "./config-diff";
 
 export function VersionComparison({
   pair,
@@ -73,52 +58,9 @@ export function VersionComparison({
     gcTime: 0,
   });
   const data = query.data;
-  const kinds = {
-    added: t("新增", "Added"),
-    removed: t("移除", "Removed"),
-    changed: t("修改", "Changed"),
-  };
-  const rows: Change[] = data
-    ? [
-        ...data.changes,
-        ...data.structure.map((rule): Change => {
-          const onlyChanged = (value: unknown, other: unknown) => {
-            if (value === null) return undefined;
-            if (typeof value !== "object") return value;
-            const entries = Object.entries(value).filter(
-              ([key, v]) =>
-                other == null ||
-                JSON.stringify(v) !==
-                  JSON.stringify((other as Record<string, unknown>)[key]),
-            );
-            return Object.fromEntries(entries);
-          };
-          return {
-            path: rule.path + t(" · 规则", " · Rule"),
-            kind:
-              rule.before === null
-                ? "added"
-                : rule.after === null
-                  ? "removed"
-                  : "changed",
-            before: onlyChanged(rule.before, rule.after),
-            after: onlyChanged(rule.after, rule.before),
-          };
-        }),
-      ]
-    : [];
-  function value(row: Change, side: "before" | "after") {
-    if (row.kind === (side === "before" ? "added" : "removed")) return "—";
-    if (row.redacted) return t("已隐藏", "Hidden");
-    return (
-      <code className="whitespace-pre-wrap wrap-anywhere">
-        {JSON.stringify(row[side], null, 2)}
-      </code>
-    );
-  }
   return (
     <Dialog open onOpenChange={close}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-3xl">
+      <DialogContent className="config-dialog">
         <DialogHeader>
           <DialogTitle>{t("版本对比", "Compare releases")}</DialogTitle>
           <DialogDescription>
@@ -218,42 +160,13 @@ export function VersionComparison({
                   {t("结构变更", "Rule changes")} {data.structure.length}
                 </Badge>
               </div>
-              {rows.length ? (
-                <Table className="table-fixed max-sm:[&_td]:px-2 max-sm:[&_th]:px-2">
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>{t("字段", "Field")}</TableHead>
-                      <TableHead>v{versions[0]}</TableHead>
-                      <TableHead>v{versions[1]}</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {rows.map((r) => (
-                      <TableRow key={r.path}>
-                        <TableCell className="whitespace-normal wrap-anywhere">
-                          <div className="grid gap-1">
-                            <Badge
-                              variant={
-                                r.kind === "removed"
-                                  ? "destructive"
-                                  : "secondary"
-                              }
-                            >
-                              {kinds[r.kind]}
-                            </Badge>
-                            {r.path}
-                          </div>
-                        </TableCell>
-                        <TableCell className="whitespace-normal">
-                          {value(r, "before")}
-                        </TableCell>
-                        <TableCell className="whitespace-normal">
-                          {value(r, "after")}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
+              {data.changes.length || data.structure.length ? (
+                <ConfigDiff
+                  zh={zh}
+                  labels={[`v${versions[0]}`, `v${versions[1]}`]}
+                  changes={data.changes}
+                  structure={data.structure}
+                />
               ) : (
                 <Empty>
                   <EmptyTitle>

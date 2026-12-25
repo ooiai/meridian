@@ -1,3 +1,4 @@
+import { scopeMessage, ScopeSummary } from "./scope-picker";
 import { useState, type FormEvent } from "react";
 import { Download, RefreshCw } from "lucide-react";
 import { useWrite } from "./protected-writes";
@@ -69,12 +70,6 @@ export function CredentialDialog({
     : rotate
       ? t("轮换凭据", "Rotate credential")
       : t("签发凭据", "Issue credential");
-  const scope = [
-    target.project,
-    target.environment,
-    target.application,
-    target.cluster,
-  ].join(" / ");
   const secure = automatic || (window.isSecureContext && !!crypto.subtle);
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -82,24 +77,27 @@ export function CredentialDialog({
     const instance = String(form.get("instance"));
     const hours = Number(form.get("hours"));
     confirmAction(
-      [
-        scope,
-        instance + " · " + hours + t(" 小时", " hours"),
-        automatic
-          ? t(
-              "实例将生成新密钥并验证配置读取。收到新凭据心跳后，系统自动撤销旧凭据。",
-              "The instance generates a key and verifies configuration access. A heartbeat with the new key retires the old one.",
-            )
-          : rotate
+      scopeMessage(
+        target,
+        zh,
+        [
+          instance + " · " + hours + t(" 小时", " hours"),
+          automatic
             ? t(
-                "旧凭据仍有效。请先部署新文件，核验实例心跳后撤销旧凭据。",
-                "Keep the previous key until the new file is deployed and heartbeats are verified.",
+                "实例将生成新密钥并验证配置读取。收到新凭据心跳后，系统自动撤销旧凭据。",
+                "The instance generates a key and verifies configuration access. A heartbeat with the new key retires the old one.",
               )
-            : t(
-                "请妥善保存下载的文件，关闭后无法重新下载。",
-                "Keep the downloaded file safe. It cannot be downloaded again.",
-              ),
-      ].join("\n"),
+            : rotate
+              ? t(
+                  "旧凭据仍有效。请先部署新文件，核验实例心跳后撤销旧凭据。",
+                  "Keep the previous key until the new file is deployed and heartbeats are verified.",
+                )
+              : t(
+                  "请妥善保存下载的文件，关闭后无法重新下载。",
+                  "Keep the downloaded file safe. It cannot be downloaded again.",
+                ),
+        ].join("\n"),
+      ),
       async () => {
         setBusy(true);
         setError("");
@@ -172,8 +170,9 @@ export function CredentialDialog({
       >
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
-          <DialogDescription className="wrap-anywhere">
-            {deployment} · {scope}
+          <DialogDescription className="flex flex-wrap items-center gap-x-3 gap-y-1 wrap-anywhere">
+            {deployment}
+            <ScopeSummary target={target} zh={zh} />
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={submit} className="flex flex-col gap-5">

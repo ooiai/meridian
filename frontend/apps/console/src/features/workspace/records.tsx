@@ -1,3 +1,4 @@
+import { CodeEditor } from "@/shared/code-editor";
 import type { ReactNode } from "react";
 import { ChevronRight, Clock3, Search, SearchX, X } from "lucide-react";
 import type { Page, PanelTab } from "@/shared/api";
@@ -260,7 +261,16 @@ export function Records({
   function detail(key: string, value: unknown) {
     if (Array.isArray(value)) return value.join("\n") || "—";
     if (key === "event") return label(String(value));
-    if (typeof value === "object") return JSON.stringify(value, null, 2);
+    if (value !== null && typeof value === "object")
+      return (
+        <CodeEditor
+          zh={zh}
+          format="json"
+          name={label(key)}
+          text={JSON.stringify(value, null, 2)}
+          readOnly
+        />
+      );
     return String(value);
   }
 
@@ -470,7 +480,7 @@ export function Records({
                 <ChevronRight data-icon="inline-end" />
               </Button>
             </DialogTrigger>
-            <DialogContent className="max-h-[85dvh] overflow-y-auto wrap-anywhere">
+            <DialogContent className="max-h-[85dvh] overflow-y-auto wrap-anywhere sm:max-w-2xl">
               <DialogHeader>
                 <DialogTitle>
                   {instance
@@ -566,7 +576,7 @@ export function Records({
       </CardHeader>
       <CardContent className="@container/records px-0">
         {rows.length ? (
-          <Table className="records">
+          <Table className="records" data-records={tab}>
             <TableHeader>
               <TableRow>
                 {columns[tab].map((k) => (
@@ -589,7 +599,7 @@ export function Records({
                   }
                 >
                   {columns[tab].map((k) => (
-                    <TableCell key={k} data-label={label(k)}>
+                    <TableCell key={k} data-column={k} data-label={label(k)}>
                       {cell(row, k)}
                     </TableCell>
                   ))}

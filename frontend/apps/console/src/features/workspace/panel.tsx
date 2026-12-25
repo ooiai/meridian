@@ -1,3 +1,6 @@
+import { PageHeader, MoreActions, PageSkeleton } from "./page-header";
+import { scopeMessage, ScopeSummary } from "./scope-picker";
+import { ConfigDiff, previewChanges } from "./config-diff";
 import { DeliveryFooter, PlanStatus, type Strategy } from "./delivery";
 import { EnvironmentSync } from "./environment-sync";
 import { EnrollmentDialog } from "./enrollment-dialog";
@@ -68,14 +71,12 @@ import {
   Upload,
   Download,
   FolderPlus,
-  RotateCw,
   GitBranch,
   FileCode2,
   Clock3,
   PencilLine,
   ChevronLeft,
   ChevronRight,
-  Minus,
   Plus,
 } from "lucide-react";
 import {
@@ -87,7 +88,7 @@ import {
 } from "../../shared/api";
 import { labels, failureText, problemText } from "./messages";
 import { Tabs, TabsList, TabsTrigger } from "@/shared/ui/tabs";
-import { tabs, descriptions } from "./navigation";
+import { descriptions } from "./navigation";
 import type { PanelTab } from "../../shared/api";
 type Edit = {
   delivery?: { strategy: Strategy };
@@ -99,34 +100,6 @@ type Edit = {
   request_id: string;
   rollback_of?: string;
 };
-function ChangeDiff({
-  path,
-  before,
-  after,
-}: {
-  path: string;
-  before?: string;
-  after?: string;
-}) {
-  return (
-    <Item variant="outline" className="diff">
-      <ItemContent className="min-w-0">
-        <ItemTitle className="line-clamp-none">
-          <code>{path}</code>
-        </ItemTitle>
-        <del>
-          <Minus aria-hidden size={15} />
-          {before ?? "—"}
-        </del>
-        <ins>
-          <Plus aria-hidden size={15} />
-          {after ?? "—"}
-        </ins>
-      </ItemContent>
-    </Item>
-  );
-}
-
 export function Panel({
   target,
   sources,
@@ -331,25 +304,25 @@ export function Panel({
   }
   if (!access || data.isError)
     return (
-      <Alert variant="destructive">
-        <AlertDescription>
-          {t.failure}
-          {access && (
-            <Button variant="outline" disabled={refreshing} onClick={refresh}>
-              {zh ? "重试" : "Retry"}
-            </Button>
-          )}
-        </AlertDescription>
-      </Alert>
+      <section className="workspace-panel">
+        <Alert variant="destructive">
+          <AlertDescription>
+            {t.failure}
+            {access && (
+              <Button variant="outline" disabled={refreshing} onClick={refresh}>
+                {zh ? "重试" : "Retry"}
+              </Button>
+            )}
+          </AlertDescription>
+        </Alert>
+      </section>
     );
-  if (!page)
-    return <Spinner className="mx-auto my-10" aria-label={t.loading} />;
+  if (!page) return <PageSkeleton />;
   const successor =
     rotation && page.items?.find((row) => row.key === rotation.next);
   const predecessor =
     rotation && page.items?.find((row) => row.key === rotation.old);
   const section = tab === "schema" ? "current" : tab;
-  const title = tabs.find((x) => x[0] === section)!;
   const note = opinion.id === page.pending ? opinion.text : "";
   const voting = page.review && (!page.plan || page.plan.state === "review");
   const decision = (approve: boolean) =>
@@ -444,14 +417,8 @@ export function Panel({
     recordAction = (row: Record<string, unknown>) => {
       if (row.revoked || Date.parse(String(row.expires)) <= Date.now())
         return null;
-      const description = [
-        target.project,
-        target.environment,
-        target.application,
-        target.cluster,
-        row.instance,
-        row.key,
-      ].join(" / ");
+      const description = (warning: string) =>
+        scopeMessage(target, zh, [row.instance, row.key].join(" / ") + warning);
       return (
         <div className="flex flex-wrap gap-2 justify-end">
           {row.pickup_until != null && row.pending === "switching" && (
@@ -461,10 +428,11 @@ export function Panel({
               disabled={busy}
               onClick={() =>
                 confirmAction(
-                  description +
-                    (zh
+                  description(
+                    zh
                       ? "\n取消这次自动轮换？当前凭据不受影响。"
-                      : "\nCancel this request? The current key remains valid."),
+                      : "\nCancel this request? The current key remains valid.",
+                  ),
                   () =>
                     act("cancelrotation", {
                       deployment,
@@ -509,8 +477,8 @@ export function Panel({
             disabled={busy}
             onClick={() =>
               confirmAction(
-                description +
-                  (row.pending
+                description(
+                  row.pending
                     ? zh
                       ? "\n自动轮换尚未完成。撤销旧凭据也会撤销待确认的新凭据，实例可能停止同步。仅在紧急情况下操作。"
                       : "\nRotation is pending. Revoking the old key also revokes its pending replacement and can stop synchronization."
@@ -520,7 +488,8 @@ export function Panel({
                         : "\nInstances using this key will stop syncing."
                       : zh
                         ? "\n撤销后，使用此凭据的实例将无法继续同步。手动轮换时，请在“运行实例 → 查看详情”核对新凭据 ID，确认心跳正常并再等 35 秒，让旧请求结束。"
-                        : "\nInstances using this key will stop syncing. For rotation, verify the new key ID and heartbeat in Instances → View details, then allow 35 seconds for old requests to finish."),
+                        : "\nInstances using this key will stop syncing. For rotation, verify the new key ID and heartbeat in Instances → View details, then allow 35 seconds for old requests to finish.",
+                ),
                 () =>
                   act("revoke", {
                     op: "revoke",
@@ -651,70 +620,54 @@ export function Panel({
           }}
         />
       )}
-      <div className="title flex-wrap">
-        <div className="grid gap-1">
-          <h1>{title[zh ? 1 : 2]}</h1>
-          <p className="text-sm text-muted-foreground">
-            {descriptions[section][zh ? 0 : 1]}
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {tab === "clients" && target.capabilities.includes("issue") && (
-            <EnrollmentDialog
+      <PageHeader
+        section={section}
+        zh={zh}
+        description={descriptions[section][zh ? 0 : 1]}
+        refreshing={busy || refreshing}
+        onRefresh={() => {
+          if (base === undefined && !sourceDirty) refresh();
+          else
+            confirmAction(t.abandon, () => {
+              reset();
+              refresh();
+            });
+        }}
+      >
+        {tab === "clients" && target.capabilities.includes("issue") && (
+          <EnrollmentDialog
+            target={target}
+            deployment={deployment}
+            zh={zh}
+            page={page}
+            refresh={() => data.refetch()}
+          />
+        )}
+        {tab === "clients" &&
+          page.renewal &&
+          target.capabilities.includes("issue") && (
+            <RenewalPolicy
+              policy={page.renewal}
               target={target}
-              deployment={deployment}
               zh={zh}
-              page={page}
+              deployment={deployment}
               refresh={() => data.refetch()}
             />
           )}
-          {tab === "clients" &&
-            page.renewal &&
-            target.capabilities.includes("issue") && (
-              <RenewalPolicy
-                policy={page.renewal}
-                target={target}
-                zh={zh}
-                deployment={deployment}
-                refresh={() => data.refetch()}
-              />
-            )}
-          {tab === "audit" && (
-            <AuditFilters zh={zh} value={filters} apply={applyFilters} />
-          )}
-          {tab === "clients" && target.capabilities.includes("issue") && (
-            <Button
-              size="lg"
-              disabled={busy}
-              onClick={() => setCredential({ op: "issue" })}
-            >
-              <KeyRound data-icon="inline-start" />
-              {zh ? "签发凭据" : "Issue credential"}
-            </Button>
-          )}
+        {tab === "audit" && (
+          <AuditFilters zh={zh} value={filters} apply={applyFilters} />
+        )}
+        {tab === "clients" && target.capabilities.includes("issue") && (
           <Button
-            variant="outline"
             size="lg"
-            aria-label={lang === "zh" ? "刷新" : "Refresh"}
-            disabled={busy || refreshing}
-            onClick={() => {
-              if (base === undefined && !sourceDirty) refresh();
-              else
-                confirmAction(t.abandon, () => {
-                  reset();
-                  refresh();
-                });
-            }}
+            disabled={busy}
+            onClick={() => setCredential({ op: "issue" })}
           >
-            {refreshing ? (
-              <Spinner data-icon="inline-start" />
-            ) : (
-              <RotateCw data-icon="inline-start" />
-            )}
-            {lang === "zh" ? "刷新" : "Refresh"}
+            <KeyRound data-icon="inline-start" />
+            {zh ? "签发凭据" : "Issue credential"}
           </Button>
-        </div>
-      </div>
+        )}
+      </PageHeader>
       {compare && (
         <VersionComparison
           pair={compare}
@@ -809,7 +762,7 @@ export function Panel({
           </AlertDescription>
         </Alert>
       )}
-      <ItemGroup className="facts">
+      <ItemGroup className="facts panel-facts">
         {facts.map(({ label, icon: Icon, value }) => (
           <Item key={label} role="listitem">
             <ItemMedia>
@@ -843,66 +796,68 @@ export function Panel({
         </Tabs>
       )}
       {(view === "current" || (tab === "schema" && admin && tooling)) && (
-        <div className="flex flex-wrap items-center gap-2">
-          {view === "current" && canWrite && (
-            <EnvironmentSync
-              sources={sources}
-              target={target}
-              zh={zh}
-              admin={admin}
-              csrf={csrf}
-              deployment={deployment}
-              scopeKey={scopeKey}
-              current={page.current}
-              disabled={editing}
-              preview={(payload) => void act("preview", payload)}
-            />
-          )}
+        <div className="config-actions flex flex-wrap items-center gap-2">
           {tooling && admin && (
-            <>
-              <Button
-                disabled={editing}
-                onClick={() => openTool({ kind: "field" })}
-              >
-                <Plus data-icon="inline-start" />
-                {zh ? "新增字段" : "Add field"}
-              </Button>
-              <Button
-                disabled={editing}
-                variant="outline"
-                onClick={() => openTool({ kind: "field", group: "+" })}
-              >
-                <FolderPlus data-icon="inline-start" />
-                {zh ? "新增配置集" : "Add group"}
-              </Button>
-              {view === "current" &&
-                page.field_order &&
-                (groups.length > 1 || groups[0]?.names.length > 1) && (
-                  <FieldOrder
-                    groups={groups}
-                    paths={page.field_order}
-                    zh={zh}
-                    disabled={editing || !!candidate}
-                    save={async (expected_order, field_order) => {
-                      await write("config/reorder", {
-                        deployment,
-                        scope: target.scope,
-                        cluster_id: cid,
-                        expected_order,
-                        field_order,
-                      });
-                      await cache.invalidateQueries({
-                        queryKey: ["config", scopeKey],
-                      });
-                    }}
-                  />
-                )}
-            </>
+            <Button
+              disabled={editing}
+              onClick={() => openTool({ kind: "field" })}
+            >
+              <Plus data-icon="inline-start" />
+              {zh ? "新增字段" : "Add field"}
+            </Button>
           )}
-          {tab === "current" && (
-            <>
-              {tooling && (
-                <>
+          <MoreActions zh={zh}>
+            {view === "current" && canWrite && (
+              <EnvironmentSync
+                sources={sources}
+                target={target}
+                zh={zh}
+                admin={admin}
+                csrf={csrf}
+                deployment={deployment}
+                scopeKey={scopeKey}
+                current={page.current}
+                disabled={editing}
+                preview={(payload) => void act("preview", payload)}
+              />
+            )}
+            {tooling && admin && (
+              <>
+                <Button
+                  disabled={editing}
+                  variant="outline"
+                  onClick={() => openTool({ kind: "field", group: "+" })}
+                >
+                  <FolderPlus data-icon="inline-start" />
+                  {zh ? "新增配置集" : "Add group"}
+                </Button>
+                {view === "current" &&
+                  page.field_order &&
+                  (groups.length > 1 || groups[0]?.names.length > 1) && (
+                    <FieldOrder
+                      groups={groups}
+                      paths={page.field_order}
+                      zh={zh}
+                      disabled={editing || !!candidate}
+                      save={async (expected_order, field_order) => {
+                        await write("config/reorder", {
+                          deployment,
+                          scope: target.scope,
+                          cluster_id: cid,
+                          expected_order,
+                          field_order,
+                        });
+                        await cache.invalidateQueries({
+                          queryKey: ["config", scopeKey],
+                        });
+                      }}
+                    />
+                  )}
+              </>
+            )}
+            {tab === "current" && (
+              <>
+                {tooling && (
                   <Button
                     variant="outline"
                     disabled={editing}
@@ -911,26 +866,26 @@ export function Panel({
                     <Upload data-icon="inline-start" />
                     {zh ? "导入配置" : "Import configuration"}
                   </Button>
-                </>
-              )}
-              <Button
-                variant="outline"
-                disabled={busy || !page.current}
-                onClick={() => openTool({ kind: "export" })}
-              >
-                <Download data-icon="inline-start" />
-                {zh ? "导出配置" : "Export configuration"}
-              </Button>
-              {base !== undefined && tooling && (
+                )}
                 <Button
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={() => confirmAction(t.abandon, reset)}
+                  variant="outline"
+                  disabled={busy || !page.current}
+                  onClick={() => openTool({ kind: "export" })}
                 >
-                  {zh ? "撤销表单修改" : "Discard form edits"}
+                  <Download data-icon="inline-start" />
+                  {zh ? "导出配置" : "Export configuration"}
                 </Button>
-              )}
-            </>
+              </>
+            )}
+          </MoreActions>
+          {tab === "current" && base !== undefined && tooling && (
+            <Button
+              variant="ghost"
+              disabled={busy}
+              onClick={() => confirmAction(t.abandon, reset)}
+            >
+              {zh ? "撤销表单修改" : "Discard form edits"}
+            </Button>
           )}
         </div>
       )}
@@ -971,14 +926,11 @@ export function Panel({
             </CardTitle>
           </CardHeader>
           <CardContent className="flex flex-col gap-3 wrap-anywhere">
-            <FieldDescription>
-              {[
-                target.project,
-                target.environment,
-                target.application,
-                target.cluster,
-              ].join(" / ")}{" "}
-              · {page.proposed.author} · {localTime(page.proposed.time)}
+            <FieldDescription className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <ScopeSummary target={target} zh={zh} />
+              <span>
+                {page.proposed.author} · {localTime(page.proposed.time)}
+              </span>
             </FieldDescription>
             <p>{page.proposed.reason}</p>
             {page.plan && (
@@ -1021,29 +973,14 @@ export function Panel({
               )}
             </FieldDescription>
             <StructureSummary changes={page.proposed.structure} zh={zh} />
-            <ItemGroup className="gap-2">
-              {page.proposed.changes.map((change) =>
-                change.redacted ? (
-                  <Item key={change.path} variant="outline">
-                    <ItemContent>
-                      <ItemTitle>{change.path}</ItemTitle>
-                      <ItemDescription>
-                        {zh
-                          ? "受保护字段已变更，内容已脱敏"
-                          : "Protected field changed. Values hidden."}
-                      </ItemDescription>
-                    </ItemContent>
-                  </Item>
-                ) : (
-                  <ChangeDiff
-                    key={change.path}
-                    path={change.path}
-                    before={JSON.stringify(change.before)}
-                    after={JSON.stringify(change.after)}
-                  />
-                ),
-              )}
-            </ItemGroup>
+            <ConfigDiff
+              zh={zh}
+              labels={
+                zh ? ["当前版本", "待激活版本"] : ["Current", "Candidate"]
+              }
+              changes={page.proposed.changes}
+              structure={page.proposed.structure}
+            />
           </CardContent>
           {view === "current" &&
             page.pending &&
@@ -1217,8 +1154,21 @@ export function Panel({
             }}
           />
           {canWrite && (
-            <Card className="publish-bar" size="sm">
+            <Card
+              data-dirty={base !== undefined}
+              className="publish-bar"
+              size="sm"
+            >
               <CardContent className="flex items-center gap-3">
+                {base !== undefined && (
+                  <Badge variant="secondary" className="max-sm:hidden">
+                    {Object.values(changes).reduce(
+                      (n, fields) => n + Object.keys(fields).length,
+                      0,
+                    )}{" "}
+                    {zh ? "项修改" : "changes"}
+                  </Badge>
+                )}
                 <InputGroup>
                   <InputGroupInput
                     aria-label={t.reason}
@@ -1305,7 +1255,11 @@ export function Panel({
       {(tool || candidate) && (
         <Dialog open onOpenChange={back}>
           <DialogContent
-            className="max-h-[85dvh] overflow-y-auto wrap-anywhere sm:max-w-xl"
+            className={
+              !candidate && tool?.kind === "field"
+                ? "max-h-[85dvh] overflow-y-auto wrap-anywhere sm:max-w-xl"
+                : "config-dialog"
+            }
             showCloseButton={false}
             onInteractOutside={(e) => e.preventDefault()}
           >
@@ -1359,12 +1313,7 @@ export function Panel({
                     />
                   </DialogTitle>
                   <DialogDescription>
-                    {[
-                      target.project,
-                      target.environment,
-                      target.application,
-                      target.cluster,
-                    ].join(" / ")}
+                    <ScopeSummary target={target} zh={zh} />
                   </DialogDescription>
                 </DialogHeader>
                 <p>
@@ -1396,39 +1345,14 @@ export function Panel({
                   changes={candidate.result.structure}
                   zh={zh}
                 />
-                {candidate.result.paths
-                  .filter((path) => path.includes("."))
-                  .map((path) => {
-                    const [set, k] = path.split(".");
-                    const secret = candidate.result.secrets?.[set]?.[k];
-                    if (
-                      !secret &&
-                      candidate.result.before[set]?.[k] ===
-                        candidate.result.after[set]?.[k]
-                    )
-                      return null;
-                    return (
-                      <ChangeDiff
-                        key={path}
-                        path={path}
-                        before={
-                          secret
-                            ? (page.secrets?.[set]?.[k]?.destination ?? "••••")
-                            : JSON.stringify(candidate.result.before[set]?.[k])
-                        }
-                        after={
-                          secret
-                            ? (secret.destination ??
-                              (secret.configured
-                                ? lang === "zh"
-                                  ? "已替换（隐藏）"
-                                  : "Replaced (hidden)"
-                                : "null"))
-                            : JSON.stringify(candidate.result.after[set]?.[k])
-                        }
-                      />
-                    );
-                  })}
+                <ConfigDiff
+                  zh={zh}
+                  labels={
+                    zh ? ["当前版本", "待发布版本"] : ["Current", "Proposed"]
+                  }
+                  changes={previewChanges(candidate.result, page.secrets)}
+                  structure={candidate.result.structure}
+                />
                 {message && (
                   <Alert variant="destructive">
                     <AlertDescription>{message}</AlertDescription>

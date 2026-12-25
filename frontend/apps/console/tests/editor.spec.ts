@@ -1,3 +1,4 @@
+import { code, replaceCode } from "./code-editor";
 import { test, expect } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
@@ -50,7 +51,7 @@ test("isolated visual structure, dynamic releases, imports, downloads and delete
       mimeType: "text/plain",
       buffer: Buffer.from(body),
     });
-    await expect(dialog.getByLabel("配置文本")).toHaveValue(body);
+    await expect.poll(() => code(dialog.getByLabel("配置文本"))).toBe(body);
   }
   await page.goto(origin!);
   await page.getByLabel("账号").fill("developer");
@@ -74,11 +75,13 @@ test("isolated visual structure, dynamic releases, imports, downloads and delete
     .getByRole("button", { name: "确认" })
     .click();
   await expect(dialog).toHaveCount(0);
+  await button("配置管理").click();
   await page.getByRole("combobox", { name: /项目与集群/ }).click();
   const option = page.getByRole("option", {
     name: project + " / dev / app / default",
   });
   await option.click();
+  await button("配置管理").click();
   await page.getByLabel("label", { exact: true }).fill("first");
   await page.getByPlaceholder("变更原因").fill("Initial form release");
   await button("预览变更").click();
@@ -97,6 +100,9 @@ test("isolated visual structure, dynamic releases, imports, downloads and delete
     await dialog
       .getByRole("tab", { name: ext.toUpperCase(), exact: true })
       .click();
+    await expect(
+      dialog.getByRole("textbox", { name: "配置文本" }),
+    ).toHaveAttribute("aria-readonly", "true");
     const file = page.waitForEvent("download");
     await button("下载文件").click();
     const saved = await file;
@@ -118,8 +124,9 @@ test("isolated visual structure, dynamic releases, imports, downloads and delete
   }
   await page.getByRole("tab", { name: "源码视图" }).click();
   await page.getByRole("tab", { name: "YAML", exact: true }).click();
-  await expect(page.getByLabel("配置文本")).toHaveValue(/label: final/);
-  await page.getByLabel("配置文本").fill("runtime:\n  label: x\n  label: y");
+  const editor = page.getByRole("textbox", { name: "配置文本" });
+  await expect.poll(() => code(editor)).toContain("label: final");
+  await replaceCode(editor, "runtime:\n  label: x\n  label: y");
   await page.getByLabel("变更原因").fill("Duplicate key");
   await button("预览变更").click();
   await expect(page.getByRole("alert")).toContainText("重复键");
@@ -130,9 +137,7 @@ test("isolated visual structure, dynamic releases, imports, downloads and delete
     .click();
   await page.getByRole("tab", { name: "源码视图" }).click();
   await page.getByRole("tab", { name: "YAML", exact: true }).click();
-  await page
-    .getByLabel("配置文本")
-    .fill("runtime:\n  label: source\n  timeout: 30");
+  await replaceCode(editor, "runtime:\n  label: source\n  timeout: 30");
   await page.getByLabel("变更原因").fill("Source update");
   await button("预览变更").click();
   await release();

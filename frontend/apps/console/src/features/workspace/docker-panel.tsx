@@ -1,7 +1,10 @@
+import { Ellipsis } from "lucide-react";
+import { useIsMobile } from "@/shared/hooks/use-mobile";
+import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
+import { PageHeader, MoreActions } from "./page-header";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
-  Container,
   Play,
   Plus,
   Pencil,
@@ -9,7 +12,6 @@ import {
   RotateCw,
   Square,
   Trash2,
-  RefreshCw,
 } from "lucide-react";
 import { api, type Session } from "@/shared/api";
 import { Alert, AlertDescription } from "@/shared/ui/alert";
@@ -73,6 +75,7 @@ export function DockerPanel({
   zh: boolean;
 }) {
   const t = (cn: string, en: string) => (zh ? cn : en);
+  const mobile = useIsMobile();
   const labels = {
     start: t("启动", "Start"),
     stop: t("停止", "Stop"),
@@ -251,6 +254,23 @@ export function DockerPanel({
   );
   const disabled = !!busy || list.isFetching || hosts.isFetching;
   const filter = t("搜索容器、镜像或 ID", "Search containers, images or IDs");
+  const destructive = (action: Action) =>
+    action === "stop" || action === "remove";
+  function actionButton(row: Row, action: Action) {
+    const Icon = icons[action];
+    return (
+      <Button
+        key={action}
+        size="sm"
+        variant={action === "remove" ? "destructive" : "outline"}
+        disabled={disabled}
+        onClick={() => confirm(row, action)}
+      >
+        <Icon data-icon="inline-start" />
+        {labels[action]}
+      </Button>
+    );
+  }
   return (
     <section className="workspace-panel">
       {confirmation}
@@ -270,26 +290,15 @@ export function DockerPanel({
           }}
         />
       )}
-      <div className="title flex-wrap">
-        <Container />
-        <h1>{t("Docker 管理", "Docker management")}</h1>
-        <Badge variant="outline">{deployment}</Badge>
-        <Button
-          className="ml-auto"
-          variant="outline"
-          disabled={disabled}
-          onClick={() => {
-            setNotice(undefined);
-            void refresh();
-          }}
-        >
-          {disabled ? (
-            <Spinner data-icon="inline-start" />
-          ) : (
-            <RefreshCw data-icon="inline-start" />
-          )}
-          {t("刷新", "Refresh")}
-        </Button>
+      <PageHeader
+        section="docker"
+        zh={zh}
+        refreshing={disabled}
+        onRefresh={() => {
+          setNotice(undefined);
+          void refresh();
+        }}
+      >
         <Button
           disabled={!hosts.isSuccess || !!busy}
           onClick={() => edit(null)}
@@ -297,7 +306,7 @@ export function DockerPanel({
           <Plus data-icon="inline-start" />
           {t("添加服务器", "Add server")}
         </Button>
-      </div>
+      </PageHeader>
       {hosts.isPending ? (
         <Skeleton className="h-48 w-full" />
       ) : hosts.isError ? (
@@ -334,7 +343,7 @@ export function DockerPanel({
               )}
             </CardDescription>
           </CardHeader>
-          <CardContent className="flex min-w-0 flex-col gap-4">
+          <CardContent className="@container/inventory flex min-w-0 flex-col gap-4">
             <div className="flex flex-wrap items-center gap-3">
               <Select
                 value={host}
@@ -361,62 +370,66 @@ export function DockerPanel({
                   </SelectGroup>
                 </SelectContent>
               </Select>
-              <code className="text-muted-foreground">{current.address}</code>
+              <code className="wrap-anywhere text-muted-foreground">
+                {current.address}
+              </code>
               <div className="flex flex-wrap gap-2 sm:ml-auto">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={disabled}
-                  onClick={() => void changeServer("test")}
-                >
-                  <Cable data-icon="inline-start" />
-                  {t("测试连接", "Test connection")}
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={disabled}
-                  onClick={() => edit(current)}
-                >
-                  <Pencil data-icon="inline-start" />
-                  {t("编辑服务器", "Edit server")}
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={disabled}
-                  onClick={() =>
-                    confirmAction(
-                      current.name +
-                        " · " +
-                        current.address +
-                        "\n" +
-                        t(
-                          "只移除连接记录，远端容器和证书不受影响。",
-                          "Only the connection record will be removed. Remote containers and certificates are unaffected.",
-                        ),
-                      () => void changeServer("delete"),
-                      t("删除服务器？", "Delete server?"),
-                    )
-                  }
-                >
-                  <Trash2 data-icon="inline-start" />
-                  {t("删除服务器", "Delete server")}
-                </Button>
+                <MoreActions zh={zh}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={disabled}
+                    onClick={() => void changeServer("test")}
+                  >
+                    <Cable data-icon="inline-start" />
+                    {t("测试连接", "Test connection")}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={disabled}
+                    onClick={() => edit(current)}
+                  >
+                    <Pencil data-icon="inline-start" />
+                    {t("编辑服务器", "Edit server")}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={disabled}
+                    onClick={() =>
+                      confirmAction(
+                        current.name +
+                          " · " +
+                          current.address +
+                          "\n" +
+                          t(
+                            "只移除连接记录，远端容器和证书不受影响。",
+                            "Only the connection record will be removed. Remote containers and certificates are unaffected.",
+                          ),
+                        () => void changeServer("delete"),
+                        t("删除服务器？", "Delete server?"),
+                      )
+                    }
+                  >
+                    <Trash2 data-icon="inline-start" />
+                    {t("删除服务器", "Delete server")}
+                  </Button>
+                </MoreActions>
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-3">
               <Input
                 aria-label={filter}
                 placeholder={filter}
-                className="sm:max-w-xs"
+                className="min-w-0 max-sm:basis-full sm:max-w-xs sm:flex-1"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
               <Select value={status} onValueChange={setStatus}>
                 <SelectTrigger
                   aria-label={t("容器状态", "Container status")}
-                  className="w-36"
+                  className="min-w-0 max-sm:flex-1 sm:w-36"
                 >
                   <SelectValue />
                 </SelectTrigger>
@@ -476,7 +489,7 @@ export function DockerPanel({
                 </EmptyHeader>
               </Empty>
             ) : (
-              <Table>
+              <Table className="docker-inventory">
                 <TableHeader>
                   <TableRow>
                     {[
@@ -493,15 +506,18 @@ export function DockerPanel({
                   {visible.map((row) => (
                     <TableRow key={row.id}>
                       <TableCell>
-                        <div>{row.name}</div>
+                        <div className="font-medium">{row.name}</div>
                         <code className="text-muted-foreground">
                           {row.id.slice(0, 12)}
                         </code>
                       </TableCell>
                       <TableCell>
                         <Badge
-                          variant={
-                            row.state === "running" ? "default" : "outline"
+                          variant="outline"
+                          className={
+                            row.state === "running"
+                              ? "status-running"
+                              : undefined
                           }
                         >
                           {zh ? (states[row.state] ?? row.state) : row.state}
@@ -517,26 +533,40 @@ export function DockerPanel({
                           ) : row.actions.length === 0 ? (
                             "—"
                           ) : (
-                            row.actions.map((action) => {
-                              const Icon = icons[action];
-                              return (
-                                <Button
-                                  key={action}
-                                  size="sm"
-                                  variant={
-                                    action === "remove"
-                                      ? "destructive"
-                                      : "outline"
-                                  }
-                                  disabled={disabled}
-                                  onClick={() => confirm(row, action)}
-                                >
-                                  <Icon data-icon="inline-start" />
-                                  {labels[action]}
-                                </Button>
-                              );
-                            })
+                            row.actions
+                              .filter(
+                                (action) => !mobile || !destructive(action),
+                              )
+                              .map((action) => actionButton(row, action))
                           )}
+                          {mobile &&
+                            busy !== row.id &&
+                            row.actions.some(destructive) && (
+                              <Popover>
+                                <PopoverTrigger asChild>
+                                  <Button
+                                    variant="outline"
+                                    size="icon"
+                                    disabled={disabled}
+                                    aria-label={
+                                      t("更多操作", "More actions") +
+                                      " · " +
+                                      row.name
+                                    }
+                                  >
+                                    <Ellipsis />
+                                  </Button>
+                                </PopoverTrigger>
+                                <PopoverContent
+                                  align="end"
+                                  className="grid w-40 gap-2 p-2"
+                                >
+                                  {row.actions
+                                    .filter(destructive)
+                                    .map((action) => actionButton(row, action))}
+                                </PopoverContent>
+                              </Popover>
+                            )}
                         </div>
                       </TableCell>
                     </TableRow>

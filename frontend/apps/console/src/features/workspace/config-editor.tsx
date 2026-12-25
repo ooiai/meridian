@@ -1,5 +1,6 @@
-import { useState, type FormEvent } from "react";
-import { Download, ArrowRight } from "lucide-react";
+import { ScopeSummary } from "./scope-picker";
+import { useRef, useState, type FormEvent } from "react";
+import { Download, ArrowRight, FileUp } from "lucide-react";
 import { Alert, AlertDescription } from "@/shared/ui/alert";
 import { Button } from "@/shared/ui/button";
 import { Checkbox } from "@/shared/ui/checkbox";
@@ -17,7 +18,7 @@ import {
 } from "@/shared/ui/field";
 import { Input } from "@/shared/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/shared/ui/tabs";
-import { Textarea } from "@/shared/ui/textarea";
+import { CodeEditor } from "@/shared/code-editor";
 import type { Page, Target, StructureChange } from "@/shared/api";
 import {
   type Format,
@@ -55,7 +56,11 @@ const errors: Record<string, [string, string]> = {
   ],
 };
 function InlineActions({ children }: { children: React.ReactNode }) {
-  return <div className="flex justify-end gap-2">{children}</div>;
+  return (
+    <div className="flex flex-wrap justify-end gap-2 max-sm:[&>button]:flex-1">
+      {children}
+    </div>
+  );
 }
 export function ConfigEditor({
   page: initial,
@@ -95,6 +100,8 @@ export function ConfigEditor({
   const [detect, setDetect] = useState(admin);
   const [error, setError] = useState("");
   const [reading, setReading] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [fileName, setFileName] = useState("");
   function fail(e: unknown) {
     const key = e instanceof Error ? e.message : "invalid";
     setError(
@@ -112,6 +119,7 @@ export function ConfigEditor({
   }
   async function load(file: File) {
     setReading(true);
+    setFileName(file.name);
     setError("");
     try {
       const ext = file.name.split(".").pop()?.toLowerCase() as Format;
@@ -182,30 +190,20 @@ export function ConfigEditor({
         <DialogHeader>
           <DialogTitle className="wrap-anywhere">{title}</DialogTitle>
           <DialogDescription className="wrap-anywhere">
-            {[
-              target.project,
-              target.environment,
-              target.application,
-              target.cluster,
-            ].join(" / ")}
+            <ScopeSummary target={target} zh={zh} />
           </DialogDescription>
         </DialogHeader>
       )}
       <form
-        className="flex flex-col gap-5"
+        className="flex min-w-0 flex-col gap-5"
         onSubmit={prepare}
-        onChange={inline?.dirty}
+        onChange={inline && !exporting ? inline.dirty : undefined}
       >
-        <FieldGroup className="gap-4">
+        <FieldGroup className="min-w-0 gap-4">
           {editing ? (
             <FieldEditor page={page} tool={tool} zh={zh} />
           ) : (
             <>
-              <FieldDescription>
-                {zh
-                  ? "仅处理当前可见的普通配置值。密钥和私密列不会导出，请勿在文件中填写凭据。"
-                  : "Only visible non-secret values are included. Keep credentials out of files."}
-              </FieldDescription>
               {tool.kind === "import" && (
                 <Field
                   className="gap-2"
@@ -222,39 +220,71 @@ export function ConfigEditor({
                   <Input
                     type="file"
                     id="document-file"
+                    ref={fileInput}
+                    hidden
                     accept=".json,.yaml,.yml"
                     disabled={reading}
                     onChange={(e) => {
                       const f = e.target.files?.[0];
+                      e.target.value = "";
                       if (f) void load(f);
                     }}
                   />
+                  <div className="flex min-w-0 items-center gap-3">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={reading}
+                      aria-describedby="document-file-name"
+                      onClick={() => fileInput.current?.click()}
+                    >
+                      <FileUp data-icon="inline-start" />
+                      {zh ? "选择文件" : "Choose file"}
+                    </Button>
+                    <FieldDescription
+                      id="document-file-name"
+                      className="truncate"
+                      aria-live="polite"
+                      title={fileName || undefined}
+                    >
+                      {fileName || (zh ? "未选择文件" : "No file selected")}
+                    </FieldDescription>
+                  </div>
                 </Field>
               )}
-              <Tabs
-                value={format}
-                onValueChange={(v) => changeFormat(v as Format)}
-              >
-                <TabsList className="w-full">
-                  {["json", "yaml", "yml"].map((v) => (
-                    <TabsTrigger key={v} value={v} disabled={reading}>
-                      {v.toUpperCase()}
-                    </TabsTrigger>
-                  ))}
-                </TabsList>
-              </Tabs>
-              <Textarea
-                className={
-                  inline
-                    ? "field-sizing-fixed h-[42vh] font-mono text-sm"
-                    : "field-sizing-fixed h-48 font-mono text-sm"
-                }
-                aria-label={zh ? "配置文本" : "Document"}
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
+                {" "}
+                <Tabs
+                  className="shrink-0"
+                  value={format}
+                  onValueChange={(v) => changeFormat(v as Format)}
+                >
+                  <TabsList className="w-full">
+                    {["json", "yaml", "yml"].map((v) => (
+                      <TabsTrigger key={v} value={v} disabled={reading}>
+                        {v.toUpperCase()}
+                      </TabsTrigger>
+                    ))}
+                  </TabsList>
+                </Tabs>
+                <FieldDescription>
+                  {zh
+                    ? "仅处理当前可见的普通配置值。密钥和私密列不会导出，请勿在文件中填写凭据。"
+                    : "Only visible non-secret values are included. Keep credentials out of files."}
+                </FieldDescription>
+              </div>
+              <CodeEditor
+                zh={zh}
+                name={zh ? "配置文本" : "Document"}
+                format={format}
+                text={text}
                 readOnly={exporting || reading}
-                spellCheck={false}
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-                placeholder={
+                onChange={(value) => {
+                  setText(value);
+                  setError("");
+                  inline?.dirty();
+                }}
+                hint={
                   format === "json"
                     ? '{"runtime":{"timeout":30}}'
                     : "runtime:\n  timeout: 30"
@@ -262,28 +292,33 @@ export function ConfigEditor({
               />
               {!exporting && (
                 <>
-                  <Tabs
-                    value={strategy}
-                    onValueChange={(v) => setStrategy(v as "merge" | "replace")}
-                  >
-                    <TabsList className="w-full">
-                      <TabsTrigger value="merge">
-                        {zh ? "合并配置" : "Merge"}
-                      </TabsTrigger>
-                      <TabsTrigger value="replace">
-                        {zh ? "完整替换" : "Replace"}
-                      </TabsTrigger>
-                    </TabsList>
-                  </Tabs>
-                  <FieldDescription>
-                    {strategy === "merge"
-                      ? zh
-                        ? "仅更新已提供的字段，保留其他值。"
-                        : "Keep unspecified values."
-                      : zh
-                        ? "移除未提供的可选值，缺少必填值将阻止发布。受保护字段保留。"
-                        : "Omitted optional values are removed. Required values must be supplied. Private fields are preserved."}
-                  </FieldDescription>
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
+                    <Tabs
+                      className="shrink-0"
+                      value={strategy}
+                      onValueChange={(v) =>
+                        setStrategy(v as "merge" | "replace")
+                      }
+                    >
+                      <TabsList className="w-full">
+                        <TabsTrigger value="merge">
+                          {zh ? "合并配置" : "Merge"}
+                        </TabsTrigger>
+                        <TabsTrigger value="replace">
+                          {zh ? "完整替换" : "Replace"}
+                        </TabsTrigger>
+                      </TabsList>
+                    </Tabs>
+                    <FieldDescription>
+                      {strategy === "merge"
+                        ? zh
+                          ? "仅更新已提供的字段，保留其他值。"
+                          : "Keep unspecified values."
+                        : zh
+                          ? "移除未提供的可选值，缺少必填值将阻止发布。受保护字段保留。"
+                          : "Omitted optional values are removed. Required values must be supplied. Private fields are preserved."}
+                    </FieldDescription>
+                  </div>
                   {admin && (
                     <FieldLabel>
                       <Checkbox

@@ -1,3 +1,4 @@
+import { scopeMessage, scopePath, ScopeSummary } from "./scope-picker";
 import {
   Select,
   SelectContent,
@@ -22,12 +23,13 @@ import {
   FieldGroup,
   FieldDescription,
   FieldLabel,
+  FieldTitle,
   FieldLegend,
   FieldSet,
 } from "@/shared/ui/field";
 import { Input } from "@/shared/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/shared/ui/tabs";
-import { Textarea } from "@/shared/ui/textarea";
+import { CodeEditor } from "@/shared/code-editor";
 import { FieldEditor, fieldEdit } from "./field-editor";
 import { useConfirmation } from "./confirmation";
 import { useState, type FormEvent } from "react";
@@ -98,23 +100,16 @@ export function Administration({
     : zh
       ? "成员授权"
       : "Grant access";
+  const [schema, setSchema] = useState("");
   const [advanced, setAdvanced] = useState(false);
   const write = useWrite();
   const [busy, pending] = useState(false);
   const [failed, error] = useState(false);
   const { confirmAction, confirmation } = useConfirmation(zh);
-  const scope =
-    selectedCluster &&
-    [
-      selectedCluster.project,
-      selectedCluster.environment,
-      selectedCluster.application,
-      selectedCluster.cluster,
-    ].join(" / ");
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    if (!login || (!create && !selectedCluster)) return;
+    if (!login) return;
     const grants = data.getAll("cap");
     const selected = capabilities
       .filter(([code]) => grants.includes(code))
@@ -125,12 +120,12 @@ export function Administration({
     try {
       const payload = create
         ? {
-            op: "create",
+            op: "create" as const,
             login,
-            project: data.get("project"),
-            application: data.get("application"),
-            cluster: data.get("cluster"),
-            environment: data.get("environment"),
+            project: String(data.get("project")),
+            application: String(data.get("application")),
+            cluster: String(data.get("cluster")),
+            environment: String(data.get("environment")),
             new_project: !project,
             project_id: project?.id,
             expected_epoch: project?.epoch,
@@ -141,11 +136,11 @@ export function Administration({
             schema: templates.length
               ? undefined
               : advanced
-                ? JSON.parse(String(data.get("schema")))
+                ? JSON.parse(schema)
                 : fieldEdit(blank, firstField, data).structure!.rules,
           }
         : {
-            op: "grant",
+            op: "grant" as const,
             login,
             project: selectedCluster?.project,
             project_id: selectedCluster?.scope.project,
@@ -154,35 +149,30 @@ export function Administration({
             capabilities: grants,
             hours: Number(data.get("hours")),
           };
-      confirmAction(
-        create
-          ? [data.get("project"), env, app, data.get("cluster")].join(" / ") +
-              "\n" +
-              (zh
-                ? "创建集群并指定 " + login + " 为初始负责人？"
-                : "Create cluster and assign " + login + " as owner?")
-          : [
-              scope,
-              selected
-                ? zh
-                  ? `将 ${login} 的权限替换为${selected}，有效期 ${payload.hours} 小时？`
-                  : `Replace access for ${login} with ${selected} for ${payload.hours} hours?`
-                : zh
-                  ? `撤销 ${login} 在此集群的全部权限？`
-                  : `Revoke all access for ${login} on this cluster?`,
-            ].join("\n"),
-        async () => {
-          pending(true);
-          try {
-            await write("config/provision", payload);
-            await done();
-          } catch (e) {
-            if (!(e instanceof VerificationCancelled)) error(true);
-          } finally {
-            pending(false);
-          }
-        },
-      );
+      const scope = payload.op === "create" ? payload : selectedCluster;
+      if (!scope) return;
+      const message = create
+        ? zh
+          ? "创建集群并指定 " + login + " 为初始负责人？"
+          : "Create cluster and assign " + login + " as owner?"
+        : selected
+          ? zh
+            ? `将 ${login} 的权限替换为${selected}，有效期 ${payload.hours} 小时？`
+            : `Replace access for ${login} with ${selected} for ${payload.hours} hours?`
+          : zh
+            ? `撤销 ${login} 在此集群的全部权限？`
+            : `Revoke all access for ${login} on this cluster?`;
+      confirmAction(scopeMessage(scope, zh, message), async () => {
+        pending(true);
+        try {
+          await write("config/provision", payload);
+          await done();
+        } catch (e) {
+          if (!(e instanceof VerificationCancelled)) error(true);
+        } finally {
+          pending(false);
+        }
+      });
     } catch {
       error(true);
     }
@@ -195,7 +185,11 @@ export function Administration({
       }}
     >
       <DialogContent
-        className="max-h-[90dvh] overflow-y-auto sm:max-w-lg"
+        className={
+          advanced
+            ? "config-dialog"
+            : "max-h-[90dvh] overflow-y-auto sm:max-w-lg"
+        }
         aria-describedby={undefined}
         showCloseButton={false}
         onInteractOutside={(event) => event.preventDefault()}
@@ -346,20 +340,21 @@ export function Administration({
                       </>
                     ) : (
                       <Field>
-                        <FieldLabel htmlFor="schema">
+                        <FieldTitle>
                           {zh ? "字段规则 JSON" : "Field rules JSON"}
-                        </FieldLabel>
+                        </FieldTitle>
                         <FieldDescription>
                           {zh
                             ? "仅填字段规则，不填配置值"
                             : "Field rules only, without configuration values."}
                         </FieldDescription>
-                        <Textarea
-                          id="schema"
-                          className="min-h-32"
-                          rows={6}
-                          name="schema"
-                          required
+                        <CodeEditor
+                          zh={zh}
+                          name={zh ? "字段规则 JSON" : "Field rules JSON"}
+                          format="json"
+                          text={schema}
+                          onChange={setSchema}
+                          readOnly={busy}
                         />
                       </Field>
                     )}
@@ -378,7 +373,10 @@ export function Administration({
                     onValueChange={setCluster}
                     disabled={!!task.cluster}
                   >
-                    <SelectTrigger className="w-full" id="cluster">
+                    <SelectTrigger
+                      className="w-full data-[size=default]:h-auto"
+                      id="cluster"
+                    >
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -387,13 +385,10 @@ export function Administration({
                           <SelectItem
                             key={c.scope.cluster}
                             value={c.scope.cluster}
+                            textValue={scopePath(c)}
+                            aria-label={scopePath(c)}
                           >
-                            {[
-                              c.project,
-                              c.environment,
-                              c.application,
-                              c.cluster,
-                            ].join(" / ")}
+                            <ScopeSummary target={c} zh={zh} />
                           </SelectItem>
                         ))}
                       </SelectGroup>
@@ -427,7 +422,14 @@ export function Administration({
             >
               {zh ? "取消" : "Cancel"}
             </Button>
-            <Button type="submit" disabled={busy || !login}>
+            <Button
+              type="submit"
+              disabled={
+                busy ||
+                !login ||
+                (advanced && !templates.length && !schema.trim())
+              }
+            >
               {zh ? "确认" : "Confirm"}
             </Button>
           </DialogFooter>

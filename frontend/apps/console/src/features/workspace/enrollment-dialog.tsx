@@ -1,3 +1,4 @@
+import { scopeMessage, ScopeSummary } from "./scope-picker";
 import { useState } from "react";
 import { Download, Network } from "lucide-react";
 import type { Page, Target } from "@/shared/api";
@@ -51,12 +52,6 @@ export function EnrollmentDialog({
   const write = useWrite();
   const token = page.enrollment;
   const active = token?.status === "active";
-  const scope = [
-    target.project,
-    target.environment,
-    target.application,
-    target.cluster,
-  ].join(" / ");
   const states = {
     active: t("可注册", "Active"),
     expired: t("已过期", "Expired"),
@@ -70,8 +65,9 @@ export function EnrollmentDialog({
     credential_hours: number;
   }) {
     confirmAction(
-      [
-        scope,
+      scopeMessage(
+        target,
+        zh,
         policy
           ? t(
               `允许 ${policy.capacity} 个新实例在 ${policy.minutes} 分钟内注册。令牌只下载一次，请通过部署系统安全分发。`,
@@ -81,7 +77,7 @@ export function EnrollmentDialog({
               "撤销后无法再注册新实例，已接入的实例继续运行。",
               "Stop new registrations. Existing instances keep their credentials.",
             ),
-      ].join("\n"),
+      ),
       async () => {
         setBusy(true);
         fail("");
@@ -144,8 +140,9 @@ export function EnrollmentDialog({
       <DialogContent className="max-h-[90dvh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{t("集群自动注册", "Cluster enrollment")}</DialogTitle>
-          <DialogDescription className="wrap-anywhere">
-            {deployment} · {scope}
+          <DialogDescription className="flex flex-wrap items-center gap-x-3 gap-y-1 wrap-anywhere">
+            {deployment}
+            <ScopeSummary target={target} zh={zh} />
           </DialogDescription>
         </DialogHeader>
         {token && (

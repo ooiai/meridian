@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
+import { cn } from "cn";
 import { Box, ChevronsUpDown } from "lucide-react";
 import type { Target } from "@/shared/api";
 import { Badge } from "@/shared/ui/badge";
-import { Button } from "@/shared/ui/button";
+import { Button, buttonVariants } from "@/shared/ui/button";
 import {
   Command,
   CommandEmpty,
@@ -20,19 +21,26 @@ function scopeKey(item: Target) {
   return item.scope.cluster + "/" + item.epoch;
 }
 
-function scopeName(item: Target, production: string) {
-  return (
-    [item.project, item.environment, item.application, item.cluster].join(
-      " / ",
-    ) + (item.production ? " · " + production : "")
+type Scope = Pick<
+  Target,
+  "project" | "environment" | "application" | "cluster" | "production"
+>;
+
+export function scopePath(item: Scope) {
+  return [item.project, item.environment, item.application, item.cluster].join(
+    " / ",
   );
+}
+
+function scopeName(item: Target, production: string) {
+  return scopePath(item) + (item.production ? " · " + production : "");
 }
 
 function Environment({
   item,
   production,
 }: {
-  item: Target;
+  item: Scope;
   production: string;
 }) {
   const dev = /^(dev|development)$/i.test(item.environment);
@@ -47,6 +55,55 @@ function Environment({
         {item.environment}
       </span>
     </Badge>
+  );
+}
+
+const scopeFrame = {
+  variant: "outline",
+  size: "lg",
+  className:
+    "scope-frame min-w-0 shrink gap-2 pr-2 text-foreground transition-colors",
+} as const;
+
+type ScopeProps = { target: Scope; zh: boolean };
+
+function ScopeContent({ target, zh }: ScopeProps) {
+  return (
+    <>
+      <Box aria-hidden className="size-4 shrink-0" />
+      <span className="scope-summary">
+        <span>{target.project}</span>
+        <Environment
+          item={target}
+          production={labels[zh ? "zh" : "en"].production}
+        />
+        <span className="text-muted-foreground">
+          {target.application} / {target.cluster}
+        </span>
+      </span>
+    </>
+  );
+}
+
+export function ScopeSummary(props: ScopeProps) {
+  return (
+    <span
+      className={cn(
+        buttonVariants(scopeFrame),
+        "scope-details pointer-events-none max-w-full align-middle",
+      )}
+    >
+      <ScopeContent {...props} />
+    </span>
+  );
+}
+
+export function scopeMessage(target: Scope, zh: boolean, message: string) {
+  return (
+    <span className="flex flex-col items-start gap-2">
+      <ScopeSummary target={target} zh={zh} />
+      <span>{message}</span>
+    </span>
   );
 }
 
@@ -126,26 +183,15 @@ export function ScopePicker({
         <PopoverTrigger asChild>
           <Button
             id="scope"
-            variant="outline"
-            size="lg"
+            {...scopeFrame}
             role="combobox"
             aria-expanded={open}
             aria-label={t.scope}
             aria-description={target && scopeName(target, t.production)}
             disabled={!items.length}
-            className="min-w-0 shrink gap-2"
           >
             {target ? (
-              <>
-                <Box data-icon="inline-start" />
-                <span className="scope-summary">
-                  <span className="truncate">{target.project}</span>
-                  <Environment item={target} production={t.production} />
-                  <span className="truncate text-muted-foreground">
-                    {target.application} / {target.cluster}
-                  </span>
-                </span>
-              </>
+              <ScopeContent target={target} zh={lang === "zh"} />
             ) : items.length ? (
               lang === "zh" ? (
                 "请选择集群"

@@ -1,7 +1,9 @@
+import { useIsMobile } from "@/shared/hooks/use-mobile";
 import {
   type LucideIcon,
   Eye,
   EyeOff,
+  ChevronDown,
   Folder,
   LockKeyhole,
   Network,
@@ -299,6 +301,8 @@ export function ConfigurationFields({
 }) {
   const [search, filter] = useState("");
   const [selected, select] = useState("");
+  const mobile = useIsMobile();
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const needle = search.trim().toLowerCase();
   const sets = definitions
     .filter(({ group }) => !selected || group === selected)
@@ -377,240 +381,266 @@ export function ConfigurationFields({
           </EmptyTitle>
         </Empty>
       )}
-      {sets.map(({ group, names }) => (
-        <Card key={group} className="config-set">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Folder aria-hidden size={17} />
-              <code className="wrap-anywhere">{group}</code>
-              <Badge variant="outline">{names.length}</Badge>
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <FieldSet disabled={disabled}>
-              <FieldGroup>
-                {names.map((name) => {
-                  const rule = page.rules?.[group]?.fields[name];
-                  const plain = page.form_values?.[group]?.[name];
-                  const secret =
-                    plain === undefined
-                      ? page.secrets?.[group]?.[name]
-                      : undefined;
-                  const initial = plain ?? page.values[group]?.[name];
-                  const draft = changes[group]?.[name];
-                  const value = draft === undefined ? initial : draft;
-                  const set = (v?: FieldValue) => change(group, name, v);
-                  const kind = rule?.kind ?? typeof initial;
-                  const id = group + "." + name;
-                  const label = (
-                    <>
-                      <code className="wrap-anywhere">{name}</code>
-                      <PolicyBadge mode={rule?.mode} zh={zh} />
-                      {value === undefined && !secret && (
-                        <Badge variant="outline">
-                          {rule?.optional
-                            ? zh
-                              ? "未赋值"
-                              : "Unset"
-                            : zh
-                              ? "必填"
-                              : "Required"}
-                        </Badge>
-                      )}
-                    </>
-                  );
-                  const input =
-                    kind === "boolean" &&
-                    !rule?.nullable &&
-                    initial !== undefined ? (
-                      <Checkbox
-                        className="mr-3"
-                        id={id}
-                        aria-label={name}
-                        disabled={disabled}
-                        checked={value === true}
-                        onCheckedChange={(checked) => set(checked === true)}
-                      />
-                    ) : kind === "boolean" || !!rule?.choices?.length ? (
-                      <Select
-                        disabled={disabled}
-                        value={
-                          value === undefined
-                            ? ""
-                            : value === null
-                              ? "null"
-                              : "value:" + value
-                        }
-                        onValueChange={(option) => {
-                          if (option === "null") return set(null);
-                          const next = option.slice("value:".length);
-                          set(
-                            kind === "boolean"
-                              ? next === "true"
-                              : kind === "integer"
-                                ? Number(next)
-                                : next,
-                          );
-                        }}
-                      >
-                        <SelectTrigger id={id} aria-label={name}>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent position="popper" align="start">
-                          <SelectGroup>
-                            {rule?.nullable && (
-                              <SelectItem value="null">—</SelectItem>
-                            )}
-                            {(kind === "boolean"
-                              ? ["true", "false"]
-                              : (rule?.choices ?? [])
-                            ).map((option) => (
-                              <SelectItem
-                                key={option}
-                                value={"value:" + option}
-                              >
-                                {option}
-                              </SelectItem>
-                            ))}
-                          </SelectGroup>
-                        </SelectContent>
-                      </Select>
-                    ) : kind === "array" ? (
-                      <Textarea
-                        id={id}
-                        aria-label={name}
-                        rows={4}
-                        value={Array.isArray(value) ? value.join("\n") : ""}
-                        onChange={(e) =>
-                          set(e.target.value ? e.target.value.split("\n") : [])
-                        }
-                      />
-                    ) : secret && rule?.revealable && reveal ? (
-                      <SecretInput
-                        key={page.current}
-                        id={id}
-                        configured={secret.configured}
-                        draft={draft as string | null | undefined}
-                        read={() => reveal(group, name)}
-                        change={(v) => set(v || undefined)}
-                        zh={zh}
-                      />
-                    ) : (
-                      <Input
-                        id={id}
-                        aria-label={name}
-                        type={
-                          secret
-                            ? "password"
-                            : kind === "integer" || kind === "number"
-                              ? "number"
-                              : "text"
-                        }
-                        autoComplete="off"
-                        placeholder={
-                          secret
-                            ? secret.configured
+      {sets.map(({ group, names }, index) => {
+        const filtered = !!needle || !!selected;
+        const open = filtered || (expanded[group] ?? (!mobile || index === 0));
+        const heading = (
+          <>
+            <Folder aria-hidden size={17} />
+            <code className="min-w-0 wrap-anywhere">{group}</code>
+            <Badge variant="outline">{names.length}</Badge>
+          </>
+        );
+        return (
+          <Card key={group} className="config-set">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                {filtered ? (
+                  heading
+                ) : (
+                  <Button
+                    variant="ghost"
+                    className="h-auto w-full justify-start whitespace-normal text-left"
+                    aria-expanded={open}
+                    onClick={() => setExpanded({ ...expanded, [group]: !open })}
+                  >
+                    {heading}
+                    <ChevronDown
+                      aria-hidden
+                      className={open ? "ml-auto rotate-180" : "ml-auto"}
+                    />
+                  </Button>
+                )}
+              </CardTitle>
+            </CardHeader>
+            <CardContent hidden={!open}>
+              <FieldSet disabled={disabled}>
+                <FieldGroup>
+                  {names.map((name) => {
+                    const rule = page.rules?.[group]?.fields[name];
+                    const plain = page.form_values?.[group]?.[name];
+                    const secret =
+                      plain === undefined
+                        ? page.secrets?.[group]?.[name]
+                        : undefined;
+                    const initial = plain ?? page.values[group]?.[name];
+                    const draft = changes[group]?.[name];
+                    const value = draft === undefined ? initial : draft;
+                    const set = (v?: FieldValue) => change(group, name, v);
+                    const kind = rule?.kind ?? typeof initial;
+                    const id = group + "." + name;
+                    const label = (
+                      <>
+                        <code className="wrap-anywhere">{name}</code>
+                        <PolicyBadge mode={rule?.mode} zh={zh} />
+                        {value === undefined && !secret && (
+                          <Badge variant="outline">
+                            {rule?.optional
                               ? zh
-                                ? "已设置，输入新值替换"
-                                : "Configured · replace"
+                                ? "未赋值"
+                                : "Unset"
                               : zh
-                                ? "未设置"
-                                : "Not set"
-                            : undefined
-                        }
-                        min={rule?.min ?? undefined}
-                        max={rule?.max ?? undefined}
-                        value={String(value ?? "")}
-                        onChange={(e) => {
-                          const v = e.target.value;
-                          if (secret && !v) set(undefined);
-                          else if (kind === "integer" || kind === "number")
-                            set(v === "" ? null : Number(v));
-                          else set(v);
-                        }}
-                      />
+                                ? "必填"
+                                : "Required"}
+                          </Badge>
+                        )}
+                      </>
                     );
-                  return (
-                    <div
-                      key={id}
-                      data-field={id}
-                      data-edited={draft !== undefined}
-                    >
-                      {secret?.rows ? (
-                        <FieldSet>
-                          <FieldLegend>{label}</FieldLegend>
-                          <Records
-                            key={page.current}
-                            id={id}
-                            rule={rule!}
-                            original={secret.rows}
-                            reveal={
-                              rule?.revealable && reveal
-                                ? (identity, column) =>
-                                    reveal(group, name, identity, column)
-                                : undefined
-                            }
-                            rows={(draft as Row[] | undefined) ?? secret.rows}
-                            update={set}
-                            zh={zh}
-                          />
-                        </FieldSet>
-                      ) : (
-                        <Field
-                          orientation={
-                            kind === "boolean" &&
-                            !rule?.nullable &&
-                            initial !== undefined
-                              ? "horizontal"
-                              : "responsive"
+                    const input =
+                      kind === "boolean" &&
+                      !rule?.nullable &&
+                      initial !== undefined ? (
+                        <Checkbox
+                          className="mr-3"
+                          id={id}
+                          aria-label={name}
+                          disabled={disabled}
+                          checked={value === true}
+                          onCheckedChange={(checked) => set(checked === true)}
+                        />
+                      ) : kind === "boolean" || !!rule?.choices?.length ? (
+                        <Select
+                          disabled={disabled}
+                          value={
+                            value === undefined
+                              ? ""
+                              : value === null
+                                ? "null"
+                                : "value:" + value
                           }
-                          data-disabled={disabled}
+                          onValueChange={(option) => {
+                            if (option === "null") return set(null);
+                            const next = option.slice("value:".length);
+                            set(
+                              kind === "boolean"
+                                ? next === "true"
+                                : kind === "integer"
+                                  ? Number(next)
+                                  : next,
+                            );
+                          }}
                         >
-                          <FieldLabel htmlFor={id} className="flex-wrap">
-                            {label}
-                          </FieldLabel>
-                          {input}
-                        </Field>
-                      )}
-                      {(secret?.destination ||
-                        draft !== undefined ||
-                        rule?.nullable) && (
-                        <div className="field-info">
-                          {secret?.destination && (
-                            <FieldDescription>
-                              <code>{secret.destination}</code>
-                            </FieldDescription>
-                          )}
-                          {rule?.nullable && (
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => set(null)}
-                              disabled={value === null}
-                            >
-                              {zh ? "设为空值" : "Set null"}
-                            </Button>
-                          )}
-                          {draft !== undefined && (
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => set(undefined)}
-                            >
-                              {draft === null ? "null · " : ""}
-                              {zh ? "撤销修改" : "Undo"}
-                            </Button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </FieldGroup>
-            </FieldSet>
-          </CardContent>
-        </Card>
-      ))}
+                          <SelectTrigger id={id} aria-label={name}>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent position="popper" align="start">
+                            <SelectGroup>
+                              {rule?.nullable && (
+                                <SelectItem value="null">—</SelectItem>
+                              )}
+                              {(kind === "boolean"
+                                ? ["true", "false"]
+                                : (rule?.choices ?? [])
+                              ).map((option) => (
+                                <SelectItem
+                                  key={option}
+                                  value={"value:" + option}
+                                >
+                                  {option}
+                                </SelectItem>
+                              ))}
+                            </SelectGroup>
+                          </SelectContent>
+                        </Select>
+                      ) : kind === "array" ? (
+                        <Textarea
+                          id={id}
+                          aria-label={name}
+                          rows={4}
+                          value={Array.isArray(value) ? value.join("\n") : ""}
+                          onChange={(e) =>
+                            set(
+                              e.target.value ? e.target.value.split("\n") : [],
+                            )
+                          }
+                        />
+                      ) : secret && rule?.revealable && reveal ? (
+                        <SecretInput
+                          key={page.current}
+                          id={id}
+                          configured={secret.configured}
+                          draft={draft as string | null | undefined}
+                          read={() => reveal(group, name)}
+                          change={(v) => set(v || undefined)}
+                          zh={zh}
+                        />
+                      ) : (
+                        <Input
+                          id={id}
+                          aria-label={name}
+                          type={
+                            secret
+                              ? "password"
+                              : kind === "integer" || kind === "number"
+                                ? "number"
+                                : "text"
+                          }
+                          autoComplete="off"
+                          placeholder={
+                            secret
+                              ? secret.configured
+                                ? zh
+                                  ? "已设置，输入新值替换"
+                                  : "Configured · replace"
+                                : zh
+                                  ? "未设置"
+                                  : "Not set"
+                              : undefined
+                          }
+                          min={rule?.min ?? undefined}
+                          max={rule?.max ?? undefined}
+                          value={String(value ?? "")}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            if (secret && !v) set(undefined);
+                            else if (kind === "integer" || kind === "number")
+                              set(v === "" ? null : Number(v));
+                            else set(v);
+                          }}
+                        />
+                      );
+                    return (
+                      <div
+                        key={id}
+                        data-field={id}
+                        data-edited={draft !== undefined}
+                      >
+                        {secret?.rows ? (
+                          <FieldSet>
+                            <FieldLegend>{label}</FieldLegend>
+                            <Records
+                              key={page.current}
+                              id={id}
+                              rule={rule!}
+                              original={secret.rows}
+                              reveal={
+                                rule?.revealable && reveal
+                                  ? (identity, column) =>
+                                      reveal(group, name, identity, column)
+                                  : undefined
+                              }
+                              rows={(draft as Row[] | undefined) ?? secret.rows}
+                              update={set}
+                              zh={zh}
+                            />
+                          </FieldSet>
+                        ) : (
+                          <Field
+                            orientation={
+                              kind === "boolean" &&
+                              !rule?.nullable &&
+                              initial !== undefined
+                                ? "horizontal"
+                                : "responsive"
+                            }
+                            data-disabled={disabled}
+                          >
+                            <FieldLabel htmlFor={id} className="flex-wrap">
+                              {label}
+                            </FieldLabel>
+                            {input}
+                          </Field>
+                        )}
+                        {(secret?.destination ||
+                          draft !== undefined ||
+                          rule?.nullable) && (
+                          <div className="field-info">
+                            {secret?.destination && (
+                              <FieldDescription>
+                                <code>{secret.destination}</code>
+                              </FieldDescription>
+                            )}
+                            {rule?.nullable && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => set(null)}
+                                disabled={value === null}
+                              >
+                                {zh ? "设为空值" : "Set null"}
+                              </Button>
+                            )}
+                            {draft !== undefined && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => set(undefined)}
+                              >
+                                {draft === null ? "null · " : ""}
+                                {zh ? "撤销修改" : "Undo"}
+                              </Button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </FieldGroup>
+              </FieldSet>
+            </CardContent>
+          </Card>
+        );
+      })}
     </>
   );
 }

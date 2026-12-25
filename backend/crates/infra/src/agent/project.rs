@@ -1,5 +1,10 @@
+pub(super) mod launch;
 use anyhow::{Context, Result, bail, ensure};
-use meridian_domain::compose::{Document, File, project_name};
+use meridian_domain::compose::{
+    Document, File,
+    env::{Environment, env_lines, identifier, private_value, sensitive},
+    project_name,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -16,60 +21,20 @@ use tokio::process::Command;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Project {
-    dir: PathBuf,
-    files: Vec<String>,
-    #[serde(default)]
-    public_env: BTreeSet<String>,
+    pub(super) dir: PathBuf,
+    pub(super) files: Vec<String>,
+    #[serde(default = "legacy_env", deserialize_with = "explicit_env")]
+    pub(super) public_env: Option<BTreeSet<String>>,
 }
 
-fn identifier(key: &str) -> bool {
-    !key.is_empty()
-        && !key.starts_with('-')
-        && key
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+// Never broaden an old allowlist when the optional public_env field was absent.
+fn legacy_env() -> Option<BTreeSet<String>> {
+    Some(BTreeSet::new())
 }
-fn sensitive(text: &str) -> bool {
-    let upper = text.to_ascii_uppercase();
-    [
-        "PASSWORD",
-        "PASSWD",
-        "SECRET",
-        "TOKEN",
-        "PRIVATE_KEY",
-        "API_KEY",
-        "CREDENTIAL",
-        "PRIVATE KEY",
-        "DATABASE_URL",
-        "ACCESS_KEY",
-        "AUTHORIZATION",
-        "BEARER ",
-        "JWT_KEY",
-    ]
-    .iter()
-    .any(|key| upper.contains(key))
-}
-
-// Only simple public assignments are exported. Retain all private lines on host.
-fn env_lines(text: &str) -> Result<BTreeMap<&str, &str>> {
-    let mut lines = BTreeMap::new();
-    for line in text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-    {
-        let (key, val) = line.split_once('=').context("invalid")?;
-        ensure!(
-            identifier(key)
-                && !key.starts_with("COMPOSE_")
-                && !key.starts_with("DOCKER_")
-                && !val.contains(['\0', '\r', '\'', '"', '`', '$'])
-                && !val.ends_with('\\')
-                && lines.insert(key, val).is_none(),
-            "invalid"
-        );
-    }
-    Ok(lines)
+fn explicit_env<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<BTreeSet<String>>, D::Error> {
+    BTreeSet::deserialize(d).map(Some)
 }
 
 impl Project {
@@ -88,10 +53,18 @@ impl Project {
                 && self
                     .public_env
                     .iter()
+                    .flatten()
                     .all(|k| identifier(k) && !sensitive(k)),
             "invalid project manifest"
         );
         Ok(())
+    }
+
+    fn editable(&self, k: &str, v: &str) -> bool {
+        identifier(k)
+            && !sensitive(&format!("{k}="))
+            && !private_value(v)
+            && self.public_env.as_ref().is_none_or(|keys| keys.contains(k))
     }
 
     fn merge_env(&self, original: &str, public: &str) -> Result<String> {
@@ -102,15 +75,19 @@ impl Project {
             "invalid"
         );
         let values = env_lines(public)?;
+        ensure!(values.iter().all(|(k, v)| self.editable(k, v)), "secret");
+        let existing = env_lines(original)?;
         ensure!(
-            values.keys().all(|k| self.public_env.contains(*k)),
-            "invalid"
+            existing
+                .iter()
+                .all(|(k, v)| self.editable(k, v) || !values.contains_key(*k)),
+            "secret"
         );
         let mut out = String::new();
         let mut remaining = values;
         for line in original.split_inclusive('\n') {
             if let Some((key, _)) = line.trim().split_once('=')
-                && self.public_env.contains(key)
+                && existing.get(key).is_some_and(|v| self.editable(key, v))
             {
                 if let Some(value) = remaining.remove(key) {
                     let ending = if line.ends_with("\r\n") {
@@ -141,12 +118,23 @@ impl Project {
     }
 
     fn read(&self, name: &str) -> Result<Snapshot> {
+        self.snapshot(name, false)
+    }
+
+    fn snapshot(&self, name: &str, creating: bool) -> Result<Snapshot> {
         self.check(name)?;
         let mut files = Vec::new();
+        let mut originals = Vec::new();
         for file in &self.files {
             let text = read_file(&self.dir.join(file))?;
-            policy(&text)?;
+            let display = redact(&text)?;
+            policy(&text).context("unsupported")?;
+            check_mounts(&text, &self.dir, creating.then_some("services: {}"), false)?;
             files.push(File {
+                name: file.clone(),
+                text: display,
+            });
+            originals.push(File {
                 name: file.clone(),
                 text,
             });
@@ -157,17 +145,30 @@ impl Project {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
             Err(err) => return Err(err.into()),
         };
-        let env = env_lines(raw.as_deref().unwrap_or_default())?
-            .into_iter()
-            .filter(|(k, _)| self.public_env.contains(*k))
-            .map(|(k, v)| format!("{k}={}\n", v.split_once(" #").map_or(v, |(value, _)| value)))
-            .collect();
-        let doc = Document { files, env };
+        let private_env = self.public_env.is_none().then(|| Environment {
+            source: raw.clone(),
+        });
+        let env = if let Some(snapshot) = &private_env {
+            snapshot.split()?.0
+        } else {
+            env_lines(raw.as_deref().unwrap_or_default())?
+                .into_iter()
+                .filter(|(k, v)| self.editable(k, v))
+                .map(|(k, v)| format!("{k}={v}\n"))
+                .collect()
+        };
+        let doc = Document {
+            files,
+            env,
+            private_env,
+            directories: vec![],
+        };
         doc.validate()?;
         let fingerprint = hex::encode(Sha256::digest(serde_json::to_vec(&(
-            &self.dir, &doc, &raw,
+            &self.dir, &originals, &raw,
         ))?));
         Ok(Snapshot {
+            originals,
             doc,
             raw,
             fingerprint,
@@ -210,7 +211,12 @@ impl Project {
 
     // Never adopt a project by name alone. Match each existing container to
     // the ordered file list, directory and actual Compose service definition.
-    async fn verify(&self, name: &str, hashes: &BTreeMap<String, String>) -> Result<()> {
+    async fn verify(
+        &self,
+        name: &str,
+        hashes: &BTreeMap<String, String>,
+        import: bool,
+    ) -> Result<()> {
         let fields = r#"{{.Label "com.docker.compose.project.config_files"}}{{"\t"}}{{.Label "com.docker.compose.project.working_dir"}}{{"\t"}}{{.Label "com.docker.compose.service"}}{{"\t"}}{{.Label "com.docker.compose.config-hash"}}{{"\t"}}{{.State}}"#;
         let data = output(
             docker().args([
@@ -235,11 +241,14 @@ impl Project {
         for line in data.lines() {
             let cols = line.split('\t').collect::<Vec<_>>();
             ensure!(
+                cols.len() == 5 && (import || cols[4] == "running"),
+                "stopped"
+            );
+            ensure!(
                 cols.len() == 5
                     && cols[0] == paths
                     && Path::new(cols[1]) == self.dir
                     && hashes.get(cols[2]).is_some_and(|h| h == cols[3])
-                    && cols[4] == "running"
                     && seen.insert(cols[2]),
                 "drift"
             );
@@ -271,6 +280,28 @@ impl Project {
         Ok(())
     }
 
+    fn prepare_files(&self, doc: &mut Document, before: &Snapshot, restoring: bool) -> Result<()> {
+        ensure!(before.doc.same_files(doc), "invalid");
+        for ((f, visible), original) in doc
+            .files
+            .iter_mut()
+            .zip(&before.doc.files)
+            .zip(&before.originals)
+        {
+            if visible.text != original.text {
+                f.text = restore_lines(&original.text, &visible.text, &f.text)?;
+            } else {
+                ensure!(redact(&f.text)? == f.text, "secret");
+                policy(&f.text)?;
+            }
+            let candidate = check_mounts(&f.text, &self.dir, Some(&original.text), restoring)?;
+            if self.public_env.is_some() {
+                ensure!(candidate == mounts(&original.text, &self.dir)?, "mount");
+            }
+        }
+        Ok(())
+    }
+
     pub async fn run(&self, name: &str, job: &Value) -> Result<Value> {
         let before = self.read(name)?;
         let action = job["action"].as_str().context("invalid")?;
@@ -278,20 +309,24 @@ impl Project {
             ensure!(job["fingerprint"] == before.fingerprint, "drift")
         }
         let hashes = self.hashes(name, &self.dir).await?;
-        self.verify(name, &hashes).await?;
+        self.verify(name, &hashes, action == "import").await?;
         if action == "import" {
             return Ok(
                 json!({"detail":"imported","document":before.doc,"fingerprint":before.fingerprint}),
             );
         }
-        let doc: Document = serde_json::from_value(job["document"].clone())?;
+        let mut doc: Document = serde_json::from_value(job["document"].clone())?;
         doc.validate()?;
-        ensure!(before.doc.same_files(&doc), "invalid");
-        for f in &doc.files {
-            policy(&f.text)?;
-        }
+        self.prepare_files(&mut doc, &before, job["restoring"] == true)?;
         let raw = before.raw.as_deref().unwrap_or_default();
-        let env = if doc.env == before.doc.env {
+        let remove_env = doc.private_env.as_ref().is_some_and(|e| e.source.is_none());
+        let env = if let Some(snapshot) = &doc.private_env {
+            ensure!(
+                self.public_env.is_none() && snapshot.split()?.0 == doc.env,
+                "secret"
+            );
+            snapshot.source.clone().unwrap_or_default()
+        } else if doc.env == before.doc.env {
             raw.to_owned()
         } else {
             self.merge_env(raw, &doc.env)?
@@ -313,25 +348,31 @@ impl Project {
             matches!(action, "deploy" | "rollback") && job["services"] == json!(changed),
             "drift"
         );
-        let backup = Stage::new(
-            &self.dir,
-            &before.doc,
-            before.raw.as_deref().unwrap_or_default(),
-        )?;
-        self.verify(name, &hashes).await?;
+        let baseline = Document {
+            files: before.originals,
+            private_env: None,
+            directories: vec![],
+            env: String::new(),
+        };
+        let backup = Stage::new(&self.dir, &baseline, raw)?;
+        self.verify(name, &hashes, false).await?;
         ensure!(self.read(name)?.fingerprint == before.fingerprint, "drift");
         let changes = doc
             .files
             .iter()
-            .zip(&before.doc.files)
+            .zip(&baseline.files)
             .filter(|(a, b)| a != b)
             .map(|(a, _)| a.name.as_str())
-            .chain((before.raw.as_deref().unwrap_or_default() != env).then_some(".env"))
+            .chain(
+                (before.raw.as_deref().unwrap_or_default() != env
+                    || remove_env && before.raw.is_some())
+                .then_some(".env"),
+            )
             .collect::<Vec<_>>();
         let applied = async {
-            staged.install(&self.dir, &changes, false)?;
+            staged.install(&self.dir, &changes, remove_env)?;
             self.up(name, &changed).await?;
-            self.verify(name, &next).await?;
+            self.verify(name, &next, false).await?;
             self.read(name)
         }
         .await;
@@ -344,7 +385,7 @@ impl Project {
                     .install(&self.dir, &changes, before.raw.is_none())
                     .is_err()
                     || self.up(name, &changed).await.is_err()
-                    || self.verify(name, &hashes).await.is_err()
+                    || self.verify(name, &hashes, false).await.is_err()
                 {
                     std::mem::forget(backup);
                     bail!("recovery_required")
@@ -357,20 +398,29 @@ impl Project {
 
 struct Snapshot {
     doc: Document,
+    originals: Vec<File>,
     raw: Option<String>,
     fingerprint: String,
 }
 
 fn read_file(path: &Path) -> Result<String> {
-    let meta = path.symlink_metadata()?;
+    use std::io::Read;
+    let file = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
     ensure!(
         meta.is_file() && meta.nlink() == 1 && meta.len() <= 400_000,
         "invalid"
     );
-    Ok(fs::read_to_string(path)?)
+    let mut text = String::new();
+    file.take(400_001).read_to_string(&mut text)?;
+    ensure!(text.len() <= 400_000, "invalid");
+    Ok(text)
 }
 
-fn docker() -> Command {
+pub(super) fn docker() -> Command {
     let mut cmd = Command::new("docker");
     cmd.kill_on_drop(true)
         .env_clear()
@@ -378,7 +428,7 @@ fn docker() -> Command {
         .env("HOME", "/nonexistent");
     cmd
 }
-async fn output(cmd: &mut Command, secs: u64) -> Result<String> {
+pub(super) async fn output(cmd: &mut Command, secs: u64) -> Result<String> {
     let result = tokio::time::timeout(Duration::from_secs(secs), cmd.output())
         .await
         .context("unavailable")??;
@@ -390,10 +440,13 @@ async fn output(cmd: &mut Command, secs: u64) -> Result<String> {
 // project directory even when validating a candidate.
 struct Stage(PathBuf);
 impl Stage {
-    fn new(dir: &Path, doc: &Document, env: &str) -> Result<Self> {
+    fn scratch(dir: &Path) -> Result<Self> {
         let path = dir.join(format!(".meridian-{:032x}", rand::random::<u128>()));
         fs::DirBuilder::new().mode(0o700).create(&path)?;
-        let stage = Self(path);
+        Ok(Self(path))
+    }
+    fn new(dir: &Path, doc: &Document, env: &str) -> Result<Self> {
+        let stage = Self::scratch(dir)?;
         for (name, text) in doc
             .files
             .iter()
@@ -411,7 +464,9 @@ impl Stage {
                     m.is_file() && m.uid() == f.metadata()?.uid() && m.gid() == f.metadata()?.gid(),
                     "invalid"
                 );
-                f.set_permissions(fs::Permissions::from_mode(m.permissions().mode() & 0o777))?;
+                if name != ".env" {
+                    f.set_permissions(fs::Permissions::from_mode(m.permissions().mode() & 0o777))?;
+                }
             }
             f.sync_all()?;
         }
@@ -437,8 +492,198 @@ impl Drop for Stage {
     }
 }
 
-// Fail closed before invoking the Compose parser. No host files, plugins,
-// builds, external networks, mounts, devices or privileged service options.
+// Keep inline credentials on the host. Never install redactions.
+const MASK: &str = "# [Meridian: protected]";
+fn redact(text: &str) -> Result<String> {
+    ensure!(!text.contains(MASK), "secret");
+    let mut safe = String::new();
+    let mut protected_indent = None;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim();
+        let indent = line.len() - line.trim_start().len();
+        if !trimmed.is_empty() && !trimmed.starts_with('#') {
+            ensure!(
+                protected_indent.take().is_none_or(|prev| indent <= prev),
+                "secret"
+            );
+        }
+        let assignment = trimmed.trim_start_matches("- ").split_once([':', '=']);
+        let reference = assignment.is_some_and(|(_, v)| {
+            let v = v.trim().trim_matches(['\'', '"']);
+            v.starts_with("${") && v.ends_with('}') && identifier(&v[2..v.len() - 1])
+        });
+        let protected = sensitive(trimmed)
+            || trimmed.contains("://") && trimmed.contains('@')
+            || assignment.is_some_and(|(k, v)| {
+                let value = v.trim().trim_matches(['\'', '"']);
+                let path = matches!(k, "source" | "target")
+                    && (value.starts_with('/') || value.starts_with("./"));
+                k != "image" && !path && private_value(v.trim()) && !v.contains('$')
+            });
+        if protected && !reference {
+            if !trimmed.starts_with('#') {
+                // Reject split arguments and multiline scalars instead of
+                // masking just their first line and exporting the rest.
+                ensure!(
+                    assignment.is_some_and(|(_, v)| !v.trim().is_empty())
+                        && !trimmed.ends_with(['|', '>', '\\', ',']),
+                    "secret"
+                );
+                protected_indent = Some(indent);
+            }
+            safe.push_str(&line[..indent]);
+            safe.push_str(MASK);
+            if line.ends_with('\n') {
+                safe.push('\n')
+            }
+        } else {
+            safe.push_str(line)
+        }
+    }
+    Ok(safe)
+}
+
+// The UI edits mount entries on a redacted document. Reinsert local lines only
+// if the parsed result differs exclusively in mount definitions.
+fn restore_lines(source: &str, display: &str, edited: &str) -> Result<String> {
+    if edited == display {
+        return Ok(source.to_owned());
+    }
+    let mut protected = source
+        .lines()
+        .zip(display.lines())
+        .filter_map(|(raw, line)| (line.trim() == MASK).then_some(raw));
+    let mut restored = String::new();
+    for line in edited.split_inclusive('\n') {
+        if line.trim() == MASK {
+            restored.push_str(protected.next().context("secret")?);
+            if line.ends_with('\n') {
+                restored.push('\n');
+            }
+        } else {
+            restored.push_str(line)
+        }
+    }
+    ensure!(
+        protected.next().is_none() && redact(&restored)? == edited,
+        "secret"
+    );
+    fn without_mounts(text: &str) -> Result<Value> {
+        let mut root: Value = serde_yaml::from_str(text)?;
+        root.as_object_mut().context("invalid")?.remove("volumes");
+        for svc in root["services"]
+            .as_object_mut()
+            .context("invalid")?
+            .values_mut()
+        {
+            svc.as_object_mut().context("invalid")?.remove("volumes");
+        }
+        Ok(root)
+    }
+    ensure!(
+        without_mounts(&restored)? == without_mounts(source)?,
+        "secret"
+    );
+    policy(&restored)?;
+    Ok(restored)
+}
+
+// Check raw YAML, wizard edits and restores through the same host path policy.
+fn mounts(text: &str, dir: &Path) -> Result<BTreeMap<String, Value>> {
+    check_mounts(text, dir, None, false)
+}
+fn check_mounts(
+    text: &str,
+    dir: &Path,
+    original: Option<&str>,
+    restoring: bool,
+) -> Result<BTreeMap<String, Value>> {
+    let root: Value = serde_yaml::from_str(text)?;
+    let prior: Option<Value> = original.map(serde_yaml::from_str).transpose()?;
+    let mut result = BTreeMap::new();
+    for (service, svc) in root["services"].as_object().context("invalid")? {
+        let Some(volumes) = svc.get("volumes") else {
+            continue;
+        };
+        for mount in volumes.as_array().context("mount")? {
+            let retained = prior.as_ref().is_none_or(|doc| {
+                doc["services"][service]["volumes"]
+                    .as_array()
+                    .is_some_and(|old| old.contains(mount))
+            });
+            let (src, target, create, bind) = if let Some(short) = mount.as_str() {
+                let mut parts = short.split(':');
+                let src = parts.next().context("mount")?;
+                let target = parts.next().context("mount")?;
+                ensure!(
+                    matches!(parts.next(), None | Some("ro" | "rw")) && parts.next().is_none(),
+                    "mount"
+                );
+                (
+                    src,
+                    target,
+                    false,
+                    src.starts_with('.') || src.starts_with('/'),
+                )
+            } else {
+                let object = mount.as_object().context("mount")?;
+                ensure!(
+                    matches!(mount["type"].as_str(), Some("volume" | "bind")),
+                    "mount"
+                );
+                if !retained {
+                    ensure!(
+                        object.keys().all(|k| matches!(
+                            k.as_str(),
+                            "source" | "target" | "type" | "read_only" | "bind"
+                        )) && object.get("read_only").is_none_or(Value::is_boolean)
+                            && object
+                                .get("bind")
+                                .is_none_or(|v| v == &json!({"create_host_path":true})
+                                    || v == &json!({"create_host_path":false})),
+                        "mount"
+                    );
+                }
+                (
+                    mount["source"].as_str().context("mount")?,
+                    mount["target"].as_str().context("mount")?,
+                    mount["bind"]["create_host_path"] == true,
+                    mount["type"] == "bind",
+                )
+            };
+            ensure!(
+                target.starts_with('/')
+                    && !target.contains(['$', '\n', '\0'])
+                    && !target.split('/').any(|s| s == ".."),
+                "mount"
+            );
+            if !bind {
+                ensure!(
+                    identifier(src) && src.as_bytes()[0].is_ascii_alphanumeric() && !create,
+                    "mount"
+                );
+                continue;
+            }
+            ensure!(
+                (src.starts_with("./") || src.starts_with('/'))
+                    && !src.contains(['$', '\n', '\0', ':'])
+                    && !src.contains("//")
+                    && !src.split('/').any(|p| p == ".."),
+                "mount"
+            );
+            let path = dir.join(src.strip_prefix("./").unwrap_or(src).trim_end_matches('/'));
+            super::directory::validate_bind(
+                &path,
+                dir,
+                prior.is_some() && !restoring && !retained && create,
+            )?;
+        }
+        result.insert(service.clone(), volumes.clone());
+    }
+    result.insert(String::new(), root["volumes"].clone());
+    Ok(result)
+}
+// Fail closed before invoking Compose. No builds, includes, devices or privileges.
 fn policy(text: &str) -> Result<()> {
     let root: Value = serde_yaml::from_str(text)?;
     let map = root.as_object().context("invalid")?;
@@ -466,38 +711,12 @@ fn policy(text: &str) -> Result<()> {
                 | "read_only" | "init" | "stop_grace_period" | "mem_limit" | "cpus"
                 | "hostname" | "container_name" => {}
                 "volumes" => {
-                    for v in value.as_array().context("invalid")? {
-                        let (source, dest) = v
-                            .as_str()
-                            .context("invalid")?
-                            .split_once(':')
-                            .context("invalid")?;
-                        ensure!(
-                            identifier(source)
-                                && source.as_bytes()[0].is_ascii_alphanumeric()
-                                && dest.starts_with('/')
-                                && !dest.contains('$'),
-                            "invalid"
-                        )
-                    }
+                    ensure!(value.is_array(), "mount");
                 }
                 _ => bail!("invalid"),
             }
         }
     }
-    for line in text.lines() {
-        if sensitive(line) {
-            let (_, value) = line.split_once([':', '=']).context("invalid")?;
-            let value = value.trim().trim_matches(['\'', '"']);
-            ensure!(
-                value.starts_with("${")
-                    && value.ends_with('}')
-                    && identifier(&value[2..value.len() - 1]),
-                "invalid"
-            );
-        }
-    }
-    ensure!(!text.contains("://") || !text.contains('@'), "invalid");
     Ok(())
 }
 
@@ -511,7 +730,7 @@ mod tests {
         let project = Project {
             dir: dir.clone(),
             files: vec!["compose.yml".into(), "override.yaml".into()],
-            public_env: BTreeSet::from(["MODE".into()]),
+            public_env: Some(BTreeSet::from(["MODE".into()])),
         };
         for file in &project.files {
             fs::write(dir.join(file), "services:\n  api:\n    image: sample\n").unwrap();
@@ -536,7 +755,7 @@ mod tests {
         .unwrap();
         let after = project.read("sample").unwrap();
         assert_ne!(before.fingerprint, after.fingerprint);
-        assert_eq!(before.doc, after.doc);
+        assert!(before.doc == after.doc);
         for bad in [
             "LOCAL=1",
             "MODE=1\nMODE=2",
@@ -549,6 +768,34 @@ mod tests {
     }
 
     #[test]
+    fn discovery_preserves_local_values_and_existing_data_directories() {
+        let (mut project, _cleanup) = fixture();
+        project.public_env = None;
+        fs::create_dir(project.dir.join("data")).unwrap();
+        let source = "services:\n  api:\n    image: registry.example.org/demo/image:20261228\n    volumes: [./data:/data:ro]\n    environment:\n      PASSWORD: local-only\n";
+        fs::write(project.dir.join("compose.yml"), source).unwrap();
+        let env = "# local\nMODE=base\nAPI_TOKEN=local-only\nNAME='example value'\n";
+        fs::write(project.dir.join(".env"), env).unwrap();
+        let snapshot = project.read("sample").unwrap();
+        assert_eq!(snapshot.doc.env, "MODE=base\nNAME='example value'\n");
+        assert_eq!(
+            snapshot.doc.files[0].text,
+            source.replace("PASSWORD: local-only", MASK)
+        );
+        assert_eq!(snapshot.originals[0].text, source);
+        assert_eq!(
+            project.merge_env(env, "MODE=next\nEXTRA=enabled").unwrap(),
+            "# local\nMODE=next\nAPI_TOKEN=local-only\nEXTRA=enabled\n"
+        );
+        assert!(project.merge_env(env, "API_TOKEN=other").is_err());
+        assert!(redact("PASSWORD: |-\n  local-only").is_err());
+        assert!(redact("- --requirepass\n- local-only").is_err());
+        assert!(mounts(&source.replace("./data", "../other"), &project.dir).is_err());
+        std::os::unix::fs::symlink("data", project.dir.join("alias")).unwrap();
+        assert!(mounts(&source.replace("./data", "./alias"), &project.dir).is_err());
+    }
+
+    #[test]
     fn rejects_outside_paths_and_symlinks_before_compose_runs() {
         let (mut project, _cleanup) = fixture();
         std::os::unix::fs::symlink("compose.yml", project.dir.join(".env")).unwrap();
@@ -556,6 +803,40 @@ mod tests {
         project.files[0] = "../compose.yml".into();
         assert!(project.check("sample").is_err());
         assert!(!project_name("--help"));
+    }
+
+    #[test]
+    fn long_bind_paths_are_not_inline_keys() {
+        let source = "services:\n  db:\n    image: demo\n    volumes:\n      - type: bind\n        source: /data/tenant/postgres16/production/storage\n        target: /var/lib/postgresql/16/instance/data\n";
+        assert_eq!(redact(source).unwrap(), source);
+        assert!(
+            mounts(
+                "services: {db: {volumes: ['.//tmp/untrusted:/data']}}",
+                Path::new("/srv/app")
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn protected_yaml_only_accepts_mount_changes() {
+        let source = "services:\n  db:\n    image: demo\n    environment:\n      PASSWORD: local-only\n    volumes: [./data:/data]\n";
+        let visible = redact(source).unwrap();
+        let edited = visible.replace("./data", "./other");
+        assert!(
+            restore_lines(source, &visible, &edited).unwrap()
+                == source.replace("./data", "./other")
+        );
+        assert!(restore_lines(source, &visible, &edited.replace("demo", "another")).is_err());
+        assert!(restore_lines(source, &visible, &edited.replace(MASK, "")).is_err());
+        assert!(
+            restore_lines(
+                source,
+                &visible,
+                &edited.replace("    volumes:", "    command: [echo]\n    volumes:")
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -571,7 +852,12 @@ mod tests {
             "post_start: []",
         ] {
             assert!(
-                policy(&format!("services:\n  api:\n    {setting}")).is_err(),
+                {
+                    let text = format!("services:\n  api:\n    {setting}");
+                    policy(&text).is_err()
+                        || mounts(&text, Path::new("/tmp")).is_err()
+                        || redact(&text).unwrap() != text
+                },
                 "{setting}"
             );
         }

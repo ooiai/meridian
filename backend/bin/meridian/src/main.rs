@@ -4,7 +4,7 @@ use meridian_infra::Service;
 use serde_json::Value;
 use std::{env, io::Read};
 
-const AGENT_USAGE: &str = "usage: meridian agent <machine-url> <token-file> <projects.json>";
+const AGENT_USAGE: &str = "usage: meridian agent <machine-url> <token-file> [projects.json]";
 
 fn input() -> Result<Value> {
     let mut text = String::new();
@@ -106,12 +106,17 @@ async fn run() -> Result<()> {
     if op == "agent" {
         #[cfg(unix)]
         {
-            let (Some(endpoint), Some(token), Some(manifest), None) =
+            let (Some(endpoint), Some(token), manifest, None) =
                 (args.next(), args.next(), args.next(), args.next())
             else {
                 anyhow::bail!(AGENT_USAGE);
             };
-            return meridian_infra::agent::run(&endpoint, token.as_ref(), manifest.as_ref()).await;
+            return meridian_infra::agent::run(
+                &endpoint,
+                token.as_ref(),
+                manifest.as_deref().map(std::path::Path::new),
+            )
+            .await;
         }
         #[cfg(not(unix))]
         anyhow::bail!("Compose agent requires Unix");

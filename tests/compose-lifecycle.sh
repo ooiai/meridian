@@ -19,7 +19,15 @@ sample() {
 }
 cleanup() {
     if [ -n "${agent:-}" ]; then kill "$agent" 2>/dev/null || true; wait "$agent" || true; fi
+    for suffix in new imported failed; do
+        if [ -f "$dir/$suffix/compose.yml" ]; then
+            docker compose -p "$MERIDIAN_COMPOSE_FIXTURE-$suffix" -f "$dir/$suffix/compose.yml" down -v >/dev/null 2>&1 || true
+        fi
+    done
     sample down -v >/dev/null 2>&1 || true
+    if [ "$(docker volume inspect --format '{{index .Labels "com.docker.compose.project"}}' "${MERIDIAN_COMPOSE_FIXTURE}_scratch" 2>/dev/null)" = "$MERIDIAN_COMPOSE_FIXTURE" ]; then
+        docker volume rm "${MERIDIAN_COMPOSE_FIXTURE}_scratch" >/dev/null || true
+    fi
     docker compose -p "$stack" -f deploy/compose.production.yml down -v >/dev/null 2>&1 || true
     docker rm -fv "$stack-pg" "$stack-redis" >/dev/null 2>&1 || true
     docker network rm "$stack-data" >/dev/null 2>&1 || true
@@ -27,12 +35,20 @@ cleanup() {
     rm -rf "$dir"
 }
 trap cleanup EXIT
+mkdir "$MERIDIAN_COMPOSE_DIR/data" "$dir/outside" "$dir/outside/next"
+ln -s "$dir/outside/next" "$dir/outside/link"
+printf "old" >"$MERIDIAN_COMPOSE_DIR/data/check"
+printf "new" >"$dir/outside/next/check"
 cat >"$MERIDIAN_COMPOSE_DIR/compose.yml" <<'YAML'
 services:
   cache:
     image: redis:7-alpine
     environment:
       MODE: ${MODE}
+      LOCAL_TOKEN: ${LOCAL_TOKEN}
+    volumes:
+      - ./data:/fixtures:ro
+      - ./data:/remove-me:ro
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 1s
@@ -41,8 +57,7 @@ services:
   unchanged:
     image: redis:7-alpine
 YAML
-printf 'MODE=base\nLOCAL_TOKEN=%s\n' "$(openssl rand -hex 32)" >"$MERIDIAN_COMPOSE_DIR/.env"
-printf '{"%s":{"dir":"%s","files":["compose.yml"],"public_env":["MODE"]}}\n' "$MERIDIAN_COMPOSE_FIXTURE" "$MERIDIAN_COMPOSE_DIR" >"$dir/projects.json"
+printf 'MODE=base\nLOCAL_TOKEN=%s\nREMOVE_TOKEN=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" >"$MERIDIAN_COMPOSE_DIR/.env"
 for file in key password agent second; do openssl rand -hex 32 >"$MERIDIAN_SANDBOX_DIR/$file"; done
 cargo build --locked -p meridian
 docker network create "$stack-data" >/dev/null
@@ -65,6 +80,13 @@ cli() {
         -v "$MERIDIAN_SANDBOX_DIR:/etc/.lab:ro" "$stack-server:local" "$@"
 }
 cli migrate
+{
+    echo "BEGIN; ALTER TABLE compose_agents DROP COLUMN scan_requested; ALTER TABLE compose_jobs DROP COLUMN project_key, DROP COLUMN released_at;"
+    cat backend/migrations/meridian/20261228000100_compose_discovery.sql
+    echo "ALTER TABLE compose_agents DROP COLUMN directory_request, DROP COLUMN directory_reply;"
+    cat backend/migrations/meridian/20261229000100_compose_directories.sql
+    echo "ROLLBACK;"
+} | docker exec -i "$stack-pg" psql -U postgres -d meridian -v ON_ERROR_STOP=1
 cli add-user observer
 set -- $(PYTHONPATH=tests python3 - <<'PY'
 from integration import admin, session
@@ -76,7 +98,8 @@ PY
 )
 cli bind-agent "$1" /etc/.lab/agent
 cli bind-agent "$2" /etc/.lab/second
-MERIDIAN_CONFIG_FILE="$dir/no-server-config" target/debug/meridian agent "http://$MERIDIAN_MACHINE_BIND" "$MERIDIAN_SANDBOX_DIR/agent" "$dir/projects.json" &
+sample stop unchanged
+MERIDIAN_CONFIG_FILE="$dir/no-server-config" target/debug/meridian agent "http://$MERIDIAN_MACHINE_BIND" "$MERIDIAN_SANDBOX_DIR/agent" &
 agent=$!
 # Same project name on a second host. Its agent must see only its own jobs.
 PYTHONPATH=tests python3 - <<'PY'
@@ -92,11 +115,34 @@ assert requests.post(base+"next", json={"projects":[name]}, headers=headers, tim
 user=session("developer")
 ctx=dict(deployment="local-test")
 a,b=admin(user,"compose",ctx)["hosts"]
-assert a["projects"] == b["projects"] == [name]
-job=admin(user,"composeaction",dict(ctx,op="import",host=a["id"],revision=a["revision"],project=name,base=None))
+assert name in a["projects"] and b["projects"] == [name]
+key=a["projects"][name]["key"]
+assert a["projects"][name]["running"] == 1
+probe=dict(ctx,host=a["id"],revision=a["revision"],op="browse",request=dict(path="/tmp"))
+admin(session("observer"),"composeaction",probe,403)
+admin(user,"composeaction",dict(probe,host=b["id"],revision=b["revision"]),409)
+admin(user,"composeaction",dict(probe,op="launch",project=name),409)
+admin(user,"composeaction",dict(probe,op="launch",project="openresty"),403)
+admin(user,"composeaction",dict(probe,op="inspect",project=name+"-test",request=dict(path="/etc")),422)
+admin(user,"compose",dict(ctx,host=a["id"],revision=a["revision"],scan=True))
+admin(user,"compose",dict(ctx,host=a["id"],revision=a["revision"],project=name,key="wrong"),409)
+admin(user,"compose",dict(ctx,host=a["id"],revision=a["revision"],project="meridian-local"),403)
+job=admin(user,"composeaction",dict(ctx,op="import",host=a["id"],revision=a["revision"],project=name,key=key,base=None))
 assert requests.post(base+"finish",json=job,headers=headers,timeout=10).status_code==409
 other=dict(ctx,host=b["id"],revision=b["revision"],project=name)
 assert admin(user,"compose",other)["document"] is None
 admin(user,"composeaction",dict(other,op="preview",base=None,target=job["id"]),409)
+assert admin(user,"compose",dict(ctx,host=a["id"],revision=a["revision"],project=name,key=key))["base"] == job["id"]
 PY
+test "$(docker inspect --format '{{.State.Status}}' "$MERIDIAN_COMPOSE_FIXTURE-unchanged-1")" = exited
+sample start unchanged
+mkdir "$dir/new" "$dir/imported"
+cat >"$dir/imported/compose.yml" <<'YAML'
+services:
+  cache:
+    image: redis:7-alpine
+    environment:
+      MODE: ${MODE}
+YAML
+printf 'MODE=imported\nLOCAL_TOKEN=%s\n' "$(openssl rand -hex 32)" >"$dir/imported/.env"
 (cd frontend/apps/console && node_modules/.bin/playwright test tests/compose.spec.ts --output="$dir/results" --reporter=list)

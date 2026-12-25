@@ -25,3 +25,4 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "ring", "rustls-native-certs"] }
 base64 = "0.22"
 crypto_box = { version = "0.9.1", features = ["seal"] }
+libc = "0.2"

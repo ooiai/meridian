@@ -1,3 +1,5 @@
+import { PageHeader, MoreActions, PageSkeleton } from "./page-header";
+import { scopeMessage, scopePath, ScopeSummary } from "./scope-picker";
 import { ResourceManager, RoleManager } from "./resource-manager";
 import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -7,7 +9,6 @@ import {
   ArrowUpRight,
   ChevronRight,
   Plus,
-  RotateCw,
   Search,
   UsersRound,
   UserPlus,
@@ -121,8 +122,6 @@ export type DirectoryData = {
 export type Task =
   | { kind: "create"; project?: Project }
   | { kind: "grant"; login?: string; cluster?: string };
-const pathOf = (c: Cluster) =>
-  [c.project, c.environment, c.application, c.cluster].join(" / ");
 
 type Row = { id: string; search: string; cells: ReactNode[] };
 type AccountEvent = {
@@ -252,7 +251,11 @@ export function Directory({
     setStatus("ok");
     await Promise.all([query.refetch(), changed()]);
   }
-  function change(message: string, payload: object, path = "config/provision") {
+  function change(
+    message: ReactNode,
+    payload: object,
+    path = "config/provision",
+  ) {
     confirmAction(message, async () => {
       setBusy(true);
       try {
@@ -269,16 +272,18 @@ export function Directory({
   }
   if (query.isError)
     return (
-      <Alert variant="destructive">
-        <AlertDescription>
-          {t("无法读取管理目录。", "Could not load directory.")}
-          <Button variant="outline" onClick={() => query.refetch()}>
-            {t("重试", "Retry")}
-          </Button>
-        </AlertDescription>
-      </Alert>
+      <section className="workspace-panel">
+        <Alert variant="destructive">
+          <AlertDescription>
+            {t("无法读取管理目录。", "Could not load directory.")}
+            <Button variant="outline" onClick={() => query.refetch()}>
+              {t("重试", "Retry")}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      </section>
     );
-  if (!data) return <Spinner className="mx-auto my-10" />;
+  if (!data) return <PageSkeleton />;
   const project = projects
     ? data.projects.find((p) => p.id === detail)
     : undefined;
@@ -347,7 +352,7 @@ export function Directory({
           .map((g) => g.login);
         return {
           id,
-          search: pathOf(c) + " " + members.join(" "),
+          search: scopePath(c) + " " + members.join(" "),
           cells: [
             <Badge variant={c.production ? "destructive" : "secondary"}>
               {c.environment}
@@ -416,9 +421,9 @@ export function Directory({
         );
         return {
           id: g.cluster,
-          search: pathOf(c) + " " + access.join(" "),
+          search: scopePath(c) + " " + access.join(" "),
           cells: [
-            pathOf(c),
+            <ScopeSummary target={c} zh={zh} />,
             <div className="flex flex-wrap gap-1">
               {access.map((a) => (
                 <Badge variant="secondary" key={a}>
@@ -449,12 +454,14 @@ export function Directory({
                 disabled={busy}
                 onClick={() =>
                   change(
-                    pathOf(c) +
-                      "\n" +
+                    scopeMessage(
+                      c,
+                      zh,
                       t(
                         "撤销 " + member.login + " 在该集群的全部权限？",
                         "Revoke all cluster access for " + member.login + "?",
                       ),
+                    ),
                     {
                       op: "grant",
                       login: member.login,
@@ -501,7 +508,7 @@ export function Directory({
           p.name,
           p.display_name,
           p.description,
-          ...list.map(pathOf),
+          ...list.map(scopePath),
           ...members,
         ].join(" "),
         cells: [
@@ -695,107 +702,99 @@ export function Directory({
           {title}
         </Button>
       )}
-      <div className="title flex-wrap">
-        <h1 className="wrap-anywhere">
-          {project?.name ?? member?.login ?? title}
-        </h1>
-        <div className="flex flex-wrap gap-2">
+      <PageHeader
+        section={projects ? "projects" : "members"}
+        title={project?.name ?? member?.login ?? title}
+        zh={zh}
+        refreshing={query.isFetching}
+        onRefresh={() => void query.refetch()}
+      >
+        {project && (
+          <ResourceManager
+            project={project}
+            data={data}
+            session={session}
+            zh={zh}
+            done={done}
+          />
+        )}
+        {project && session.admin && !project.archived && (
           <Button
             variant="outline"
-            size="icon"
-            aria-label={t("刷新", "Refresh")}
-            disabled={query.isFetching}
-            onClick={() => query.refetch()}
+            disabled={busy}
+            onClick={() =>
+              change(
+                project.name +
+                  "\n" +
+                  (project.enabled
+                    ? t(
+                        "冻结整个项目？所有集群将停止提供配置，已运行的实例可能保留旧值。",
+                        "Freeze this project? Configuration access stops for every cluster.",
+                      )
+                    : t(
+                        "解冻项目并恢复仍有效的授权？",
+                        "Unfreeze this project and restore valid grants?",
+                      )),
+                {
+                  op: project.enabled ? "freeze" : "unfreeze",
+                  project: project.name,
+                  project_id: project.id,
+                  expected_epoch: project.epoch,
+                  login: session.login,
+                },
+              )
+            }
           >
-            {query.isFetching ? <Spinner /> : <RotateCw />}
+            {project.enabled
+              ? t("冻结项目", "Freeze")
+              : t("解冻项目", "Unfreeze")}
           </Button>
-          {project && (
-            <ResourceManager
-              project={project}
-              data={data}
-              session={session}
-              zh={zh}
-              done={done}
-            />
+        )}
+        {session.admin &&
+          member &&
+          !member.admin &&
+          member.login !== session.login && (
+            <>
+              <Button
+                variant="outline"
+                disabled={busy}
+                onClick={() => setAccount(member)}
+              >
+                {t("重置密码", "Reset password")}
+              </Button>
+              <Button
+                variant={member.enabled ? "destructive" : "outline"}
+                disabled={busy}
+                onClick={() =>
+                  change(
+                    member.login +
+                      "\n" +
+                      (member.enabled
+                        ? t(
+                            "停用后立即结束所有会话并禁止登录，已有授权将保留。",
+                            "Disable login and end all sessions? Grants will be retained.",
+                          )
+                        : t(
+                            "重新启用后，未过期的授权将恢复。请先核对下方权限。",
+                            "Re-enable login and restore unexpired grants? Review the permissions below first.",
+                          )),
+                    memberAction(member, member.enabled ? "disable" : "enable"),
+                    "auth/manage",
+                  )
+                }
+              >
+                {member.enabled
+                  ? t("停用账号", "Disable account")
+                  : t("启用账号", "Enable account")}
+              </Button>
+            </>
           )}
-          {!projects && !member && session.admin && (
-            <RoleManager data={data} session={session} zh={zh} done={done} />
-          )}
-          {project && session.admin && !project.archived && (
-            <Button
-              variant="outline"
-              disabled={busy}
-              onClick={() =>
-                change(
-                  project.name +
-                    "\n" +
-                    (project.enabled
-                      ? t(
-                          "冻结整个项目？所有集群将停止提供配置，已运行的实例可能保留旧值。",
-                          "Freeze this project? Configuration access stops for every cluster.",
-                        )
-                      : t(
-                          "解冻项目并恢复仍有效的授权？",
-                          "Unfreeze this project and restore valid grants?",
-                        )),
-                  {
-                    op: project.enabled ? "freeze" : "unfreeze",
-                    project: project.name,
-                    project_id: project.id,
-                    expected_epoch: project.epoch,
-                    login: session.login,
-                  },
-                )
-              }
-            >
-              {project.enabled
-                ? t("冻结项目", "Freeze")
-                : t("解冻项目", "Unfreeze")}
-            </Button>
-          )}
-          {session.admin &&
-            member &&
-            !member.admin &&
-            member.login !== session.login && (
-              <>
-                <Button
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => setAccount(member)}
-                >
-                  {t("重置密码", "Reset password")}
-                </Button>
-                <Button
-                  variant={member.enabled ? "destructive" : "outline"}
-                  disabled={busy}
-                  onClick={() =>
-                    change(
-                      member.login +
-                        "\n" +
-                        (member.enabled
-                          ? t(
-                              "停用后立即结束所有会话并禁止登录，已有授权将保留。",
-                              "Disable login and end all sessions? Grants will be retained.",
-                            )
-                          : t(
-                              "重新启用后，未过期的授权将恢复。请先核对下方权限。",
-                              "Re-enable login and restore unexpired grants? Review the permissions below first.",
-                            )),
-                      memberAction(
-                        member,
-                        member.enabled ? "disable" : "enable",
-                      ),
-                      "auth/manage",
-                    )
-                  }
-                >
-                  {member.enabled
-                    ? t("停用账号", "Disable account")
-                    : t("启用账号", "Enable account")}
-                </Button>
-              </>
+        {!projects && !member && (
+          <MoreActions zh={zh}>
+            {session.admin && (
+              <RoleManager data={data} session={session} zh={zh} done={done} />
             )}
-          {!projects && !member && (
+
             <Button
               variant="outline"
               disabled={!canGrant}
@@ -803,35 +802,35 @@ export function Directory({
             >
               {t("批量权限", "Bulk access")}
             </Button>
-          )}
-          {session.admin && !projects && !member && (
-            <Button onClick={() => setAccount("create")}>
-              <UserPlus data-icon="inline-start" />
-              {t("新建成员", "New member")}
-            </Button>
-          )}
-          {projects ? (
-            <Button
-              disabled={project ? !project.enabled : !session.admin}
-              onClick={() => setTask({ kind: "create", project })}
-            >
-              <Plus data-icon="inline-start" />
-              {project
-                ? t("新增集群", "Add cluster")
-                : t("新建项目", "New project")}
-            </Button>
-          ) : (
-            <Button
-              variant={member ? "default" : "outline"}
-              disabled={!canGrant || (member && !member.enabled)}
-              onClick={() => grant(member?.login)}
-            >
-              <Plus data-icon="inline-start" />
-              {t("添加授权", "Grant access")}
-            </Button>
-          )}
-        </div>
-      </div>
+          </MoreActions>
+        )}
+        {session.admin && !projects && !member && (
+          <Button onClick={() => setAccount("create")}>
+            <UserPlus data-icon="inline-start" />
+            {t("新建成员", "New member")}
+          </Button>
+        )}
+        {projects ? (
+          <Button
+            disabled={project ? !project.enabled : !session.admin}
+            onClick={() => setTask({ kind: "create", project })}
+          >
+            <Plus data-icon="inline-start" />
+            {project
+              ? t("新增集群", "Add cluster")
+              : t("新建项目", "New project")}
+          </Button>
+        ) : (
+          <Button
+            variant={member ? "default" : "outline"}
+            disabled={!canGrant || (member && !member.enabled)}
+            onClick={() => grant(member?.login)}
+          >
+            <Plus data-icon="inline-start" />
+            {t("添加授权", "Grant access")}
+          </Button>
+        )}
+      </PageHeader>
       {member && (
         <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
           <Badge variant="outline">{role(member)}</Badge>
