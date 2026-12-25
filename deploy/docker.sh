@@ -11,6 +11,7 @@ if [ "$mode" = local ]; then
     project=meridian-local
     password="$PWD/.lab/password"
     if [ -n "${MERIDIAN_SANDBOX_DIR:-}" ]; then
+        unset MERIDIAN_LOCAL_SERVER_IP
         dir=$MERIDIAN_SANDBOX_DIR
         project=$(basename "$dir")
         case "$project" in meridian-test-?*) ;; *) exit 1;; esac
@@ -19,6 +20,10 @@ if [ "$mode" = local ]; then
         export MERIDIAN_LOCAL_NETWORK="$project-data"
         password="$dir/password"
         : "${MERIDIAN_ADMIN_PORT:?}" "${MERIDIAN_CONSOLE_PORT:?}" "${MERIDIAN_MACHINE_PORT:?}"
+    elif [ -z "${MERIDIAN_LOCAL_SERVER_IP:-}" ] && [ -s .lab/server-ip ]; then
+        # Keep the source IP pinned for SSH authorized_keys on this host only.
+        MERIDIAN_LOCAL_SERVER_IP=$(cat .lab/server-ip)
+        export MERIDIAN_LOCAL_SERVER_IP
     fi
 else
     test "$mode" = production
@@ -44,6 +49,9 @@ else
     fi
 fi
 compose() {
+    # One-off checks, migrations and initialization run alongside the live server.
+    ip=${MERIDIAN_LOCAL_SERVER_IP:-}
+    if [ "$1" = run ]; then ip=; fi
     if [ -n "${MERIDIAN_DOCKER_DIR:-}" ]; then
         set -- -f deploy/compose.docker-hosts.yml "$@"
     fi
@@ -56,7 +64,7 @@ compose() {
     if [ "$mode" = local ]; then
         set -- -f deploy/compose.local.yml "$@"
     fi
-    docker compose -p "$project" -f deploy/compose.production.yml "$@"
+    MERIDIAN_LOCAL_SERVER_IP="$ip" docker compose -p "$project" -f deploy/compose.production.yml "$@"
 }
 case "$action" in
     stop) compose stop; exit ;;

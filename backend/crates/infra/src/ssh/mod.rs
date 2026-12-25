@@ -281,9 +281,17 @@ impl Service {
         let session = timeout(Duration::from_secs(10), Session::connect(addr, pin, login))
             .await
             .context("ssh_unreachable")??;
-        let mut tx = self.db.begin().await?;
-        admin::require_admin(&mut tx, uid).await?;
         if op == "test" {
+            // Exercise the same PTY and shell requests as the browser. Never send a command.
+            let probe = timeout(
+                Duration::from_secs(8),
+                terminal::Terminal::open(session, 80, 24),
+            )
+            .await
+            .context("ssh_timeout")??;
+            let _ = timeout(Duration::from_secs(2), probe.close()).await;
+            let mut tx = self.db.begin().await?;
+            admin::require_admin(&mut tx, uid).await?;
             audit(
                 &mut tx,
                 None,
@@ -294,8 +302,10 @@ impl Service {
             )
             .await?;
             tx.commit().await?;
-            return Ok(json!({"ok":true}));
+            return Ok(json!({"ok":true,"shell":true}));
         }
+        let mut tx = self.db.begin().await?;
+        admin::require_admin(&mut tx, uid).await?;
         let name = string(v, "name")?;
         DockerHost::validate_name(name)?;
         let host = if let Some(host) = host {

@@ -21,6 +21,7 @@ import paramiko
 import requests
 from integration import admin, session
 from terminal_peer import Shell
+from openssh_peer import openssh
 
 logging.getLogger("paramiko").setLevel(logging.CRITICAL)
 stack = Path(os.environ["MERIDIAN_SANDBOX_DIR"]).name
@@ -272,7 +273,7 @@ assert pin == "SHA256:" + base64.b64encode(
 ).decode().rstrip("=")
 temporary = encrypt("password", passwd)
 ssh("test", 422, **target, pin="untrusted", sealed=temporary)
-ssh("test", **target, pin=pin, sealed=temporary)
+assert ssh("test", **target, pin=pin, sealed=temporary)["shell"]
 name = home.name
 credential = ssh("credential", name=name, sealed=encrypt("key", identity.getvalue()))[
     "id"
@@ -311,18 +312,25 @@ try:
     admin(user, "terminal", dict(grant, deployment="different"), 403)
     admin(user, "terminal", dict(grant, ssh_revision="999"), 409)
     if os.environ.get("MERIDIAN_SSH_BROWSER") == "1":
-        subprocess.run(
-            [
-                "node_modules/.bin/playwright",
-                "test",
-                "tests/terminal.spec.ts",
-                "--output=" + str(home / "terminal-tests"),
-                "--reporter=list",
-            ],
-            cwd="frontend/apps/console",
-            check=True,
-            env=dict(os.environ, MERIDIAN_SSH_FIXTURE=name),
-        )
+        with openssh(stack, home, docker) as (terminal, private):
+            observed = ssh("fingerprint", ip=terminal["ip"], port=22)
+            assert observed["pin"] == terminal["pin"]
+            stored = ssh("credential", name=terminal["name"], sealed=encrypt("key", private))
+            terminal.update(credential=stored["id"], credential_revision="1")
+            assert ssh("test", **terminal)["shell"]
+            ssh("save", **terminal)
+            subprocess.run(
+                [
+                    "node_modules/.bin/playwright",
+                    "test",
+                    "tests/terminal.spec.ts",
+                    "--output=" + str(home / "terminal-tests"),
+                    "--reporter=list",
+                ],
+                cwd="frontend/apps/console",
+                check=True,
+                env=dict(os.environ, MERIDIAN_SSH_FIXTURE=terminal["name"]),
+            )
         # Audit must contain connection metadata only, never terminal I/O.
         events = docker(
             "exec",

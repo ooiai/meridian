@@ -12,6 +12,8 @@ use tokio::{
 
 const TICKET_TTL: Duration = Duration::from_secs(30);
 const IDLE: Duration = Duration::from_secs(30 * 60);
+const WINDOW: usize = 256 * 1024;
+const WARNING: Duration = Duration::from_secs(120);
 const IO: Duration = Duration::from_secs(8);
 
 struct Ticket {
@@ -66,7 +68,7 @@ impl Hub {
             tokio::time::sleep(TICKET_TTL).await;
             hub.pending.lock().unwrap().remove(&key);
         });
-        Ok(json!({"ticket":ticket}))
+        Ok(json!({"ticket":ticket,"flow":true,"metrics":true}))
     }
     fn redeem(&self, key: &str, cookie: &str) -> Option<TerminalTarget> {
         let mut pending = self.pending.lock().unwrap();
@@ -134,6 +136,17 @@ impl Size {
 struct Hello {
     ticket: String,
     size: Size,
+    #[serde(default)]
+    flow: bool,
+    #[serde(default)]
+    metrics: bool,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Control {
+    Resize(Size),
+    Ack { ack: usize },
 }
 
 async fn serve_socket(a: Admin, cookie: String, mut ws: WebSocket) {
@@ -168,9 +181,17 @@ async fn serve_socket(a: Admin, cookie: String, mut ws: WebSocket) {
             {
                 "forbidden"
             } else {
-                relay(&mut ws, &mut terminal, &a, changes, &target, &cookie)
-                    .await
-                    .unwrap_or("disconnected")
+                relay(
+                    &mut ws,
+                    &mut terminal,
+                    &a,
+                    changes,
+                    &target,
+                    &cookie,
+                    &hello,
+                )
+                .await
+                .unwrap_or("disconnected")
             };
             let _ = timeout(Duration::from_secs(2), terminal.close()).await;
             reason
@@ -180,10 +201,11 @@ async fn serve_socket(a: Admin, cookie: String, mut ws: WebSocket) {
             "ssh_auth" => "ssh_auth",
             "ssh_key" => "ssh_key",
             "forbidden" | "conflict" => "forbidden",
-            "pty" | "shell" => "pty",
+            "ssh_pty" => "pty",
+            "ssh_shell" => "shell",
             _ => "ssh_unreachable",
         },
-        Err(_) => "ssh_unreachable",
+        Err(_) => "timeout",
     };
     let _ = timeout(IO, async {
         ws.send(Message::Text(reason.into())).await?;
@@ -199,6 +221,28 @@ async fn serve_socket(a: Admin, cookie: String, mut ws: WebSocket) {
     }
 }
 
+// One outstanding WebSocket heartbeat. Ignore stale, duplicate and unsolicited replies.
+#[derive(Default)]
+struct Probe {
+    seq: u64,
+    sent: Option<Instant>,
+}
+
+impl Probe {
+    fn ping(&mut self) -> Message {
+        self.seq += 1;
+        self.sent = Some(Instant::now());
+        Message::Ping(self.seq.to_be_bytes().to_vec().into())
+    }
+
+    fn receive(&mut self, payload: &[u8]) -> Option<Duration> {
+        if payload != self.seq.to_be_bytes() {
+            return None;
+        }
+        self.sent.take().map(|sent| sent.elapsed())
+    }
+}
+
 async fn relay(
     ws: &mut WebSocket,
     terminal: &mut Terminal,
@@ -206,17 +250,32 @@ async fn relay(
     mut changes: watch::Receiver<()>,
     target: &TerminalTarget,
     cookie: &str,
+    hello: &Hello,
 ) -> Result<&'static str> {
     let mut stop = a.stop.clone();
     let mut pulse = interval(Duration::from_secs(15));
     pulse.tick().await;
-    let mut last_pong = Instant::now();
+    let flow = hello.flow;
+    let started = Instant::now();
+    let mut last_pong = started;
+    let mut probe = Probe::default();
     let mut deadline = Instant::now() + IDLE;
+    let mut warned = false;
+    // Stop pulling from SSH until xterm has parsed outstanding output.
+    // Resize, input, revocation and heartbeat remain available while paused.
+    let mut pending = 0usize;
     timeout(IO, ws.send(Message::Text("connected".into()))).await??;
+    if hello.metrics {
+        timeout(IO, ws.send(probe.ping())).await??;
+    }
     loop {
         tokio::select! {
             _=stop.changed()=>return Ok("shutdown"),
             _=sleep_until(deadline)=>return Ok("idle"),
+            _=sleep_until(deadline - WARNING), if !warned && flow => {
+                warned = true;
+                timeout(IO,ws.send(Message::Text("idle_warning".into()))).await??;
+            }
             _=changes.changed()=>{
                 if !timeout(IO,target.allowed(&a.service,cookie)).await?{return Ok("forbidden")}
             }
@@ -224,23 +283,40 @@ async fn relay(
                 if last_pong.elapsed()>Duration::from_secs(45){return Ok("disconnected")}
                 // Also cover expiry and revocations originating in other processes.
                 if !timeout(IO,target.allowed(&a.service,cookie)).await?{return Ok("forbidden")}
-                timeout(IO,ws.send(Message::Ping(Default::default()))).await??;
+                timeout(IO,ws.send(probe.ping())).await??;
             }
-            output=terminal.read()=>{
+            output=terminal.read(), if pending < WINDOW =>{
                 let Some(bytes)=output else{return Ok("ended")};
+                if flow { pending += bytes.len(); }
                 timeout(IO,ws.send(Message::Binary(bytes.into()))).await??;
             }
             frame=ws.recv()=>match frame{
                 Some(Ok(Message::Binary(bytes))) if !bytes.is_empty()=>{
                     timeout(IO,terminal.write(&bytes)).await??;
                     deadline=Instant::now()+IDLE;
+                    if warned {
+                        warned = false;
+                        timeout(IO,ws.send(Message::Text("connected".into()))).await??;
+                    }
                 }
                 Some(Ok(Message::Text(raw)))=>{
-                    let size:Size=serde_json::from_str(&raw)?;
-                    ensure!(size.valid(),"invalid");
-                    timeout(IO,terminal.resize(size.cols,size.rows)).await??;
+                    match serde_json::from_str::<Control>(&raw)? {
+                        Control::Resize(size) if size.valid() => {
+                            timeout(IO,terminal.resize(size.cols,size.rows)).await??;
+                        }
+                        Control::Ack{ack} if flow && ack > 0 && ack <= pending => pending -= ack,
+                        _ => return Ok("invalid"),
+                    }
                 }
-                Some(Ok(Message::Pong(_)))=> last_pong=Instant::now(),
+                Some(Ok(Message::Pong(payload)))=>{
+                    if let Some(rtt)=probe.receive(&payload) {
+                        last_pong=Instant::now();
+                        if hello.metrics {
+                            let sample=json!({"rtt_ms":rtt.as_millis(),"seconds":started.elapsed().as_secs()});
+                            timeout(IO,ws.send(Message::Text(sample.to_string().into()))).await??;
+                        }
+                    }
+                }
                 Some(Ok(Message::Ping(_)))=>{},
                 _=>return Ok("disconnected"),
             }
@@ -250,6 +326,11 @@ async fn relay(
 
 #[test]
 fn bounds_terminal_frames() {
+    assert!(matches!(
+        serde_json::from_str::<Control>(r#"{"ack":65536}"#),
+        Ok(Control::Ack { ack: 65536 })
+    ));
+    assert!(serde_json::from_str::<Control>(r#"{"ack":1,"rows":3}"#).is_err());
     assert!(Size { cols: 80, rows: 24 }.valid());
     assert!(
         !Size {
@@ -263,4 +344,22 @@ fn bounds_terminal_frames() {
         serde_json::from_str::<Hello>(r#"{"ticket":"x","size":{"rows":1,"cols":20},"ip":"host"}"#)
             .is_err()
     );
+}
+
+#[test]
+fn heartbeat_only_measures_the_latest_reply_once() {
+    let mut probe = Probe::default();
+    assert!(probe.receive(&[0; 8]).is_none());
+    let Message::Ping(old) = probe.ping() else {
+        unreachable!()
+    };
+    let Message::Ping(new) = probe.ping() else {
+        unreachable!()
+    };
+    assert!(probe.receive(&old).is_none());
+    assert!(probe.receive(&new).is_some());
+    assert!(probe.receive(&new).is_none());
+    let hello: Hello =
+        serde_json::from_str(r#"{"ticket":"x","size":{"cols":80,"rows":24},"flow":true}"#).unwrap();
+    assert!(!hello.metrics);
 }

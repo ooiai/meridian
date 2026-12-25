@@ -61,6 +61,14 @@ test("encrypted credentials, pinned SSH host and remote install", async ({
   ).toBeTruthy();
   await btn("测试连接").click();
   await expect(dialog).toContainText("SSH 连接成功");
+  for (const step of [
+    "网络连接",
+    "主机指纹",
+    "身份认证",
+    "分配 PTY",
+    "启动 Shell",
+  ])
+    await expect(dialog).toContainText("✓ " + step);
   await btn("一键安装").click();
   await expect(dialog).toContainText("已完成", { timeout: 65000 });
   await dialog

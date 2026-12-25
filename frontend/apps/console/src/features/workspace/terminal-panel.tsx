@@ -15,8 +15,16 @@ import {
   Ellipsis,
   Eraser,
   LogOut,
+  Search,
+  Pencil,
+  FilePenLine,
+  CopyPlus,
+  Columns2,
+  PanelsTopLeft,
+  ChevronRight,
+  Activity,
 } from "lucide-react";
-import { api, type Session } from "@/shared/api";
+import { api, ApiError, type Session } from "@/shared/api";
 import { cn } from "@/shared/utils";
 import { useIsMobile } from "@/shared/hooks/use-mobile";
 import { Button } from "@/shared/ui/button";
@@ -60,6 +68,17 @@ import { Popover, PopoverTrigger, PopoverContent } from "@/shared/ui/popover";
 import { Input } from "@/shared/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/shared/ui/tabs";
 import { Spinner } from "@/shared/ui/spinner";
+import { Textarea } from "@/shared/ui/textarea";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuGroup,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+  ContextMenuShortcut,
+} from "@/shared/ui/context-menu";
+import { TerminalFind, TerminalKeys } from "./terminal-controls";
 import { TerminalScreen, type TabSession } from "./terminal-screen";
 import {
   SshDialog,
@@ -83,20 +102,6 @@ export function TerminalButton({ id, zh }: { id: string; zh: boolean }) {
   );
 }
 
-const keys = [
-  ["Esc", "\x1b"],
-  ["Tab", "\t"],
-  ["Ctrl", ""],
-  ["Alt", ""],
-  ["/", "/"],
-  ["-", "-"],
-  ["|", "|"],
-  ["~", "~"],
-  ["←", "\x1b[D"],
-  ["↑", "\x1b[A"],
-  ["↓", "\x1b[B"],
-  ["→", "\x1b[C"],
-];
 type Pending = { host: Machine; replace?: number };
 export function TerminalPanel({
   active,
@@ -112,11 +117,27 @@ export function TerminalPanel({
   consume: () => void;
 }) {
   const t = (cn: string, en: string) => (zh ? cn : en);
-  const mobile = useIsMobile();
+  const mobile = useIsMobile(1024);
   const [tabs, setTabs] = useState<TabSession[]>([]);
   const [selected, select] = useState(0);
+  const [pair, split] = useState<[number, number]>();
+  const divided = !!pair && !mobile;
   const next = useRef(0);
   const [size, font] = useState(14);
+  const [finding, find] = useState(false);
+  const [naming, rename] = useState<TabSession>();
+  const [fresh, newSession] = useState(false);
+  const dragged = useRef<number | undefined>(undefined);
+  const [tools, menu] = useState(false);
+  const prefs = "meridian.terminal.fontSize";
+  useEffect(() => {
+    const n = Number(localStorage.getItem(prefs));
+    if (n >= 10 && n <= 24) font(n);
+  }, []);
+  const changeSize = (n: number) => {
+    font(n);
+    localStorage.setItem(prefs, String(n));
+  };
   const [modifier, control] = useState("");
   const [expanded, expand] = useState(true);
   const [full, maximize] = useState(false);
@@ -156,13 +177,18 @@ export function TerminalPanel({
         .toLowerCase()
         .includes(search.trim().toLowerCase()),
     ) ?? [];
-  const status = (id: number, state: string) =>
+  const status = (id: number, state: Partial<TabSession>) =>
     setTabs((prev) =>
-      prev.map((tab) => (tab.id === id ? { ...tab, status: state } : tab)),
+      prev.map((tab) => (tab.id === id ? { ...tab, ...state } : tab)),
     );
   const labels: Record<string, string> = {
     connecting: t("正在连接", "Connecting"),
     connected: t("已连接", "Connected"),
+    shutdown: t("服务正在重启", "Server restarting"),
+    shell: t("Shell 启动失败", "Shell failed"),
+    congestion: t("传输积压，请重新连接", "Stream overloaded"),
+    timeout: t("SSH 握手超时", "SSH timed out"),
+    disconnected: t("网络连接中断", "Network disconnected"),
     ended: t("会话已结束", "Session ended"),
     idle: t("空闲超时", "Idle timeout"),
     forbidden: t("授权已失效", "Access revoked"),
@@ -173,7 +199,12 @@ export function TerminalPanel({
     ssh_unreachable: t("服务器不可达", "Unreachable"),
   };
   function choose(id: number) {
+    // Selecting a third session replaces only the focused pane.
+    if (pair && !pair.includes(id))
+      split(pair[0] === selected ? [id, pair[1]] : [pair[0], id]);
     select(id);
+    find(false);
+    menu(false);
     control("");
     fail("");
   }
@@ -181,6 +212,16 @@ export function TerminalPanel({
     setTabs((all) => all.filter((item) => item.id !== tab.id));
     control("");
     if (tabs.length === 1) maximize(false);
+    if (pair?.includes(tab.id)) {
+      split(undefined);
+      if (visible?.id === tab.id)
+        choose(pair[0] === tab.id ? pair[1] : pair[0]);
+      return;
+    }
+    if (visible?.id === tab.id) {
+      const index = tabs.findIndex((item) => item.id === tab.id);
+      choose((tabs[index - 1] ?? tabs[index + 1])?.id ?? 0);
+    }
   }
   function paste(tab: TabSession, text: string) {
     if (!text) return;
@@ -188,29 +229,45 @@ export function TerminalPanel({
       fail(t("粘贴内容过长，请分段粘贴。", "Paste smaller chunks."));
       return;
     }
-    if (/[\r\n\x1b]/.test(text)) review({ tab, text });
+    if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(text)) review({ tab, text });
     else tab.terminal.current?.paste(text);
   }
-  function showHosts() {
+  function showHosts(create = true) {
+    newSession(create);
     filter("");
     list(true);
   }
-  async function connect({ host, replace }: Pending, fields?: FormData) {
+  async function connect(
+    { host, replace }: Pending,
+    fields?: FormData,
+    attempt = 0,
+  ) {
     if (waiting || !data) return;
     wait(true);
     fail("");
     try {
       const credential = data.credentials.find((c) => c.id === host.credential);
-      const { ticket } = await write<{ ticket: string }>("config/terminal", {
+      const prior = tabs.find((it) => it.id === replace);
+      const body = {
         deployment,
         host: host.id,
         revision: host.revision,
         ssh_revision: host.ssh_revision,
         credential_revision: credential?.revision,
         sealed: fields ? await sealed(fields, data.input_key) : undefined,
-      });
+      };
+      type Grant = { ticket: string; flow?: boolean; metrics?: boolean };
+      // Background retries must never prompt for a password or reuse an input buffer.
+      const { ticket, flow, metrics } = attempt
+        ? await api<Grant>("config/terminal", body, session.csrf)
+        : await write<Grant>("config/terminal", body);
       const tab: TabSession = {
-        id: ++next.current,
+        id: replace ?? ++next.current,
+        title: prior?.title,
+        flow,
+        metrics,
+        attempt,
+        search: { current: null },
         host,
         ticket,
         status: "connecting",
@@ -221,18 +278,35 @@ export function TerminalPanel({
           ? all.map((prev) => (prev.id === replace ? tab : prev))
           : [...all, tab],
       );
-      choose(tab.id);
-      if (mobile) maximize(true);
+      if (!attempt) {
+        choose(tab.id);
+        if (mobile) maximize(true);
+      }
       prompt(undefined);
     } catch (e) {
+      if (attempt && replace) {
+        const transient = !(e instanceof ApiError) || Number(e.message) >= 500;
+        status(replace, { attempt: transient ? attempt : 2 });
+        if (transient && attempt < 2) return;
+      }
       if (!(e instanceof VerificationCancelled)) fail(sshError(e, zh));
     } finally {
       wait(false);
     }
   }
-  function open(id: string, replace?: number) {
+  function open(id: string, replace?: number, create = false) {
     list(false);
     fail("");
+    const existing = tabs.find(
+      (it) =>
+        it.host.id === id && ["connecting", "connected"].includes(it.status),
+    );
+    if (!replace && !create && existing) {
+      choose(existing.id);
+      if (mobile) maximize(true);
+      existing.terminal.current?.focus();
+      return;
+    }
     const host = data?.hosts.find((h) => h.id === id);
     if (!host)
       return fail(t("连接信息已变化，请刷新。", "Refresh server list."));
@@ -247,10 +321,50 @@ export function TerminalPanel({
     if (host.credential) void connect({ host, replace });
     else prompt({ host, replace });
   }
+  const live = tabs.some((it) =>
+    ["connecting", "connected"].includes(it.status),
+  );
+  useEffect(() => {
+    if (!live) return;
+    const guard = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = true;
+    };
+    window.addEventListener("beforeunload", guard);
+    return () => window.removeEventListener("beforeunload", guard);
+  }, [live]);
+  const retry = !!(
+    active &&
+    visible?.host.credential &&
+    visible.attempt < 2 &&
+    ["disconnected", "shutdown"].includes(visible.status)
+  );
+  useEffect(() => {
+    if (!retry || !visible || waiting) return;
+    const timer = window.setTimeout(
+      () =>
+        void connect(
+          { host: visible.host, replace: visible.id },
+          undefined,
+          visible.attempt + 1,
+        ),
+      visible.attempt ? 5000 : 2000,
+    );
+    return () => clearTimeout(timer);
+  }, [retry, visible?.id, visible?.ticket, visible?.attempt, waiting]);
+  useEffect(() => {
+    if (active)
+      panel.current
+        ?.querySelector('[role="tab"][aria-selected="true"]')
+        ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [active, visible?.id]);
   const handled = useRef<typeof request>(undefined);
   useEffect(() => {
     if (!active) {
       list(false);
+      rename(undefined);
+      menu(false);
+      find(false);
       prompt(undefined);
       edit(undefined);
       review(undefined);
@@ -314,7 +428,7 @@ export function TerminalPanel({
             key={h.id}
             disabled={waiting}
             className="h-auto justify-start py-3"
-            onClick={() => open(h.id)}
+            onClick={() => open(h.id, undefined, sheet && fresh)}
           >
             <Server data-icon="inline-start" />
             <span className="grid min-w-0 flex-1 gap-1 text-left">
@@ -349,6 +463,58 @@ export function TerminalPanel({
     </Alert>
   );
   const term = visible?.terminal.current;
+  const title = (tab: TabSession) =>
+    tab.title || tab.host.name + " · " + tab.id;
+  const switchLabel = t("会话管理", "Manage sessions");
+  const latency = (tab: TabSession) => {
+    if (!tab.sample || tab.status !== "connected") return null;
+    const label = t(
+      "浏览器到 Meridian 往返延迟",
+      "Browser to Meridian round trip",
+    );
+    return (
+      <Badge
+        variant="outline"
+        title={label}
+        aria-label={label + " " + tab.sample.rtt_ms + " ms"}
+      >
+        <Activity data-icon="inline-start" />
+        {tab.sample.rtt_ms} ms
+      </Badge>
+    );
+  };
+  const disconnect = (tab: TabSession) =>
+    ["connected", "connecting"].includes(tab.status)
+      ? review({ tab })
+      : close(tab);
+  async function copy() {
+    const text = term?.getSelection();
+    if (!text)
+      return fail(t("请先选择终端文本。", "Select terminal text first."));
+    try {
+      await navigator.clipboard.writeText(text);
+      fail("");
+    } catch {
+      fail(t("复制失败", "Copy failed"));
+    }
+  }
+  async function fromClipboard() {
+    if (!visible || !connected) return;
+    try {
+      paste(visible, await navigator.clipboard.readText());
+    } catch {
+      review({ tab: visible, text: "" });
+    }
+  }
+  function reorder(id: number) {
+    const from = tabs.findIndex((it) => it.id === dragged.current);
+    const to = tabs.findIndex((it) => it.id === id);
+    if (from < 0 || from === to) return;
+    const ordered = [...tabs];
+    ordered.splice(to, 0, ...ordered.splice(from, 1));
+    setTabs(ordered);
+  }
+  const handleKey = (key: string) => (key === "c" ? void copy() : find(true));
   return (
     <section
       ref={panel}
@@ -361,7 +527,7 @@ export function TerminalPanel({
           variant="ghost"
           size="icon-sm"
           aria-label={t("切换服务器列表", "Toggle servers")}
-          onClick={() => (mobile ? showHosts() : expand(!expanded))}
+          onClick={() => (mobile ? showHosts(false) : expand(!expanded))}
         >
           <PanelLeft />
         </Button>
@@ -369,12 +535,51 @@ export function TerminalPanel({
           {t("SSH 终端", "SSH Terminal")}
         </h1>
         {waiting && <Spinner />}
-        <Button size="sm" disabled={waiting} onClick={showHosts}>
+        {visible && !mobile && (
+          <Button
+            size="sm"
+            variant={divided ? "secondary" : "outline"}
+            aria-pressed={divided}
+            disabled={tabs.length < 2}
+            title={
+              tabs.length < 2
+                ? t("请先新建第二个连接", "Open a second session first")
+                : undefined
+            }
+            onClick={() => {
+              const other = tabs.find((tab) => tab.id !== visible.id);
+              if (divided || !other) split(undefined);
+              else
+                split(
+                  tabs[0] === visible
+                    ? [visible.id, other.id]
+                    : [other.id, visible.id],
+                );
+              term?.focus();
+            }}
+          >
+            <Columns2 data-icon="inline-start" />
+            {divided
+              ? t("退出分屏", "Exit split")
+              : t("左右分屏", "Split view")}
+          </Button>
+        )}
+        {visible && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t("搜索终端输出", "Find in terminal")}
+            onClick={() => find(!finding)}
+          >
+            <Search />
+          </Button>
+        )}
+        <Button size="sm" disabled={waiting} onClick={() => showHosts()}>
           <Plus data-icon="inline-start" />
           {t("新建连接", "New session")}
         </Button>
         {visible && (
-          <Popover>
+          <Popover open={tools} onOpenChange={menu}>
             <PopoverTrigger asChild>
               <Button
                 aria-label={t("终端工具", "Terminal tools")}
@@ -390,7 +595,7 @@ export function TerminalPanel({
                   variant="ghost"
                   size="icon-sm"
                   aria-label={t("减小字号", "Smaller font")}
-                  onClick={() => font(Math.max(10, size - 1))}
+                  onClick={() => changeSize(Math.max(10, size - 1))}
                 >
                   <Minus />
                 </Button>
@@ -399,45 +604,68 @@ export function TerminalPanel({
                   variant="ghost"
                   size="icon-sm"
                   aria-label={t("增大字号", "Larger font")}
-                  onClick={() => font(Math.min(24, size + 1))}
+                  onClick={() => changeSize(Math.min(24, size + 1))}
                 >
                   <Plus />
                 </Button>
               </div>
               <Button
-                className="justify-start"
                 variant="ghost"
+                className="justify-start"
+                onClick={() => {
+                  menu(false);
+                  rename(visible);
+                }}
+              >
+                <Pencil data-icon="inline-start" />
+                {t("重命名标签", "Rename tab")}
+              </Button>
+              <Button
+                variant="ghost"
+                className="justify-start"
+                onClick={() => {
+                  menu(false);
+                  open(visible.host.id, undefined, true);
+                }}
+              >
+                <CopyPlus data-icon="inline-start" />
+                {t("新建同主机连接", "New session on this host")}
+              </Button>
+              <Button
+                variant="ghost"
+                className="justify-start"
                 disabled={!term}
-                onClick={async () => {
-                  const text = term?.getSelection();
-                  if (!text)
-                    return fail(
-                      t("请先选择终端文本。", "Select terminal text first."),
-                    );
-                  try {
-                    await navigator.clipboard.writeText(text);
-                  } catch {
-                    fail(t("复制失败", "Copy failed"));
-                  }
+                onClick={() => {
+                  menu(false);
+                  void copy();
                 }}
               >
                 <Copy data-icon="inline-start" />
                 {t("复制选区", "Copy selection")}
               </Button>
               <Button
-                className="justify-start"
                 variant="ghost"
+                className="justify-start"
                 disabled={!connected}
-                onClick={async () => {
-                  try {
-                    paste(visible, await navigator.clipboard.readText());
-                  } catch {
-                    fail(t("无法读取剪贴板", "Clipboard unavailable"));
-                  }
+                onClick={() => {
+                  menu(false);
+                  void fromClipboard();
                 }}
               >
                 <ClipboardPaste data-icon="inline-start" />
                 {t("粘贴", "Paste")}
+              </Button>
+              <Button
+                variant="ghost"
+                className="justify-start"
+                disabled={!connected}
+                onClick={() => {
+                  menu(false);
+                  review({ tab: visible, text: "" });
+                }}
+              >
+                <FilePenLine data-icon="inline-start" />
+                {t("编辑命令", "Compose input")}
               </Button>
               <Button
                 className="justify-start"
@@ -450,7 +678,10 @@ export function TerminalPanel({
               <Button
                 variant="ghost"
                 className="justify-start"
-                onClick={() => review({ tab: visible })}
+                onClick={() => {
+                  menu(false);
+                  disconnect(visible);
+                }}
               >
                 <LogOut data-icon="inline-start" />
                 {t("关闭会话", "Close session")}
@@ -494,73 +725,228 @@ export function TerminalPanel({
                     className="min-w-0 flex-1 justify-start overflow-x-auto"
                   >
                     {tabs.map((tab) => (
-                      <TabsTrigger
-                        className="max-w-52 shrink-0 grow-0"
+                      <div
                         key={tab.id}
-                        value={String(tab.id)}
+                        className="flex h-full shrink-0 items-center"
+                        draggable
+                        onDragStart={(e) => {
+                          dragged.current = tab.id;
+                          e.dataTransfer.effectAllowed = "move";
+                          e.dataTransfer.setData("text/plain", "");
+                        }}
+                        onDragOver={(e) => {
+                          if (dragged.current) e.preventDefault();
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          reorder(tab.id);
+                        }}
+                        onDragEnd={() => (dragged.current = undefined)}
                       >
-                        <span
-                          className={cn(
-                            "size-2 shrink-0 rounded-full",
-                            tab.status === "connected"
-                              ? "bg-primary"
-                              : "bg-muted-foreground",
-                          )}
-                        />
-                        <span className="truncate">
-                          {tab.host.name} · {tab.id}
-                        </span>
-                      </TabsTrigger>
+                        <TabsTrigger
+                          onDoubleClick={() => rename(tab)}
+                          title={hostLabel(tab.host)}
+                          className="max-w-52 shrink-0 grow-0"
+                          key={tab.id}
+                          value={String(tab.id)}
+                        >
+                          <span
+                            className={cn(
+                              "size-2 shrink-0 rounded-full",
+                              tab.status === "connected"
+                                ? "bg-primary"
+                                : "bg-muted-foreground",
+                            )}
+                          />
+                          <span className="truncate">{title(tab)}</span>
+                        </TabsTrigger>
+                        <Button
+                          disabled={waiting}
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={
+                            visible.id === tab.id
+                              ? t("关闭当前终端", "Close current terminal")
+                              : t("关闭 ", "Close ") + title(tab)
+                          }
+                          onClick={() => disconnect(tab)}
+                        >
+                          <X />
+                        </Button>
+                      </div>
                     ))}
                   </TabsList>
+                  {mobile && tabs.length > 1 && (
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label={t("下一会话", "Next session")}
+                      onClick={() =>
+                        choose(
+                          tabs[(tabs.indexOf(visible) + 1) % tabs.length].id,
+                        )
+                      }
+                    >
+                      <ChevronRight />
+                    </Button>
+                  )}
                   <Button
-                    size="icon-sm"
-                    variant="ghost"
-                    aria-label={t("关闭当前终端", "Close current terminal")}
-                    disabled={waiting}
-                    onClick={() =>
-                      connected || visible.status === "connecting"
-                        ? review({ tab: visible })
-                        : close(visible)
-                    }
+                    variant="outline"
+                    size="sm"
+                    aria-label={switchLabel}
+                    onClick={() => showHosts(false)}
                   >
-                    <X />
+                    <PanelsTopLeft data-icon="inline-start" />
+                    {mobile ? tabs.length : switchLabel + " · " + tabs.length}
                   </Button>
                 </div>
               </Tabs>
-              <div className="min-h-0 flex-1 overflow-hidden bg-sidebar p-2">
-                {tabs.map((tab) => (
-                  <TerminalScreen
-                    tab={tab}
-                    key={tab.id}
-                    shown={active && visible.id === tab.id}
-                    modifier={modifier}
-                    release={() => control("")}
-                    size={size}
-                    status={status}
-                    paste={paste}
-                  />
-                ))}
-              </div>
-              {mobile && connected && (
-                <div className="flex gap-1 overflow-x-auto border-b p-1">
-                  {keys.map(([name, value]) => (
-                    <Button
-                      key={name}
-                      size="sm"
-                      aria-pressed={!value ? modifier === name : undefined}
-                      variant={modifier === name ? "default" : "ghost"}
-                      onPointerDown={(e) => e.preventDefault()}
-                      onClick={() => {
-                        if (!value) control(modifier === name ? "" : name);
-                        else term?.input(value, true);
-                        term?.focus();
-                      }}
+              {finding && (
+                <TerminalFind
+                  tab={visible}
+                  key={visible.id}
+                  zh={zh}
+                  close={() => find(false)}
+                />
+              )}
+              {visible.warning && (
+                <Alert>
+                  <AlertDescription>
+                    {t(
+                      "空闲会话将在两分钟内断开。继续输入可保持连接。",
+                      "Idle session ends in under two minutes. Type to stay connected.",
+                    )}
+                  </AlertDescription>
+                </Alert>
+              )}
+              <ContextMenu>
+                <ContextMenuTrigger asChild disabled={mobile}>
+                  <div className="flex min-h-0 flex-1 overflow-hidden bg-sidebar select-text">
+                    {tabs.map((tab) => {
+                      const current = visible.id === tab.id;
+                      const shown =
+                        active &&
+                        (current || (divided && pair.includes(tab.id)));
+                      const activate = () => {
+                        if (!current && shown) choose(tab.id);
+                      };
+                      return (
+                        <div
+                          key={tab.id}
+                          hidden={!shown}
+                          onPointerDownCapture={activate}
+                          onFocusCapture={activate}
+                          className={cn(
+                            "flex min-w-0 flex-1 flex-col",
+                            divided &&
+                              pair[1] === tab.id &&
+                              "order-last border-l",
+                          )}
+                        >
+                          {divided && shown && (
+                            <Button
+                              variant={current ? "secondary" : "ghost"}
+                              className={cn(
+                                "justify-start rounded-none",
+                                !current && "bg-muted text-muted-foreground",
+                              )}
+                              aria-pressed={current}
+                              onClick={() => {
+                                activate();
+                                tab.terminal.current?.focus();
+                              }}
+                            >
+                              <SquareTerminal data-icon="inline-start" />
+                              <span className="truncate">{title(tab)}</span>
+                              <span className="truncate text-xs font-normal">
+                                {hostLabel(tab.host)}
+                              </span>
+                              <Badge
+                                className="ml-auto"
+                                variant={current ? "default" : "outline"}
+                              >
+                                {tab.status !== "connected"
+                                  ? labels[tab.status]
+                                  : tab.warning
+                                    ? t("即将断开", "Idle warning")
+                                    : current
+                                      ? t("当前输入", "Active")
+                                      : t("切换", "Focus")}
+                              </Badge>
+                            </Button>
+                          )}
+                          <div className="min-h-0 flex-1 p-2">
+                            <TerminalScreen
+                              tab={tab}
+                              shown={shown}
+                              selected={active && current}
+                              modifier={modifier}
+                              release={() => control("")}
+                              size={size}
+                              status={status}
+                              paste={paste}
+                              shortcut={handleKey}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </ContextMenuTrigger>
+                <ContextMenuContent
+                  onCloseAutoFocus={(e) => e.preventDefault()}
+                >
+                  <ContextMenuGroup>
+                    <ContextMenuItem onSelect={() => void copy()}>
+                      <Copy />
+                      {t("复制选区", "Copy selection")}
+                      <ContextMenuShortcut>Ctrl ⇧ C</ContextMenuShortcut>
+                    </ContextMenuItem>
+                    <ContextMenuItem
+                      disabled={!connected}
+                      onSelect={() => void fromClipboard()}
                     >
-                      {name}
-                    </Button>
-                  ))}
-                </div>
+                      <ClipboardPaste />
+                      {t("粘贴", "Paste")}
+                      <ContextMenuShortcut>Ctrl ⇧ V</ContextMenuShortcut>
+                    </ContextMenuItem>
+                    <ContextMenuItem
+                      disabled={!connected}
+                      onSelect={() => review({ tab: visible, text: "" })}
+                    >
+                      <FilePenLine />
+                      {t("编辑命令", "Compose input")}
+                    </ContextMenuItem>
+                    <ContextMenuItem onSelect={() => find(true)}>
+                      <Search />
+                      {t("搜索终端输出", "Find in terminal")}
+                      <ContextMenuShortcut>Ctrl ⇧ F</ContextMenuShortcut>
+                    </ContextMenuItem>
+                  </ContextMenuGroup>
+                  <ContextMenuSeparator />
+                  <ContextMenuGroup>
+                    <ContextMenuItem onSelect={() => rename(visible)}>
+                      <Pencil />
+                      {t("重命名标签", "Rename tab")}
+                    </ContextMenuItem>
+                    <ContextMenuItem onSelect={() => term?.clear()}>
+                      <Eraser />
+                      {t("清屏", "Clear")}
+                    </ContextMenuItem>
+                    <ContextMenuItem onSelect={() => disconnect(visible)}>
+                      <LogOut />
+                      {t("关闭会话", "Close session")}
+                    </ContextMenuItem>
+                  </ContextMenuGroup>
+                </ContextMenuContent>
+              </ContextMenu>
+              {mobile && connected && (
+                <TerminalKeys
+                  term={term}
+                  zh={zh}
+                  modifier={modifier}
+                  control={control}
+                />
               )}
               <div className="flex min-w-0 items-center gap-2 p-2">
                 <Badge variant={connected ? "secondary" : "outline"}>
@@ -569,8 +955,17 @@ export function TerminalPanel({
                 <span className="min-w-0 flex-1 truncate font-mono text-xs">
                   {hostLabel(visible.host)}
                 </span>
+                {latency(visible)}
+                {retry && (
+                  <span role="status" className="text-xs text-muted-foreground">
+                    {t("将新建会话", "New shell")} {visible.attempt + 1}/2
+                  </span>
+                )}
                 {connected ? (
-                  <span className="text-xs text-muted-foreground">UTF-8</span>
+                  <span className="text-xs text-muted-foreground">
+                    {visible.dimensions}{" "}
+                    <span className="max-sm:hidden"> · UTF-8</span>
+                  </span>
                 ) : visible.status === "connecting" ? (
                   <Spinner />
                 ) : (
@@ -603,7 +998,7 @@ export function TerminalPanel({
                 </EmptyDescription>
               </EmptyHeader>
               <EmptyContent>
-                <Button variant="outline" onClick={showHosts}>
+                <Button variant="outline" onClick={() => showHosts()}>
                   {t("选择服务器", "Choose server")}
                 </Button>
               </EmptyContent>
@@ -612,16 +1007,81 @@ export function TerminalPanel({
         </div>
       </div>
       <Sheet open={sheet} onOpenChange={list}>
-        <SheetContent side="left">
+        <SheetContent
+          side={mobile ? "bottom" : "left"}
+          className="max-h-[85dvh] overflow-y-auto"
+          onCloseAutoFocus={(e) => e.preventDefault()}
+        >
           <SheetHeader>
-            <SheetTitle>{t("新建连接", "New session")}</SheetTitle>
+            <SheetTitle>
+              {fresh ? t("新建连接", "New session") : switchLabel}
+            </SheetTitle>
             <SheetDescription>
-              {t(
-                "选择服务器打开独立会话。",
-                "Select a server to open a new session.",
-              )}
+              {fresh
+                ? t(
+                    "选择服务器打开独立会话。",
+                    "Select a server to open a new session.",
+                  )
+                : t(
+                    "管理本页会话。延迟表示浏览器与 Meridian 之间的往返时间。",
+                    "Sessions on this page. Latency measures the round trip to Meridian.",
+                  )}
             </SheetDescription>
           </SheetHeader>
+          {!fresh && tabs.length > 0 && (
+            <div className="flex max-h-[40dvh] shrink-0 flex-col gap-1 overflow-y-auto px-3">
+              {tabs.map((tab) => (
+                <div key={tab.id} className="flex items-center gap-1">
+                  <Button
+                    variant={tab.id === visible?.id ? "secondary" : "ghost"}
+                    className="h-auto min-w-0 flex-1 justify-start py-2"
+                    onClick={() => {
+                      choose(tab.id);
+                      list(false);
+                      tab.terminal.current?.focus();
+                    }}
+                  >
+                    <span className="grid min-w-0 flex-1 gap-1 text-left">
+                      <span className="truncate">{title(tab)}</span>
+                      <span className="truncate text-xs font-normal text-muted-foreground">
+                        {hostLabel(tab.host)}
+                      </span>
+                      <span className="flex items-center gap-1 text-xs">
+                        {tab.warning
+                          ? t("即将断开", "Idle warning")
+                          : labels[tab.status]}
+                        {tab.sample && tab.status === "connected" && (
+                          <span
+                            className="font-mono font-normal"
+                            title={t(
+                              "连接时长（分:秒）",
+                              "Connected (min:sec)",
+                            )}
+                          >
+                            {Math.floor(tab.sample.seconds / 60)}:
+                            {String(tab.sample.seconds % 60).padStart(2, "0")}
+                          </span>
+                        )}
+                        {latency(tab)}
+                      </span>
+                    </span>
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    disabled={waiting}
+                    aria-label={t("关闭会话 ", "Close session ") + title(tab)}
+                    onClick={() => {
+                      list(false);
+                      disconnect(tab);
+                    }}
+                  >
+                    <X />
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
           {serverList}
         </SheetContent>
       </Sheet>
@@ -674,6 +1134,44 @@ export function TerminalPanel({
           </DialogContent>
         </Dialog>
       )}
+      {naming && (
+        <Dialog
+          open
+          onOpenChange={(v) => {
+            if (!v) rename(undefined);
+          }}
+        >
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>{t("重命名标签", "Rename tab")}</DialogTitle>
+              <DialogDescription>{hostLabel(naming.host)}</DialogDescription>
+            </DialogHeader>
+            <form
+              className="grid gap-4"
+              onSubmit={(e) => {
+                e.preventDefault();
+                status(naming.id, {
+                  title: String(
+                    new FormData(e.currentTarget).get("title"),
+                  ).trim(),
+                });
+                rename(undefined);
+              }}
+            >
+              <Input
+                aria-label={t("标签名称", "Tab name")}
+                name="title"
+                maxLength={48}
+                autoFocus
+                defaultValue={title(naming)}
+              />
+              <DialogFooter>
+                <Button>{t("保存", "Save")}</Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        </Dialog>
+      )}
       {confirm && (
         <AlertDialog
           open
@@ -681,19 +1179,16 @@ export function TerminalPanel({
             if (!v) review(undefined);
           }}
         >
-          <AlertDialogContent>
+          <AlertDialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-lg">
             <AlertDialogHeader>
               <AlertDialogTitle>
-                {confirm.text
-                  ? t(
-                      "确认粘贴多行或控制字符？",
-                      "Paste multiple lines or control characters?",
-                    )
+                {confirm.text !== undefined
+                  ? t("检查并编辑终端输入", "Review terminal input")
                   : t("关闭终端会话？", "Close terminal session?")}
               </AlertDialogTitle>
-              <AlertDialogDescription>
-                {confirm.tab.host.name} ·{" "}
-                {confirm.text
+              <AlertDialogDescription className="break-all">
+                {title(confirm.tab)} · {hostLabel(confirm.tab.host)} ·{" "}
+                {confirm.text !== undefined
                   ? t(
                       "粘贴的内容可能立即执行。",
                       "Pasted commands may run immediately.",
@@ -704,16 +1199,45 @@ export function TerminalPanel({
                     )}
               </AlertDialogDescription>
             </AlertDialogHeader>
+            {confirm.text !== undefined && (
+              <>
+                <Textarea
+                  autoFocus
+                  aria-label={t("终端输入", "Terminal input")}
+                  spellCheck={false}
+                  autoComplete="off"
+                  maxLength={200000}
+                  className="h-36 max-h-[32dvh] font-mono"
+                  value={confirm.text}
+                  onChange={(e) => review({ ...confirm, text: e.target.value })}
+                />
+                <span className="text-xs text-muted-foreground">
+                  {/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(confirm.text) &&
+                    t("含控制字符 · ", "Control characters · ")}
+                  {confirm.text.split(/\r\n|\r|\n/).length} {t("行", "lines")} ·{" "}
+                  {confirm.text.length} {t("字符", "characters")}
+                </span>
+              </>
+            )}
             <AlertDialogFooter>
               <AlertDialogCancel>{t("取消", "Cancel")}</AlertDialogCancel>
               <AlertDialogAction
-                onClick={() =>
-                  confirm.text
-                    ? confirm.tab.terminal.current?.paste(confirm.text)
-                    : close(confirm.tab)
+                disabled={
+                  confirm.text !== undefined &&
+                  (!confirm.text ||
+                    visible?.ticket !== confirm.tab.ticket ||
+                    !connected)
                 }
+                onClick={() => {
+                  if (confirm.text !== undefined) {
+                    confirm.tab.terminal.current?.paste(confirm.text);
+                    confirm.tab.terminal.current?.focus();
+                  } else close(confirm.tab);
+                }}
               >
-                {t("确认", "Confirm")}
+                {confirm.text !== undefined
+                  ? t("发送到终端", "Send to terminal")
+                  : t("确认", "Confirm")}
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>

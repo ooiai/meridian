@@ -5,7 +5,10 @@ services:
       MERIDIAN_LOCAL_DOCKER: "1"
     ports:
       - "127.0.0.1:${MERIDIAN_ADMIN_PORT:-6621}:6621"
-    networks: [default, bundled]
+    networks:
+      default:
+        ipv4_address: "${MERIDIAN_LOCAL_SERVER_IP:-}"
+      bundled: {}
 networks:
   bundled:
     external: true

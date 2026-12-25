@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ShieldCheck, KeyRound } from "lucide-react";
 import { api, ApiError, type Session } from "@/shared/api";
+import { Badge } from "@/shared/ui/badge";
 import { Button } from "@/shared/ui/button";
 import { Alert, AlertDescription } from "@/shared/ui/alert";
 import {
@@ -145,6 +146,18 @@ const stages: Record<string, [string, string]> = {
   ssh_key: [
     "无法读取私钥，请检查格式和口令。",
     "Check private key format and passphrase.",
+  ],
+  ssh_pty: [
+    "无法分配交互终端，请检查 PTY 权限。",
+    "PTY unavailable. Check server policy.",
+  ],
+  ssh_shell: [
+    "无法启动 Shell，请检查登录 Shell 和账号限制。",
+    "Cannot start shell. Check the login shell and account restrictions.",
+  ],
+  ssh_timeout: [
+    "终端握手超时，请检查服务器负载。",
+    "Terminal handshake timed out.",
   ],
   ssh_endpoint: [
     "请先配置 Agent 接入地址。",
@@ -304,7 +317,23 @@ export function SshDialog({
   const [pin, setPin] = useState(machine?.pin ?? "");
   const [confirmed, confirm] = useState(!!pin);
   const [error, setError] = useState("");
-  const [ok, success] = useState(false);
+  const [probe, setProbe] = useState<string>();
+  const steps = [
+    t("网络连接", "Network"),
+    t("主机指纹", "Host key"),
+    t("身份认证", "Authentication"),
+    t("分配 PTY", "Request PTY"),
+    t("启动 Shell", "Start shell"),
+  ];
+  const failedAt: Record<string, number> = {
+    ssh_unreachable: 0,
+    ssh_changed: 1,
+    ssh_auth: 2,
+    ssh_key: 2,
+    ssh_pty: 3,
+    ssh_shell: 4,
+  };
+  const passed = probe === "ok" ? steps.length : failedAt[probe ?? ""];
   const [busy, setBusy] = useState(false);
   const [stage, report] = useState("");
   const [install, enable] = useState(mode.action === "install");
@@ -330,7 +359,7 @@ export function SshDialog({
     if (busy) return;
     setBusy(true);
     setError("");
-    success(false);
+    setProbe(undefined);
     try {
       const fields = new FormData(form);
       const ip = String(fields.get("ip") ?? "").trim(),
@@ -373,10 +402,18 @@ export function SshDialog({
       const result = await write<{
         id?: string;
         stage?: string;
+        shell?: boolean;
         task?: string;
       }>("config/ssh", { ...ctx, op: action, ...body });
       if (action === "test") {
-        success(true);
+        if (result.shell) setProbe("ok");
+        else
+          setError(
+            t(
+              "服务端未验证交互终端。",
+              "Server did not verify terminal access.",
+            ),
+          );
         return;
       }
       if (result.task && result.id) {
@@ -403,8 +440,10 @@ export function SshDialog({
       if (
         !controller.current?.signal.aborted &&
         !(e instanceof VerificationCancelled)
-      )
+      ) {
+        if (action === "test" && e instanceof ApiError) setProbe(e.code);
         setError(sshError(e, zh));
+      }
     } finally {
       setBusy(false);
     }
@@ -414,7 +453,7 @@ export function SshDialog({
       setPin("");
       confirm(false);
     }
-    success(false);
+    setProbe(undefined);
   }
   return (
     <Dialog
@@ -480,7 +519,7 @@ export function SshDialog({
               e.preventDefault();
               void submit(e.currentTarget, op);
             }}
-            onInput={() => success(false)}
+            onInput={() => setProbe(undefined)}
           >
             <FieldGroup>
               {mode.action === "settings" ? (
@@ -597,7 +636,7 @@ export function SshDialog({
                           value={cred}
                           onValueChange={(v) => {
                             choose(v);
-                            success(false);
+                            setProbe(undefined);
                           }}
                         >
                           <SelectTrigger className="w-full" id="ssh-credential">
@@ -656,10 +695,28 @@ export function SshDialog({
                 </>
               )}
             </FieldGroup>
-            {ok && (
+            {passed !== undefined && (
               <Alert>
-                <AlertDescription>
-                  {t("SSH 连接成功", "SSH connected")}
+                <ShieldCheck />
+                <AlertDescription aria-live="polite">
+                  {probe === "ok" && t("SSH 连接成功", "SSH connected")}
+                  <div className="flex flex-wrap gap-2">
+                    {steps.map((label, i) => (
+                      <Badge
+                        key={label}
+                        variant={
+                          i < passed
+                            ? "secondary"
+                            : i === passed
+                              ? "destructive"
+                              : "outline"
+                        }
+                      >
+                        {i < passed ? "✓ " : i === passed ? "× " : "– "}
+                        {label}
+                      </Badge>
+                    ))}
+                  </div>
                 </AlertDescription>
               </Alert>
             )}

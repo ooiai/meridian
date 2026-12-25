@@ -72,9 +72,8 @@ fn response(result: Result<Value>) -> Response {
                 "incompatible" => (422, "incompatible"),
                 "busy" => (429, "busy"),
                 "docker_profile" => (422, "docker_profile"),
-                "ssh_unreachable" | "ssh_changed" | "ssh_auth" | "ssh_key" | "ssh_endpoint" => {
-                    (422, key.as_str())
-                }
+                "ssh_unreachable" | "ssh_changed" | "ssh_auth" | "ssh_key" | "ssh_endpoint"
+                | "ssh_pty" | "ssh_shell" | "ssh_timeout" => (422, key.as_str()),
                 "docker_duplicate" => (409, "docker_duplicate"),
                 "docker_unavailable" => (502, "docker_unavailable"),
                 "unchanged" => (422, "unchanged"),

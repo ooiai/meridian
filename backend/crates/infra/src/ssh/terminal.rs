@@ -135,18 +135,23 @@ impl TerminalTarget {
         )?;
         let session = Session::connect(addr, host.try_get("ssh_pin")?, login).await?;
         ensure!(self.allowed(s, cookie).await, "forbidden");
-        let mut channel = session.0.channel_open_session().await?;
-        channel
-            .request_pty(true, "xterm-256color", cols, rows, 0, 0, &[])
-            .await?;
-        wait_for_accept(&mut channel, "pty").await?;
-        channel.request_shell(true).await?;
-        wait_for_accept(&mut channel, "shell").await?;
-        Ok(Terminal { session, channel })
+        Terminal::open(session, cols, rows).await
     }
 }
 
 impl Terminal {
+    pub(super) async fn open(session: Session, cols: u32, rows: u32) -> Result<Self> {
+        let mut channel = session.0.channel_open_session().await.context("ssh_pty")?;
+        channel
+            .request_pty(true, "xterm-256color", cols, rows, 0, 0, &[])
+            .await
+            .context("ssh_pty")?;
+        wait_for_accept(&mut channel, "ssh_pty").await?;
+        channel.request_shell(true).await.context("ssh_shell")?;
+        wait_for_accept(&mut channel, "ssh_shell").await?;
+        Ok(Terminal { session, channel })
+    }
+
     pub async fn read(&mut self) -> Option<Vec<u8>> {
         loop {
             match self.channel.wait().await? {

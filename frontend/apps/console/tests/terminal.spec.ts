@@ -6,19 +6,33 @@ const name = process.env.MERIDIAN_SSH_FIXTURE;
 test.skip(
   !file ||
     origin !== "http://meridian.localhost:18608" ||
-    !name?.match(/^remote-[0-9a-f]{8}$/) ||
+    !name?.match(/^openssh-[0-9a-f]{8}$/) ||
     process.env.MERIDIAN_DEPLOYMENT !== "local-test",
 );
 test("PTY, one-shot ticket, menu persistence, tabs, paste, resize and logout", async ({
   page,
 }) => {
   test.setTimeout(85000);
+  page.setDefaultTimeout(7500);
+  await page.addInitScript(() => {
+    const NativeSocket = WebSocket;
+    window.WebSocket = class extends NativeSocket {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        if (String(url).endsWith("/config/terminal"))
+          (window as Window & { dropSSH?: () => void }).dropSSH = () =>
+            this.close();
+      }
+    };
+  });
   const btn = (name: string) => page.getByRole("button", { name, exact: true });
   const shell = page.locator(".xterm:visible .xterm-rows");
   const type = async (line: string) => {
     await page.keyboard.type(line);
     await page.keyboard.press("Enter");
   };
+  let sockets = 0;
+  page.on("websocket", () => sockets++);
   await page.goto(origin + "/?tab=servers");
   await page.getByLabel("账号", { exact: true }).fill("developer");
   await page
@@ -41,6 +55,15 @@ test("PTY, one-shot ticket, menu persistence, tabs, paste, resize and logout", a
   );
   await expect(page.getByText("已连接", { exact: true })).toBeVisible();
   await expect(shell).toContainText("$");
+  const latency = page.getByLabel(/浏览器到 Meridian 往返延迟/);
+  await expect(latency).toHaveText(/^[0-9]+ ms$/);
+  await expect(btn("左右分屏")).toBeDisabled();
+  expect(
+    await page.evaluate(
+      () =>
+        !window.dispatchEvent(new Event("beforeunload", { cancelable: true })),
+    ),
+  ).toBe(true);
   await type("echo $((20+37))");
   await expect(shell).toContainText("57");
   expect(
@@ -69,6 +92,9 @@ test("PTY, one-shot ticket, menu persistence, tabs, paste, resize and logout", a
       }),
     );
   });
+  await expect(page.getByLabel("终端输入", { exact: true })).toHaveValue(
+    "echo rejected\nexit\n",
+  );
   await btn("取消").click();
   await expect(shell).not.toContainText("rejected");
   await btn("服务器列表").click();
@@ -79,13 +105,96 @@ test("PTY, one-shot ticket, menu persistence, tabs, paste, resize and logout", a
     .getByRole("button", { name: new RegExp(name!) })
     .first()
     .click();
+  await expect(page.getByRole("tab")).toHaveCount(1);
+  // Returning to a narrow pane after a search must reveal the next response.
+  await page.locator(".xterm:visible textarea").focus();
+  await type("echo EARLY_MATCH; seq 1 100; echo $((20+37))");
+  await expect(shell).toContainText("100");
+  await btn("搜索终端输出").click();
+  await page.getByRole("textbox", { name: "搜索终端输出" }).fill("EARLY_MATCH");
+  await expect(shell).toContainText("EARLY_MATCH");
+  await btn("关闭搜索").click();
+  await btn("终端工具").click();
+  const second = page.waitForEvent("websocket");
+  await btn("新建同主机连接").click();
+  let received = 0;
+  (await second).on("framereceived", ({ payload }) => {
+    if (Buffer.isBuffer(payload)) received += payload.length;
+  });
   await expect(page.getByRole("tab")).toHaveCount(2);
   await expect(page.getByText("已连接", { exact: true })).toBeVisible();
-  await expect(shell).not.toContainText("57");
+  await expect(shell).not.toContainText("20+37");
+  await page.getByRole("tab").last().dblclick();
+  await page.getByLabel("标签名称", { exact: true }).fill("Logs");
+  await btn("保存").click();
+  await expect(page.getByRole("tab", { name: "Logs" })).toBeVisible();
+  // Switching panes or layouts must not recreate either remote shell.
+  const initialSockets = sockets;
+  await btn("左右分屏").click();
+  await expect(shell).toHaveCount(2);
+  const screens = page.locator(".xterm:visible");
+  await screens.first().click();
+  await type("echo FIRST_ONLY; seq 1 60; echo $((307+208))_END");
+  await expect(shell.first()).toContainText("515_END");
+  await screens.last().click();
+  await type("echo SECOND_ONLY");
+  await expect(shell.last()).toContainText("SECOND_ONLY");
+  await expect(shell.first()).not.toContainText("SECOND_ONLY");
+  await expect(shell.last()).not.toContainText("515_END");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(shell).toHaveCount(1);
+  await expect(shell).toContainText("SECOND_ONLY");
+  await btn("下一会话").click();
+  await expect(shell).toContainText("515_END");
+  await btn("会话管理").click();
+  const sessions = page.getByRole("dialog");
+  await expect(sessions.getByLabel(/往返延迟/)).toHaveCount(2);
+  await sessions.getByRole("button", { name: /^Logs/ }).click();
+  await expect(shell).toContainText("SECOND_ONLY");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(shell).toHaveCount(2);
+  await btn("退出分屏").click();
+  await expect(shell).toHaveCount(1);
+  await expect(shell).toContainText("SECOND_ONLY");
+  expect(sockets).toEqual(initialSockets);
+  await page.locator(".xterm:visible textarea").focus();
+  await type("head -c 5242880 /dev/zero | tr '\\0' x; echo; echo $((448+133))");
+  await expect(shell).toContainText("581", { timeout: 30000 });
+  expect(received).toBeGreaterThanOrEqual(5242880);
+  await page.locator(".xterm:visible textarea").focus();
+  await page.keyboard.press("Control+Shift+f");
+  await page.getByRole("textbox", { name: "搜索终端输出" }).fill("581");
+  await expect(page.getByText("无匹配", { exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.locator(".xterm:visible").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "编辑命令" }).click();
+  await page.getByLabel("终端输入", { exact: true }).fill("echo $((524+275))");
+  await btn("发送到终端").click();
+  await page.locator(".xterm:visible textarea").focus();
+  await page.keyboard.press("Enter");
+  await expect(shell).toContainText("799");
+  const reconnected = page.waitForEvent("websocket");
+  await page.evaluate(() =>
+    (window as Window & { dropSSH: () => void }).dropSSH(),
+  );
+  await expect(page.getByText("网络连接中断")).toBeVisible();
+  await reconnected;
+  await expect(page.getByText("已连接", { exact: true })).toBeVisible();
+  await expect(shell).toContainText("799");
   await page.setViewportSize({ width: 390, height: 844 });
   await btn("全屏").click();
   await expect(btn("Ctrl")).toBeVisible();
   await expect(btn("Alt")).toBeVisible();
+  await expect(btn("Ctrl+C")).toBeVisible();
+  await btn("Ctrl+C").click();
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(btn("Ctrl+C")).toBeInViewport();
+  await expect(btn("→")).toBeInViewport();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await btn("切换服务器列表").click();
+  await expect(page.getByRole("dialog")).toContainText("Logs");
+  await page.keyboard.press("Escape");
+  await expect(sessions).toBeHidden();
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth + 1,
@@ -95,12 +204,20 @@ test("PTY, one-shot ticket, menu persistence, tabs, paste, resize and logout", a
   await type("stty size");
   await expect(shell).toContainText(/\d+ [1-5]\d/);
   await type("exit");
-  await expect(page.getByText("会话已结束", { exact: true })).toBeVisible();
+  await expect(
+    page.locator(".terminal-panel").getByText("会话已结束", { exact: true }),
+  ).toBeVisible();
   await btn("重新连接").click();
   await expect(page.getByText("已连接", { exact: true })).toBeVisible();
-  await btn("关闭当前终端").click();
+  await expect(shell).toContainText("799");
+  await btn("会话管理").click();
+  await btn("关闭会话 Logs").click();
+  await btn("取消").click();
+  await expect(page.getByRole("tab")).toHaveCount(2);
+  await btn("会话管理").click();
+  await btn("关闭会话 Logs").click();
   await btn("确认").click();
-  await expect(shell).toContainText("57");
+  await expect(shell).toContainText("515_END");
   await btn("退出全屏").click();
   await page.setViewportSize({ width: 1440, height: 900 });
   const closed = ws.waitForEvent("close");

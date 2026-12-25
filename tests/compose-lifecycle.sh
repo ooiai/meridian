@@ -142,7 +142,10 @@ PY
 test "$(docker inspect --format '{{.State.Status}}' "$MERIDIAN_COMPOSE_FIXTURE-unchanged-1")" = exited
 sample start unchanged
 python3 tests/agent_onboarding.py
-if [ "${MERIDIAN_SSH_TEST:-0}" = 1 ]; then /usr/bin/python3 tests/ssh_onboarding.py; fi
+if [ "${MERIDIAN_SSH_TEST:-0}" = 1 ]; then
+    /usr/bin/python3 tests/ssh_onboarding.py
+    if [ "${MERIDIAN_SSH_ONLY:-0}" = 1 ]; then exit 0; fi
+fi
 mkdir "$dir/new" "$dir/imported"
 cat >"$dir/imported/compose.yml" <<'YAML'
 services:
