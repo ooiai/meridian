@@ -28,7 +28,8 @@ exec "$docker_bin" compose -p "$project_id" "$@"
 SH
 chmod 700 "$dir/docker"
 # Do not fall back to the host Docker executable if the wrapper cannot run.
-for tool in stat curl; do ln -s "$(command -v "$tool")" "$dir/$tool"; done
+for tool in stat curl openssl; do ln -s "$(command -v "$tool")" "$dir/$tool"; done
+ln -s "$(python3 -c 'import sys; print(sys.executable)')" "$dir/python3"
 deploy() { PATH="$dir" /bin/sh deploy/docker.sh production up; }
 container() {
     docker ps -q --no-trunc --filter "label=com.docker.compose.project=$project_id" --filter "label=com.docker.compose.service=$1"

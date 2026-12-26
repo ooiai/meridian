@@ -29,6 +29,13 @@ impl Login {
     }
 }
 
+struct EncryptedLogin {
+    key: String,
+    username: String,
+    kind: String,
+    cipher: Vec<u8>,
+}
+
 fn address(v: &V) -> Result<std::net::SocketAddr> {
     rules::target(string(v, "ip")?, serde_json::from_value(v["port"].clone())?)
 }
@@ -128,57 +135,93 @@ impl Service {
         .map_err(Into::into)
     }
 
+    fn encrypt_login(&self, key: String, login: &Login) -> Result<EncryptedLogin> {
+        let cipher = seal(
+            &self.root,
+            &format!("ssh:{}:{key}", self.deployment),
+            &serde_json::to_vec(login)?,
+        )?;
+        Ok(EncryptedLogin {
+            key,
+            username: login.username.clone(),
+            kind: login.kind.clone(),
+            cipher,
+        })
+    }
+
+    async fn write_credential(
+        &self,
+        tx: &mut Tx<'_>,
+        uid: i64,
+        name: &str,
+        login: EncryptedLogin,
+        revision: Option<i64>,
+    ) -> Result<String> {
+        DockerHost::validate_name(name)?;
+        let sql = if revision.is_none() {
+            "INSERT INTO ssh_credentials(deployment,id,name,username,kind,ciphertext) VALUES($1,$2,$3,$4,$5,$6) RETURNING id"
+        } else {
+            "UPDATE ssh_credentials SET name=$3,username=$4,kind=$5,ciphertext=$6,revision=revision+1 WHERE deployment=$1 AND id=$2 AND revision=$7
+            AND (username=$4 OR NOT EXISTS(SELECT 1 FROM docker_hosts WHERE deployment=$1 AND ssh_credential=$2 AND (ssh_managed OR busy_until>now()))) RETURNING id"
+        };
+        let mut q = sqlx::query(sql)
+            .bind(&self.deployment)
+            .bind(&login.key)
+            .bind(name)
+            .bind(login.username)
+            .bind(login.kind)
+            .bind(login.cipher);
+        if let Some(revision) = revision {
+            q = q.bind(revision);
+        }
+        q.fetch_optional(&mut **tx)
+            .await
+            .map_err(docker::unique_host)?
+            .context("conflict")?;
+        audit(
+            tx,
+            None,
+            None,
+            uid,
+            "ssh.credential",
+            json!({"deployment":self.deployment,"credential":login.key}),
+        )
+        .await?;
+        Ok(login.key)
+    }
+
     async fn credential_action(&self, mut tx: Tx<'_>, uid: i64, op: &str, v: &V) -> Result<V> {
-        let key = v["credential"]
-            .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(token);
-        if op == "delete_credential" {
+        let key = if op == "delete_credential" {
+            let key = string(v, "credential")?;
             sqlx::query("DELETE FROM ssh_credentials WHERE deployment=$1 AND id=$2 AND revision=$3 RETURNING id")
-          .bind(&self.deployment).bind(&key).bind(id(v,"revision")?).fetch_optional(&mut *tx).await.map_err(|err| {
+          .bind(&self.deployment).bind(key).bind(id(v,"revision")?).fetch_optional(&mut *tx).await.map_err(|err| {
             if err.as_database_error().is_some_and(|db|db.is_foreign_key_violation()) {
                 anyhow::anyhow!("resource_in_use")
             } else { err.into() }
           })?.context("conflict")?;
+            audit(
+                &mut tx,
+                None,
+                None,
+                uid,
+                "ssh.delete_credential",
+                json!({"deployment":self.deployment,"credential":key}),
+            )
+            .await?;
+            key.to_owned()
         } else {
-            let name = string(v, "name")?;
-            DockerHost::validate_name(name)?;
-            let login = self.temporary(uid, v)?;
-            let cipher = seal(
-                &self.root,
-                &format!("ssh:{}:{key}", self.deployment),
-                &serde_json::to_vec(&login)?,
-            )?;
-            let sql = if v["credential"].is_null() {
-                "INSERT INTO ssh_credentials(deployment,id,name,username,kind,ciphertext) VALUES($1,$2,$3,$4,$5,$6) RETURNING id"
+            let (key, revision) = if v["credential"].is_null() {
+                (token(), None)
             } else {
-                "UPDATE ssh_credentials SET name=$3,username=$4,kind=$5,ciphertext=$6,revision=revision+1 WHERE deployment=$1 AND id=$2 AND revision=$7
-                AND (username=$4 OR NOT EXISTS(SELECT 1 FROM docker_hosts WHERE deployment=$1 AND ssh_credential=$2 AND (ssh_managed OR busy_until>now()))) RETURNING id"
+                (
+                    string(v, "credential")?.to_owned(),
+                    Some(id(v, "revision")?),
+                )
             };
-            let mut q = sqlx::query(sql)
-                .bind(&self.deployment)
-                .bind(&key)
-                .bind(name)
-                .bind(login.username)
-                .bind(login.kind)
-                .bind(cipher);
-            if !v["credential"].is_null() {
-                q = q.bind(id(v, "revision")?);
-            }
-            q.fetch_optional(&mut *tx)
-                .await
-                .map_err(docker::unique_host)?
-                .context("conflict")?;
-        }
-        audit(
-            &mut tx,
-            None,
-            None,
-            uid,
-            &format!("ssh.{op}"),
-            json!({"deployment":self.deployment,"credential":key}),
-        )
-        .await?;
+            let login = self.encrypt_login(key, &self.temporary(uid, v)?)?;
+            self.write_credential(&mut tx, uid, string(v, "name")?, login, revision)
+                .await?
+        };
         tx.commit().await?;
         Ok(json!({"id":key}))
     }
@@ -244,7 +287,17 @@ impl Service {
         }
         let pin = string(v, "pin")?;
         ensure!(old.is_none_or(|p| p == pin), "ssh_changed");
+        // Older consoles explicitly promised that inline secrets were temporary.
+        let save = match v.get("save_credential") {
+            None => false,
+            Some(value) => value.as_bool().context("invalid")?,
+        };
         let credential = v["credential"].as_str();
+        ensure!(credential.is_none() || v["sealed"].is_null(), "invalid");
+        ensure!(
+            !save || (credential.is_none() && matches!(op, "save" | "install")),
+            "invalid"
+        );
         let login = match credential {
             Some(key) => {
                 self.saved_login(&mut tx, key, id(v, "credential_revision")?)
@@ -276,6 +329,9 @@ impl Service {
                 );
             }
         }
+        let fresh = save
+            .then(|| self.encrypt_login(token(), &login))
+            .transpose()?;
         let username = login.username.clone();
         tx.commit().await?;
         let session = timeout(Duration::from_secs(10), Session::connect(addr, pin, login))
@@ -338,9 +394,23 @@ impl Service {
             sqlx::query("SELECT id FROM ssh_credentials WHERE deployment=$1 AND id=$2 AND revision=$3 FOR SHARE")
          .bind(&self.deployment).bind(key).bind(id(v,"credential_revision")?).fetch_optional(&mut *tx).await?.context("conflict")?;
         }
-        sqlx::query("UPDATE docker_hosts SET name=$2,ssh_ip=$3,ssh_port=$4,ssh_username=$5,ssh_pin=$6,ssh_credential=$7,ssh_checked_at=now(),ssh_revision=ssh_revision+1 WHERE id=$1")
-        .bind(host).bind(name).bind(addr.ip().to_string()).bind(i32::from(addr.port())).bind(username).bind(pin).bind(credential)
-        .execute(&mut *tx).await.map_err(docker::unique_host)?;
+        // Create a separate credential, never overwrite one shared by other hosts.
+        let credential = if let Some(login) = fresh {
+            let label = format!(
+                "{} · {}",
+                name.chars().take(53).collect::<String>(),
+                &login.key[..8]
+            );
+            Some(
+                self.write_credential(&mut tx, uid, &label, login, None)
+                    .await?,
+            )
+        } else {
+            credential.map(str::to_owned)
+        };
+        let ssh_revision: i64 = sqlx::query_scalar("UPDATE docker_hosts SET name=$2,ssh_ip=$3,ssh_port=$4,ssh_username=$5,ssh_pin=$6,ssh_credential=$7,ssh_checked_at=now(),ssh_revision=ssh_revision+1 WHERE id=$1 RETURNING ssh_revision")
+        .bind(host).bind(name).bind(addr.ip().to_string()).bind(i32::from(addr.port())).bind(username).bind(pin).bind(&credential)
+        .fetch_one(&mut *tx).await.map_err(docker::unique_host)?;
         audit(
             &mut tx,
             None,
@@ -352,7 +422,9 @@ impl Service {
         .await?;
         if op == "save" {
             tx.commit().await?;
-            return Ok(json!({"id":host.to_string()}));
+            return Ok(
+                json!({"id":host.to_string(),"credential":credential,"ssh_revision":ssh_revision.to_string()}),
+            );
         }
         self.start_ssh(tx, uid, host, op, session).await
     }

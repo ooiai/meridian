@@ -1,5 +1,4 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import {
   ClipboardPaste,
   Copy,
@@ -56,7 +55,13 @@ import {
   DialogDescription,
   DialogFooter,
 } from "@/shared/ui/dialog";
-import { FieldGroup } from "@/shared/ui/field";
+import {
+  Field,
+  FieldGroup,
+  FieldLabel,
+  FieldDescription,
+} from "@/shared/ui/field";
+import { Checkbox } from "@/shared/ui/checkbox";
 import {
   Sheet,
   SheetContent,
@@ -79,6 +84,7 @@ import {
   ContextMenuShortcut,
 } from "@/shared/ui/context-menu";
 import { TerminalFind, TerminalKeys } from "./terminal-controls";
+import { beginChannel, type Grant } from "./terminal-channel";
 import { TerminalScreen, type TabSession } from "./terminal-screen";
 import {
   SshDialog,
@@ -86,7 +92,7 @@ import {
   sealed,
   sshError,
   type Machine,
-  type Catalog,
+  useServerCatalog,
 } from "./ssh-dialog";
 import { VerificationCancelled } from "./password-dialog";
 import { useWrite } from "./protected-writes";
@@ -104,12 +110,14 @@ export function TerminalButton({ id, zh }: { id: string; zh: boolean }) {
 
 type Pending = { host: Machine; replace?: number };
 export function TerminalPanel({
+  scopeKey,
   active,
   session,
   zh,
   request,
   consume,
 }: {
+  scopeKey: string;
   active: boolean;
   session: Session;
   zh: boolean;
@@ -151,13 +159,7 @@ export function TerminalPanel({
   const panel = useRef<HTMLElement>(null);
   const write = useWrite();
   const { deployment } = session;
-  const query = useQuery({
-    queryKey: ["terminal", deployment, session.login, session.csrf.slice(0, 8)],
-    enabled: active,
-    gcTime: 0,
-    queryFn: ({ signal }) =>
-      api<Catalog>("config/servers", { deployment }, session.csrf, signal),
-  });
+  const query = useServerCatalog(session, scopeKey, active);
   const data = query.data;
   const visible = tabs.find((tab) => tab.id === selected) ?? tabs.at(-1);
   const connected = visible?.status === "connected";
@@ -245,34 +247,107 @@ export function TerminalPanel({
     if (waiting || !data) return;
     wait(true);
     fail("");
+    let pendingWorker: Worker | undefined;
     try {
-      const credential = data.credentials.find((c) => c.id === host.credential);
+      let catalog = data;
+      let secret = fields ? await sealed(fields, data.input_key) : undefined;
+      if (fields?.has("remember")) {
+        const saved = await write<{
+          credential?: string;
+          ssh_revision: string;
+        }>("config/ssh", {
+          op: "save",
+          deployment,
+          host: host.id,
+          name: host.name,
+          ip: host.ip,
+          port: host.port,
+          pin: host.pin,
+          revision: host.revision,
+          ssh_revision: host.ssh_revision,
+          sealed: secret,
+          save_credential: true,
+        });
+        secret = undefined;
+        prompt(undefined);
+        const updated = await query.refetch();
+        const current = updated.data?.hosts.find((item) => item.id === host.id);
+        if (
+          !updated.isSuccess ||
+          !current ||
+          !saved.credential ||
+          current.credential !== saved.credential ||
+          current.ssh_revision !== saved.ssh_revision ||
+          current.revision !== host.revision
+        ) {
+          return fail(
+            t(
+              "连接信息已变化，请刷新服务器列表后重试。",
+              "Refresh the server list before connecting.",
+            ),
+          );
+        }
+        host = current;
+        catalog = updated.data;
+      }
+      const credential = catalog.credentials.find(
+        (c) => c.id === host.credential,
+      );
       const prior = tabs.find((it) => it.id === replace);
-      const body = {
-        deployment,
-        host: host.id,
-        revision: host.revision,
-        ssh_revision: host.ssh_revision,
-        credential_revision: credential?.revision,
-        sealed: fields ? await sealed(fields, data.input_key) : undefined,
+      const issue = async (key: string) => {
+        const channel = await beginChannel(key, host.id);
+        pendingWorker = channel.worker;
+        const body = {
+          handshake: channel.handshake,
+          terminal_key: key,
+          deployment,
+          host: host.id,
+          revision: host.revision,
+          ssh_revision: host.ssh_revision,
+          credential_revision: credential?.revision,
+          sealed: secret,
+        };
+        const grant = attempt
+          ? await api<Grant>("config/terminal", body, session.csrf)
+          : await write<Grant>("config/terminal", body);
+        return { grant, worker: channel.worker };
       };
-      type Grant = { ticket: string; flow?: boolean; metrics?: boolean };
-      // Background retries must never prompt for a password or reuse an input buffer.
-      const { ticket, flow, metrics } = attempt
-        ? await api<Grant>("config/terminal", body, session.csrf)
-        : await write<Grant>("config/terminal", body);
+      // A backend restart replaces its Noise identity. Retry only an explicit
+      // pre-grant key mismatch, keeping the original host and credential revisions.
+      const { grant, worker } = await issue(catalog.terminal_key).catch(
+        async (error) => {
+          if (
+            !(error instanceof ApiError) ||
+            error.code !== "terminal_key_changed"
+          )
+            throw error;
+          pendingWorker?.terminate();
+          const next = await query.refetch();
+          if (
+            !next.isSuccess ||
+            !next.data?.terminal_key ||
+            next.data.terminal_key === catalog.terminal_key
+          )
+            throw error;
+          return issue(next.data.terminal_key);
+        },
+      );
       const tab: TabSession = {
         id: replace ?? ++next.current,
         title: prior?.title,
-        flow,
-        metrics,
+        flow: grant.flow,
+        metrics: grant.metrics,
         attempt,
         search: { current: null },
         host,
-        ticket,
+        ticket: grant.id,
+        grant,
+        worker,
         status: "connecting",
         terminal: { current: null },
       };
+      if (!grant.handshake || !grant.id) throw new Error("terminal handshake");
+      pendingWorker = undefined;
       setTabs((all) =>
         replace
           ? all.map((prev) => (prev.id === replace ? tab : prev))
@@ -291,6 +366,7 @@ export function TerminalPanel({
       }
       if (!(e instanceof VerificationCancelled)) fail(sshError(e, zh));
     } finally {
+      pendingWorker?.terminate();
       wait(false);
     }
   }
@@ -1104,13 +1180,10 @@ export function TerminalPanel({
             if (!v && !waiting) prompt(undefined);
           }}
         >
-          <DialogContent>
+          <DialogContent className="max-h-[90dvh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>{pending.host.name}</DialogTitle>
-              <DialogDescription>
-                {hostLabel(pending.host)} ·{" "}
-                {t("仅用于本次连接", "This session only")}
-              </DialogDescription>
+              <DialogDescription>{hostLabel(pending.host)}</DialogDescription>
             </DialogHeader>
             <form
               autoComplete="off"
@@ -1122,6 +1195,27 @@ export function TerminalPanel({
             >
               <FieldGroup>
                 <LoginFields zh={zh} item={pending.host} fixedUser />
+                <Field>
+                  <Field orientation="horizontal">
+                    <Checkbox
+                      id="remember-ssh"
+                      name="remember"
+                      defaultChecked
+                    />
+                    <FieldLabel htmlFor="remember-ssh">
+                      {t(
+                        "加密保存并绑定到此服务器",
+                        "Save encrypted credential and link to this server",
+                      )}
+                    </FieldLabel>
+                  </Field>
+                  <FieldDescription>
+                    {t(
+                      "保存后平台管理员可直接连接。取消勾选则仅本次使用。",
+                      "Platform administrators can reconnect with this credential. Uncheck to use it once.",
+                    )}
+                  </FieldDescription>
+                </Field>
               </FieldGroup>
               {notice}
               <DialogFooter>

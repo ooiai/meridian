@@ -15,10 +15,13 @@ services:
         soft: 8192
         hard: 8192
     environment:
+      MERIDIAN_TLS_DIR: /run/meridian-tls
+      MERIDIAN_TEST_HTTP: "${MERIDIAN_TEST_HTTP:-0}"
       MERIDIAN_COMPOSE: "1"
       MERIDIAN_NOTIFICATION_PRIVATE_HOSTS: "${MERIDIAN_NOTIFICATION_PRIVATE_HOSTS:-}"
       MERIDIAN_CONFIG_FILE: /etc/meridian/config.yml
     volumes:
+      - "${MERIDIAN_PKI:-./pki}/backend:/run/meridian-tls:ro"
       - type: bind
         source: ${MERIDIAN_CONFIG_FILE:?set config file}
         target: /etc/meridian/config.yml
@@ -40,8 +43,13 @@ services:
       dockerfile: frontend/apps/console/Dockerfile
     image: ${MERIDIAN_UI_IMAGE:-meridian-ui:local}
     environment:
-      MERIDIAN_ADMIN: http://server:6621
+      MERIDIAN_ADMIN: https://server:7621
+      MERIDIAN_TLS_DIR: /run/meridian-tls
+      MERIDIAN_TEST_HTTP: "${MERIDIAN_TEST_HTTP:-0}"
+    user: "${MERIDIAN_UID:-1000}:${MERIDIAN_GID:-1000}"
+    volumes:
+      - "${MERIDIAN_PKI:-./pki}/console:/run/meridian-tls:ro"
     ports:
-      - "127.0.0.1:${MERIDIAN_CONSOLE_PORT:-8608}:8608"
+      - "127.0.0.1:${MERIDIAN_CONSOLE_PORT:-8608}:${MERIDIAN_CONSOLE_TARGET:-9608}"
     depends_on: [server]
     restart: unless-stopped

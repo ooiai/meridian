@@ -36,7 +36,7 @@ def openssh(stack, home, docker):
     try:
         container = docker(
             "run", "-d", "--rm", "--network", stack + "_default", "--tmpfs", "/data",
-            "--pids-limit", "64", "--memory", "96m", "-v", f"{root}:/fixture:ro", tag
+            "--pids-limit", "256", "--memory", "384m", "-v", f"{root}:/fixture:ro", tag
         )
         for _ in range(50):
             if "Server listening" in subprocess.check_output(

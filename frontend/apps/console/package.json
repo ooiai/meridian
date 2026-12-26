@@ -4,8 +4,8 @@
   "type": "module",
   "scripts": {
     "routes": "sh scripts/generate-routes.sh",
-    "dev": "pnpm routes && vite dev",
-    "build": "vite build",
+    "dev": "sh scripts/terminal-wasm.sh && pnpm routes && vite dev",
+    "build": "sh scripts/terminal-wasm.sh && vite build",
     "typecheck": "tsc --noEmit",
     "start": "node scripts/serve.mjs",
     "test:e2e": "playwright test"

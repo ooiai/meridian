@@ -19,7 +19,7 @@
 - [外部部署](../deploy/compose.production.yml) 默认读取 `/etc/meridian`，用 `MERIDIAN_CONFIG_DIR` 指定宿主机绝对路径。服务器容器只读挂载 config.yml 和 master.key 到 /etc/meridian，容器内路径固定。保留模板中的密钥、口令相对路径及两个容器监听地址。外部网络可用 [网络覆盖文件](../deploy/compose.network.yml) 接入。控制台仅连接 API，不挂载凭据。
 - `make docker-images` 单独构建两份镜像。可通过 `MERIDIAN_SERVER_IMAGE`、`MERIDIAN_UI_IMAGE` 指定已分发的镜像标签。保持各命令环境变量一致。默认使用执行者 UID/GID，生产应使用非 root 账号，必要时设置 `MERIDIAN_UID`、`MERIDIAN_GID` 并保证文件可读。正式环境请设置精确 HTTPS 来源，不带路径和末尾斜线。
 - 宿主机默认只在回环地址发布 8608 和 6622。可设置 `MERIDIAN_CONSOLE_PORT` 和 `MERIDIAN_MACHINE_PORT`。浏览器使用外层网关公开的 origin。StackLoom 档案中的 endpoint 应指向独立机器 HTTPS 网关，后端转至 6622。多环境并存时隔离部署标识、域名、数据库、Redis 和密钥。
-- 控制台网关校验精确来源，将 `POST ^/apiv1/(auth|config)/[a-z]+$` 原样转到 8608。新增浏览器操作只在 [后端浏览器路由表](../backend/crates/api-http/src/browser.rs) 声明路径，并在管理处理器中实现对应枚举分支。原始凭据签发、密钥导入、机器与监控接口不得加入。
+- 控制台网关校验精确来源，将 `POST ^/apiv1/(auth|config)/[a-z]+$` 通过 mTLS 原样转到宿主机 8608（容器内 9608）。新增浏览器操作只在 [后端浏览器路由表](../backend/crates/api-http/src/browser.rs) 声明路径，并在管理处理器中实现对应枚举分支。原始凭据签发、密钥导入、机器与监控接口不得加入。
 - `make web`、`make check` 和 `make docker` 自动从 Rust 路由表生成 `scripts/browser-routes.json`，由 Vite 与生产代理共用。该文件无需提交。直接在 `frontend/apps/console` 运行单项测试前，可用 `pnpm routes` 重新生成。修改路由后重启开发服务器。升级时先部署控制台并验证拦截，再更新网关。回退旧控制台前先恢复网关原有的逐项限制。
 - 在 `frontend/apps/console` 设置 `MERIDIAN_E2E_ORIGIN` 后运行 `pnpm exec playwright test tests/proxy.spec.ts` 验证代理。只读菜单验收单独运行 `tests/menus.spec.ts`，需要受信任的控制台地址、开发管理员口令文件路径 `MERIDIAN_E2E_PASSWORD_FILE` 及选择器完整名称 `MERIDIAN_E2E_SCOPE` 或集群 ID `MERIDIAN_E2E_CLUSTER`。完整写入测试只在隔离环境运行。
 - `docker-prod-check` 执行数据库连接、Redis PING 和已有项目活动密钥抽样解密，不写入配置。空库没有历史密钥可核对。部署时先执行检查再迁移，执行账号需有迁移权限。若生产要求 DDL 分权，请使用独立迁移任务和运行身份，检查成功后分别执行 migrate 与 serve。应用运行过程中 Redis 故障仍按下文降级。验收还需检查实例心跳、发布观察版本和实际应用版本。
@@ -252,12 +252,35 @@ docker compose -p stackloom-managed -f /private/stackloom.json up -d
 平台管理员可在「服务器管理」统一维护 Docker 和 Compose 使用的服务器。原有手动绑定和双向 TLS 连接仍有效，无需重新安装。管理范围是当前 Meridian 部署。
 
 1. 在「服务器列表 → 接入地址」填写目标机能访问的 HTTPS 机器入口。可填一个内网或公网地址，也可另填备用入口。安装时依次检测，注册后使用选定的地址。证书必须受目标机信任，使用 IP 时证书须覆盖该 IP。仅有 SSH 单向连通仍无法注册，需同时满足下文机器入口的转发要求。
-2. 「SSH 凭据」支持密码和私钥（可带口令）。凭据加密保存、不可回显，更新会影响全部引用，解除关联后才能删除。也可在添加服务器时使用临时凭据，每次操作重新输入。已安装的服务归属于安装账号，轮换凭据请保持用户名不变。
+2. 新增服务器时，密码或私钥（含可选口令）默认在认证成功后加密保存并绑定。仅测试连接不会保存。编辑时默认沿用原凭据，选择「新凭据」会单独新建，不会覆盖其他服务器共用的凭据。在「SSH 凭据」中更新则影响全部引用，解除关联后才能删除。选择「临时凭据」可只保存连接信息。已安装的服务归属于安装账号，轮换凭据请保持用户名不变。
 3. 在「服务器列表 → 添加服务器」填写服务器名称、IP、SSH 端口及账号。Meridian 服务端须能直连该地址。通过独立可信渠道核对 SHA256 主机指纹，再测试连接、保存或一键安装。已有服务器从原记录发起安装。指纹变化时停止连接，先核实主机身份。
 4. 使用下文列出的 Linux 环境和具备 Docker 权限的专用账号。安装会通过 loginctl 为当前用户开启 linger，以便退出登录后继续运行。若策略禁止，请由目标机管理员为该用户启用后重试。安装仅写入用户目录，拒绝覆盖已有服务。默认传输服务端同架构的二进制并校验 SHA256。不同架构需在服务端只读挂载对应版本的 `/opt/meridian/agents/meridian-x86_64` 或 `meridian-aarch64`。
 5. 注册及发现完成后，可在 Docker 管理和 Compose 编排中选择同一台服务器。发现不会接管或部署项目。重启、更新、卸载仅限当前部署通过 SSH 安装的 Agent。卸载保留账号 linger 设置和业务文件。删除连接仅撤销绑定，若需移除 Agent 请先卸载。Agent 安装和维护仍只执行固定动作。
 
 隔离回归使用 `MERIDIAN_SSH_TEST=1 MERIDIAN_SSH_BROWSER=1 CHROME_PATH=/usr/bin/google-chrome sh tests/compose-lifecycle.sh`，需系统 Python 提供 paramiko、PyNaCl 和 requests。测试端使用临时 SSH 主机密钥及 HTTPS 证书，替代 systemd 与 loginctl，运行真实 Agent。
+
+### 内部通信与证书
+
+`make docker` 在 `.lab/mtls` 下生成服务端、控制台客户端、网关客户端三个独立的签发根。生产使用 `$MERIDIAN_CONFIG_DIR/mtls`，默认 `/etc/meridian/mtls`。仅部署用户保管签发密钥。离线加密备份整个目录。丢失签发根时恢复原备份，切勿删除目录重建。根有效期十年，剩余不足 92 天时巡检报错，应提前安排新旧信任根重叠迁移。叶证书每 90 天到期，剩余 30 天内续签。私钥权限 0600。应由证书目录所有者执行部署，并保持容器 UID 与该用户一致。
+
+| 调用 | 上游名称及端口 | 客户端身份 |
+| --- | --- | --- |
+| 网关到 Console（含 WebSocket） | `meridian-console:9608` | edge |
+| Console 到管理 API | `server:7621` | console |
+| 网关到 Agent 五个接口 | `meridian-machine:7622` | edge |
+
+网关启用 TLS 1.3、SNI 和上游证书校验，信任 `services-ca.pem`，使用 `edge.pem`、`edge.key`。只挂载 edge 目录。需要自行分发到远程网关时不要复制 `issuers`。本机采用同级 OpenResty 的已挂载证书目录。首次运行以下命令后，更新 Meridian 虚拟主机，先检查再平滑重载。定时任务按日巡检，用户服务退出期间错过的任务在下次运行时补做。无人登录的服务器应使用常驻的服务管理器调度同一命令。
+
+```sh
+python3 deploy/pki.py .lab/mtls --edge ../openresty/certs/meridian
+docker exec openresty openresty -t && docker exec openresty openresty -s reload
+sh deploy/install-tls-timer.sh local ../openresty/certs/meridian
+systemctl --user status meridian-tls-local.timer
+```
+
+续签采用原子切换。后端在下一次握手装载新证书，Console 监听目录变更。网关证书替换后自动检查并平滑重载。普通部署不强制重新签发。生产可改用 `sh deploy/install-tls-timer.sh production`，单独负责外部网关的证书同步。服务只保留前一代叶证书供应急回退。禁止跳过上游证书验证或降级明文。故障时先检查定时任务日志、签发根、SAN、容器 UID 与系统时钟。更换网关或后端前请先排空终端。
+
+本机隧道到 5240 保留 HTTP。该段 Cookie、普通管理流量和 Agent 授权头仍需信任本机。现有 SDK 与 Agent 兼容端口 6622 保持不变，仅绑定主机回环，容器网络须隔离。禁止直接向公网发布 6622。原生开发和隔离集成栈保留本地 HTTP。Docker 的 8608、6621 对应安全监听，不再直接接收明文浏览器请求。
 
 ### SSH 终端
 
@@ -267,7 +290,7 @@ docker compose -p stackloom-managed -f /private/stackloom.json up -d
 
 本机 Docker 部署可将后端在 `meridian-local_default` 网络内的现有 IPv4 地址写入 `.lab/server-ip`，也可通过 `MERIDIAN_LOCAL_SERVER_IP` 指定。仅绑定本机后端，隔离测试自动忽略。地址必须在当前子网内并与 SSH 公钥的来源限制一致。网桥重建或迁移前先核对子网和主机指纹，地址冲突时不要放宽公钥限制。
 
-点击服务器切换已有会话，用「新建连接」打开独立会话。双击标签可改名，拖动可排序。Ctrl+Shift+F 搜索输出，Ctrl+Shift+C/V 复制选区或粘贴。移动端可从工具菜单编辑多行输入。发送前核对目标和末尾换行。网络中断时，当前可见、使用已保存凭据的标签最多尝试重连两次。重连打开新 Shell，保留本页滚动文本，不重放命令。失效授权或临时凭据需手动处理。
+已绑定凭据的服务器可直接连接，管理员身份复核仍然有效。历史临时连接需再输入一次密码或私钥，默认加密保存并绑定，取消勾选则仅本次使用。点击服务器切换已有会话，用「新建连接」打开独立会话。双击标签可改名，拖动可排序。Ctrl+Shift+F 搜索输出，Ctrl+Shift+C/V 复制选区或粘贴。移动端可从工具菜单编辑多行输入。发送前核对目标和末尾换行。网络中断时，当前可见、使用已保存凭据的标签最多尝试重连两次。重连打开新 Shell，保留本页滚动文本，不重放命令。失效授权或临时凭据需手动处理。
 
 打开两个连接后可在桌面端选择「左右分屏」。点击窗格切换输入目标，选第三个标签只替换当前窗格。收起分屏或切到手机布局会保留连接。手机端点击标签栏的右箭头循环切换。通过「会话管理」查看本页各连接的目标、状态、时长和延迟，或单独关闭会话。
 
@@ -275,7 +298,11 @@ docker compose -p stackloom-managed -f /private/stackloom.json up -d
 
 终端拥有所选 SSH 账号的实际权限，包括该账号已有的 Docker 权限。请限制平台管理员和远程账号的权限。每个标签页建立独立会话，切换菜单保留会话，刷新页面或关闭标签会断开。重新连接会创建新 shell。30 分钟没有输入会断开，提前两分钟提示。退出登录、撤销管理员权限、变更绑定或更新凭据会使对应会话失效。审计事件记录操作人、服务器、SSH 用户、连接编号、时间和关闭原因，不保存终端输入输出。
 
-网关只对精确路径 `/apiv1/config/terminal` 转发同源 POST 和 GET WebSocket 升级到控制台。保留 Cookie、WebSocket 握手头，校验 Origin，禁止查询串，开启 HTTP/1.1 并将读取超时设为 65 秒。不要转到机器端口。POST 使用 CSRF 和最近登录校验，签发绑定当前会话的 30 秒一次性票据，通过 WebSocket 首帧提交。票据在管理进程内存中，多副本部署需将两个请求路由到同一副本。每个控制台最多 8 个标签，每个管理进程最多 32 条终端连接。
+网关只对精确路径 `/apiv1/config/terminal` 转发同源 POST 和 GET WebSocket 升级到控制台。保留 Cookie、WebSocket 握手头，校验 Origin，禁止查询串，开启 HTTP/1.1 并将读取超时设为 65 秒。不要转到机器端口。POST 使用 CSRF 和最近登录校验，签发绑定当前会话的 30 秒一次性票据，通过加密的 Noise 握手返回，在首条加密 WebSocket 记录内提交。票据在管理进程内存中，多副本部署需将两个请求路由到同一副本。每个控制台最多 8 个标签，每个管理进程最多 32 条终端连接。
+
+浏览器 Worker 与服务端使用同一版本的 snow，协议为 `Noise_NK_25519_ChaChaPoly_SHA256`。主机 ID 绑定握手。服务器公钥由已认证的服务器列表返回，依赖控制台代码与该响应的完整性。正常转发的代理能看到随机查找标识、流量大小和时序，看不到授权票据或终端正文。主动替换脚本或公钥的代理、受控浏览器、后端、目标机不在保护范围内。首次部署更新后需刷新旧页面。任何握手或记录验证失败都不会回退到明文。无需修改目标服务器。
+
+隔离测试可设置 `MERIDIAN_SSH_BENCH=1` 增加 32 路终端、命令回显和 5 MiB 输出测试。执行 `python3 tests/test_pki.py` 检查缺失签发根、密钥权限、证书配对与轮换。
 
 ### 手动安装 Agent
 

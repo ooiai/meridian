@@ -2,6 +2,7 @@
 # Run from the Meridian root. Never source the local environment for external deployments.
 set -eu
 umask 077
+unset MERIDIAN_TEST_HTTP MERIDIAN_CONSOLE_TARGET MERIDIAN_ADMIN_TARGET
 mode=${1:-local}
 action=${2:-up}
 export MERIDIAN_UID="${MERIDIAN_UID:-$(id -u)}" MERIDIAN_GID="${MERIDIAN_GID:-$(id -g)}"
@@ -9,6 +10,7 @@ if [ "$mode" = local ]; then
     export MERIDIAN_CONFIG_FILE="$PWD/backend/config.yml" MERIDIAN_MASTER_FILE="$PWD/.lab/key"
     export MERIDIAN_MASTER_TARGET=/etc/.lab/key
     project=meridian-local
+    export MERIDIAN_PKI="$PWD/.lab/mtls"
     password="$PWD/.lab/password"
     if [ -n "${MERIDIAN_SANDBOX_DIR:-}" ]; then
         unset MERIDIAN_LOCAL_SERVER_IP
@@ -19,6 +21,7 @@ if [ "$mode" = local ]; then
         export MERIDIAN_SERVER_IMAGE="$project-server:local" MERIDIAN_UI_IMAGE="$project-ui:local"
         export MERIDIAN_LOCAL_NETWORK="$project-data"
         password="$dir/password"
+        export MERIDIAN_TEST_HTTP=1 MERIDIAN_CONSOLE_TARGET=8608 MERIDIAN_ADMIN_TARGET=6621 MERIDIAN_PKI="$dir/mtls"
         : "${MERIDIAN_ADMIN_PORT:?}" "${MERIDIAN_CONSOLE_PORT:?}" "${MERIDIAN_MACHINE_PORT:?}"
     elif [ -z "${MERIDIAN_LOCAL_SERVER_IP:-}" ] && [ -s .lab/server-ip ]; then
         # Keep the source IP pinned for SSH authorized_keys on this host only.
@@ -29,7 +32,7 @@ else
     test "$mode" = production
     dir=${MERIDIAN_CONFIG_DIR:-/etc/meridian}
     case "$dir" in /*) ;; *) echo 'Use an absolute MERIDIAN_CONFIG_DIR' >&2; exit 1;; esac
-    export MERIDIAN_CONFIG_FILE="$dir/config.yml" MERIDIAN_MASTER_FILE="$dir/master.key"
+    export MERIDIAN_CONFIG_FILE="$dir/config.yml" MERIDIAN_MASTER_FILE="$dir/master.key" MERIDIAN_PKI="$dir/mtls"
     unset MERIDIAN_MASTER_TARGET
     project=meridian-production
     if [ "$action" = config-init ]; then
@@ -69,7 +72,7 @@ compose() {
 case "$action" in
     stop) compose stop; exit ;;
     logs) compose logs --tail 100; exit ;;
-    images) compose build; exit ;;
+    images) sh frontend/apps/console/scripts/terminal-wasm.sh; compose build; exit ;;
 esac
 if [ "$project" = meridian-local ]; then
     sh deploy/local.sh --docker
@@ -92,6 +95,7 @@ if [ -n "${MERIDIAN_DOCKER_DIR:-}" ]; then
 fi
 MERIDIAN_BIND_REVISION=$(stat -Lc '%d:%i:%s:%y:%z' "$@" 2>/dev/null || stat -Lf '%d:%i:%z:%Fm:%Fc' "$@")
 export MERIDIAN_BIND_REVISION
+python3 deploy/pki.py "$MERIDIAN_PKI"
 compose config -q
 if [ "$mode" = production ] && [ "$action" = init ] && [ ! -s "$dir/admin.secret" ]; then
     echo 'Missing admin.secret' >&2
@@ -99,8 +103,9 @@ if [ "$mode" = production ] && [ "$action" = init ] && [ ! -s "$dir/admin.secret
 fi
 # Use the same freshly built server for checks, migrations and startup.
 case "$mode:$action" in
-    local:up) compose build ;;
-    local:build) compose build --no-cache ;;
+    local:up|local:build)
+        sh frontend/apps/console/scripts/terminal-wasm.sh
+        if [ "$action" = build ]; then compose build --no-cache; else compose build; fi ;;
 esac
 compose run --rm --no-deps -T server check
 test "$action" != check || exit 0
@@ -124,11 +129,22 @@ if [ "$project" = meridian-local ] && docker network inspect openresty-meridian-
     connect_edge server meridian-machine
 fi
 probe() {
-    curl --noproxy '*' --retry 12 --retry-all-errors --retry-delay 1 --max-time 4 -fsS "$1" >/dev/null
+    curl --noproxy '*' --retry 12 --retry-all-errors --retry-delay 1 --max-time 4 -fsS "$@" >/dev/null
 }
 probe "http://127.0.0.1:${MERIDIAN_MACHINE_PORT:-6622}/ready"
-probe "http://127.0.0.1:${MERIDIAN_CONSOLE_PORT:-8608}/"
-if [ "$mode" = local ]; then
-    probe "http://127.0.0.1:${MERIDIAN_ADMIN_PORT:-6621}/ready"
-    echo "Meridian http://meridian.localhost:${MERIDIAN_CONSOLE_PORT:-8608}  |  本机口令文件 $password"
+ui=${MERIDIAN_CONSOLE_PORT:-8608}
+admin=${MERIDIAN_ADMIN_PORT:-6621}
+if [ "${MERIDIAN_TEST_HTTP:-0}" = 1 ]; then
+    probe "http://127.0.0.1:$ui/"
+    probe "http://127.0.0.1:$admin/ready"
+else
+    edge="$MERIDIAN_PKI/edge/current"
+    probe --resolve "meridian-console:$ui:127.0.0.1" --cacert "$edge/services-ca.pem" \
+        --cert "$edge/edge.pem" --key "$edge/edge.key" "https://meridian-console:$ui/"
+    if [ "$mode" = local ]; then
+        client="$MERIDIAN_PKI/console/current"
+        probe --resolve "server:$admin:127.0.0.1" --cacert "$client/services-ca.pem" \
+            --cert "$client/console.pem" --key "$client/console.key" "https://server:$admin/ready"
+    fi
 fi
+echo "Meridian ready (internal mTLS)"

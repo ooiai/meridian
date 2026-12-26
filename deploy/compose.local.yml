@@ -4,7 +4,7 @@ services:
     environment:
       MERIDIAN_LOCAL_DOCKER: "1"
     ports:
-      - "127.0.0.1:${MERIDIAN_ADMIN_PORT:-6621}:6621"
+      - "127.0.0.1:${MERIDIAN_ADMIN_PORT:-6621}:${MERIDIAN_ADMIN_TARGET:-7621}"
     networks:
       default:
         ipv4_address: "${MERIDIAN_LOCAL_SERVER_IP:-}"

@@ -1,8 +1,7 @@
 import { TerminalButton } from "./terminal-panel";
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { Plus, Settings2, Server, KeyRound, Ellipsis } from "lucide-react";
-import { api, type Session } from "@/shared/api";
+import { type Session } from "@/shared/api";
 import { Button } from "@/shared/ui/button";
 import { Badge } from "@/shared/ui/badge";
 import {
@@ -24,7 +23,7 @@ import { Skeleton } from "@/shared/ui/skeleton";
 import { Input } from "@/shared/ui/input";
 import {
   SshDialog,
-  type Catalog,
+  useServerCatalog,
   type DialogMode,
   statusText,
   running,
@@ -57,12 +56,7 @@ export function ServerPanel({
   const { confirmAction, confirmation } = useConfirmation(zh);
   const write = useWrite();
   const deployment = session.deployment;
-  const query = useQuery({
-    queryKey: ["config", scopeKey, "servers", deployment],
-    gcTime: 0,
-    queryFn: ({ signal }) =>
-      api<Catalog>("config/servers", { deployment }, session.csrf, signal),
-  });
+  const query = useServerCatalog(session, scopeKey);
   const data = query.data;
   async function refresh() {
     setError("");
@@ -278,6 +272,16 @@ export function ServerPanel({
                           )}
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
+                          {h.ip && (
+                            <Badge
+                              variant={h.credential ? "secondary" : "outline"}
+                            >
+                              <KeyRound data-icon="inline-start" />
+                              {h.credential
+                                ? t("已绑定凭据", "Credential linked")
+                                : t("临时凭据", "Temporary credentials")}
+                            </Badge>
+                          )}
                           {h.address && (
                             <Badge variant="outline">Docker TLS</Badge>
                           )}

@@ -1,5 +1,6 @@
 mod browser;
 mod terminal;
+mod tls;
 
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -36,6 +37,7 @@ fn response(result: Result<Value>) -> Response {
         Err(err) => {
             let key = err.to_string();
             let (status, code) = match key.as_str() {
+                "terminal_key_changed" => (409, "terminal_key_changed"),
                 "project_frozen" => (423, "project_frozen"),
                 "slider_invalid"
                 | "plan_invalid"
@@ -216,7 +218,13 @@ async fn admin(
             }
             Operations | Backup => s.operations(uid, &v, op == Backup).await,
             Compose | ComposeAction => s.compose(uid, &v, op == ComposeAction).await,
-            Servers => s.servers(uid, &v).await,
+            Servers => {
+                let mut data = s.servers(uid, &v).await?;
+                if data.get("hosts").is_some() {
+                    data["terminal_key"] = json!(hex::encode(&a.terminals.identity.public));
+                }
+                Ok(data)
+            }
             Terminal => a.terminals.issue(s, uid, session, &v).await,
             Ssh => s.ssh_action(uid, &v).await,
             DockerHost => s.docker_host(uid, &v).await,
@@ -492,15 +500,53 @@ pub async fn serve(
         )
         .with_state(s.clone())
         .merge(health);
-    let a = tokio::net::TcpListener::bind(admin_bind).await?;
     let b = tokio::net::TcpListener::bind(machine_bind).await?;
     tokio::spawn(s.subscribe());
     let drain = |mut stop: watch::Receiver<()>| async move {
         let _ = stop.changed().await;
     };
-    let admin = axum::serve(a, management).with_graceful_shutdown(drain(shutdown.clone()));
-    let machine = axum::serve(b, internal).with_graceful_shutdown(drain(shutdown));
-    tokio::try_join!(admin.into_future(), machine.into_future())?;
+    let machine = axum::serve(b, internal.clone()).with_graceful_shutdown(drain(shutdown.clone()));
+    if let Some(dir) = std::env::var_os("MERIDIAN_TLS_DIR") {
+        let dir = std::path::Path::new(&dir);
+        let tls = tls::Mutual::bind(dir, "admin", "0.0.0.0:7621").await?;
+        let edge = tls::Mutual::bind(dir, "agent", "0.0.0.0:7622").await?;
+        // The gateway certificate does not grant access to SDK routes.
+        let agent = internal.layer(axum::middleware::from_fn(
+            |req: axum::extract::Request, next: axum::middleware::Next| async move {
+                match req.uri().path() {
+                    "/internal/v1/compose/install"
+                    | "/internal/v1/compose/binary"
+                    | "/internal/v1/compose/register"
+                    | "/internal/v1/compose/next"
+                    | "/internal/v1/compose/finish" => next.run(req).await,
+                    _ => StatusCode::NOT_FOUND.into_response(),
+                }
+            },
+        ));
+        let secure =
+            axum::serve(tls, management.clone()).with_graceful_shutdown(drain(shutdown.clone()));
+        let gateway = axum::serve(edge, agent).with_graceful_shutdown(drain(shutdown.clone()));
+        // Only the disposable test harness needs direct HTTP in Docker.
+        let legacy = async move {
+            if std::env::var("MERIDIAN_TEST_HTTP").as_deref() == Ok("1") {
+                let listener = tokio::net::TcpListener::bind(admin_bind).await?;
+                axum::serve(listener, management)
+                    .with_graceful_shutdown(drain(shutdown))
+                    .await?;
+            }
+            Ok::<_, std::io::Error>(())
+        };
+        tokio::try_join!(
+            secure.into_future(),
+            gateway.into_future(),
+            machine.into_future(),
+            legacy
+        )?;
+    } else {
+        let listener = tokio::net::TcpListener::bind(admin_bind).await?;
+        let admin = axum::serve(listener, management).with_graceful_shutdown(drain(shutdown));
+        tokio::try_join!(admin.into_future(), machine.into_future())?;
+    }
     Ok(())
 }
 

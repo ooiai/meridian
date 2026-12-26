@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { ShieldCheck, KeyRound } from "lucide-react";
 import { api, ApiError, type Session } from "@/shared/api";
 import { Badge } from "@/shared/ui/badge";
@@ -69,8 +70,24 @@ export type Catalog = {
   hosts: Machine[];
   credentials: Credential[];
   origins: string[];
+  terminal_key: string;
   input_key: string;
 };
+export function useServerCatalog(
+  session: Session,
+  scopeKey: string,
+  enabled = true,
+) {
+  const { deployment } = session;
+  return useQuery({
+    queryKey: ["config", scopeKey, "servers", deployment],
+    enabled,
+    gcTime: 0,
+    queryFn: ({ signal }) =>
+      api<Catalog>("config/servers", { deployment }, session.csrf, signal),
+  });
+}
+
 export type DialogMode =
   | { action: "settings" }
   | { action: "credential"; item?: Credential }
@@ -312,7 +329,9 @@ export function SshDialog({
   const item = mode.action === "credential" ? mode.item : undefined;
   const isHost = mode.action !== "credential" && mode.action !== "settings";
   const management = ["restart", "update", "uninstall"].includes(mode.action);
-  const [cred, choose] = useState(machine?.credential ?? "temporary");
+  const [cred, choose] = useState(
+    machine?.credential ?? (management ? "temporary" : "save"),
+  );
   const selected = data.credentials.find((c) => c.id === cred);
   const [pin, setPin] = useState(machine?.pin ?? "");
   const [confirmed, confirm] = useState(!!pin);
@@ -395,6 +414,10 @@ export function SshDialog({
               ssh_revision: machine?.ssh_revision,
               credential: item?.id ?? selected?.id,
               credential_revision: selected?.revision,
+              save_credential:
+                (action === "save" || action === "install") && cred === "save"
+                  ? true
+                  : undefined,
               sealed: selected
                 ? undefined
                 : await sealed(fields, data.input_key),
@@ -487,8 +510,8 @@ export function SshDialog({
                       "Only the managed Agent is affected.",
                     )
                   : t(
-                      "首次接入请从可信渠道核对主机指纹。临时凭据仅供本次连接使用。",
-                      "Verify the first host fingerprint out of band. Temporary credentials are not saved.",
+                      "首次接入请从可信渠道核对主机指纹。测试连接不会保存凭据。",
+                      "Verify the first host fingerprint out of band. Testing does not store credentials.",
                     )}
           </DialogDescription>
         </DialogHeader>
@@ -645,6 +668,14 @@ export function SshDialog({
                           </SelectTrigger>
                           <SelectContent>
                             <SelectGroup>
+                              {!management && (
+                                <SelectItem value="save">
+                                  {t(
+                                    "新凭据 · 加密保存并绑定",
+                                    "New credential · Save and link",
+                                  )}
+                                </SelectItem>
+                              )}
                               <SelectItem value="temporary">
                                 {t("临时凭据", "Temporary credentials")}
                               </SelectItem>
@@ -656,6 +687,22 @@ export function SshDialog({
                             </SelectGroup>
                           </SelectContent>
                         </Select>
+                        <FieldDescription>
+                          {selected
+                            ? t(
+                                "直接使用已选凭据，无需重新输入。",
+                                "Uses the selected credential without re-entry.",
+                              )
+                            : cred === "save"
+                              ? t(
+                                  "验证成功后加密存入凭据库，平台管理员可直接连接。",
+                                  "After authentication, save to the encrypted library for platform administrators.",
+                                )
+                              : t(
+                                  "仅本次使用，不保存密码或私钥。",
+                                  "Use once without storing the password or key.",
+                                )}
+                        </FieldDescription>
                       </Field>
                     </>
                   )}

@@ -21,3 +21,4 @@ __pycache__/
 /backend/config.*.yml
 !/backend/config.example.yml
 !/backend/config.production.example.yml
+/frontend/apps/console/src/features/workspace/terminal.wasm

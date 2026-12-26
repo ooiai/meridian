@@ -74,6 +74,7 @@ PY
 unset POSTGRES_PASSWORD
 sample up -d --wait
 make docker
+python3 tests/internal_tls.py
 cli() {
     docker run --rm --user "$(id -u):$(id -g)" --network "$stack-data" -e MERIDIAN_COMPOSE=1 -e MERIDIAN_LOCAL_DOCKER=1 \
         -e MERIDIAN_CONFIG_FILE=/etc/meridian/config.yml -v "$MERIDIAN_CONFIG_FILE:/etc/meridian/config.yml:ro" \

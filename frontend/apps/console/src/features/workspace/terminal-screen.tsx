@@ -7,6 +7,8 @@ export type TabSession = {
   id: number;
   host: Machine;
   ticket: string;
+  grant: import("./terminal-channel").Grant;
+  worker: Worker;
   title?: string;
   flow?: boolean;
   metrics?: boolean;
@@ -104,6 +106,12 @@ export function TerminalScreen({
         location.origin.replace(/^http/, "ws") + "/apiv1/config/terminal",
       );
       sock.binaryType = "arraybuffer";
+      const worker = tab.worker;
+      let outstanding = 0;
+      const send = (plain: string | Uint8Array) => {
+        outstanding += plain.length;
+        worker.postMessage({ plain });
+      };
       const report = (state: string) => {
         if (!stopped)
           latest.current.status(tab.id, { status: state, warning: false });
@@ -126,19 +134,18 @@ export function TerminalScreen({
       measure();
       term.onResize(() => {
         measure();
-        if (ready && sock.readyState === 1)
-          sock.send(JSON.stringify(dimensions()));
+        if (ready && sock.readyState === 1) send(JSON.stringify(dimensions()));
       });
       const write = (data: Uint8Array<ArrayBuffer>) => {
         if (!ready || sock.readyState !== 1) return;
-        if (sock.bufferedAmount + data.length > 1024 * 1024) {
+        if (outstanding + sock.bufferedAmount + data.length > 1024 * 1024) {
           ended = true;
           report("congestion");
           sock.close();
           return;
         }
         for (let i = 0; i < data.length; i += 32768)
-          sock.send(data.subarray(i, i + 32768));
+          send(data.subarray(i, i + 32768));
       };
       // Reflow after a search or pane resize can leave xterm above the prompt.
       // Wait for viewport layout, and never pull a reader out of scrollback.
@@ -196,20 +203,21 @@ export function TerminalScreen({
         if (e.type === "keydown") latest.current.shortcut(key);
         return false;
       });
-      sock.onopen = () =>
-        !stopped &&
-        sock.send(
-          JSON.stringify({
-            ticket: tab.ticket,
-            size: dimensions(),
-            flow: tab.flow,
-            metrics: tab.metrics,
-          }),
-        );
+      sock.onopen = () => {
+        if (!stopped)
+          worker.postMessage({
+            grant: tab.grant,
+            hello: {
+              size: dimensions(),
+              flow: tab.flow,
+              metrics: tab.metrics,
+            },
+          });
+      };
       let ended = false,
         queue = 0,
         parsed = 0;
-      sock.onmessage = ({ data }) => {
+      const receive = (data: string | Uint8Array<ArrayBuffer>) => {
         if (stopped) return;
         if (typeof data === "string") {
           if (ready && tab.metrics && data.startsWith("{")) {
@@ -230,7 +238,7 @@ export function TerminalScreen({
           ended = !ready;
           report(data);
           if (ready && !wasReady) {
-            sock.send(JSON.stringify(dimensions()));
+            send(JSON.stringify(dimensions()));
             if (latest.current.selected) term.focus();
           } else if (data === "forbidden") term.reset();
           return;
@@ -243,21 +251,43 @@ export function TerminalScreen({
           sock.close();
           return;
         }
-        term.write(new Uint8Array(data), () => {
+        term.write(data, () => {
           queue -= data.byteLength;
           if (ready && !stopped && tab.flow && sock.readyState === 1) {
             parsed += data.byteLength;
             if (parsed >= 65536) {
-              sock.send(JSON.stringify({ ack: parsed }));
+              send(JSON.stringify({ ack: parsed }));
               parsed = 0;
             }
           }
         });
       };
-      sock.onclose = () => {
+      const finish = () => {
         ready = false;
+        worker.terminate();
         if (!ended) report("disconnected");
       };
+      const abort = () => {
+        sock.close();
+        finish();
+      };
+      worker.onerror = abort;
+      worker.onmessage = ({ data }) => {
+        if (stopped) return;
+        if (data.error) return abort();
+        if (data.closed) return finish();
+        if (data.packet) {
+          outstanding = Math.max(0, outstanding - data.consumed);
+          if (sock.readyState === 1) sock.send(data.packet);
+        } else receive(data.plain);
+      };
+      sock.onmessage = ({ data }) => {
+        if (!(data instanceof ArrayBuffer) || data.byteLength > 65535)
+          return abort();
+        worker.postMessage({ packet: data }, [data]);
+      };
+      // Drain the authenticated close reason before reporting a broken link.
+      sock.onclose = () => worker.postMessage({ close: true });
       const close = () => sock.close();
       window.addEventListener("pagehide", close);
       cleanup = () => {
@@ -287,10 +317,12 @@ export function TerminalScreen({
       };
     }
     void start().catch(() => {
+      tab.worker.terminate();
       if (!stopped) latest.current.status(tab.id, { status: "disconnected" });
     });
     return () => {
       stopped = true;
+      tab.worker.terminate();
       cleanup();
     };
   }, [tab.ticket]);

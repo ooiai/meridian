@@ -4,6 +4,7 @@ use axum::extract::{
     ws::{Message, WebSocket, WebSocketUpgrade},
 };
 use meridian_infra::{Terminal, TerminalTarget, crypto::digest};
+use meridian_terminal_noise as noise;
 use std::{collections::HashMap, time::Duration};
 use tokio::{
     sync::Semaphore,
@@ -17,12 +18,14 @@ const WARNING: Duration = Duration::from_secs(120);
 const IO: Duration = Duration::from_secs(8);
 
 struct Ticket {
+    channel: noise::TransportState,
     session: String,
     expires: Instant,
     target: TerminalTarget,
 }
 
 pub(super) struct Hub {
+    pub(super) identity: noise::Keypair,
     pending: Mutex<HashMap<String, Ticket>>,
     slots: Arc<Semaphore>,
     pub changed: watch::Sender<()>,
@@ -30,6 +33,7 @@ pub(super) struct Hub {
 impl Default for Hub {
     fn default() -> Self {
         Self {
+            identity: noise::identity().expect("terminal identity"),
             pending: Default::default(),
             slots: Arc::new(Semaphore::new(32)),
             changed: watch::channel(()).0,
@@ -46,7 +50,25 @@ impl Hub {
     ) -> Result<Value> {
         let target = s.terminal_target(uid, v).await?;
         let session = digest(cookie);
-        let ticket = token();
+        let request = v["handshake"]
+            .as_str()
+            .filter(|v| v.len() == 96)
+            .context("invalid")?;
+        ensure!(
+            v["terminal_key"] == hex::encode(&self.identity.public),
+            "terminal_key_changed"
+        );
+        let grant = token();
+        let (reply, channel) = noise::accept(
+            &self.identity,
+            v["host"].as_str().context("invalid")?.as_bytes(),
+            &hex::decode(request).map_err(|_| anyhow::anyhow!("invalid"))?,
+            grant.as_bytes(),
+        )
+        .map_err(|_| anyhow::anyhow!("invalid"))?;
+        // The public lookup id is insufficient to open a shell. The actual
+        // grant travels only inside the second NK handshake message.
+        let ticket = digest(&grant);
         {
             let mut pending = self.pending.lock().unwrap();
             ensure!(
@@ -56,6 +78,7 @@ impl Hub {
             pending.insert(
                 ticket.clone(),
                 Ticket {
+                    channel,
                     session,
                     expires: Instant::now() + TICKET_TTL,
                     target,
@@ -68,15 +91,15 @@ impl Hub {
             tokio::time::sleep(TICKET_TTL).await;
             hub.pending.lock().unwrap().remove(&key);
         });
-        Ok(json!({"ticket":ticket,"flow":true,"metrics":true}))
+        Ok(json!({"id":ticket,"handshake":hex::encode(reply),"flow":true,"metrics":true}))
     }
-    fn redeem(&self, key: &str, cookie: &str) -> Option<TerminalTarget> {
+    fn redeem(&self, key: &str, cookie: &str) -> Option<Ticket> {
         let mut pending = self.pending.lock().unwrap();
         let ticket = pending.get(key)?;
         if ticket.session != digest(cookie) || ticket.expires <= Instant::now() {
             return None;
         }
-        Some(pending.remove(key)?.target)
+        pending.remove(key)
     }
 }
 
@@ -149,20 +172,85 @@ enum Control {
     Ack { ack: usize },
 }
 
-async fn serve_socket(a: Admin, cookie: String, mut ws: WebSocket) {
-    // First frame only: no bearer in the URL, access logs or subprotocol.
-    let Ok(Some(Ok(Message::Text(text)))) = timeout(IO, ws.recv()).await else {
+// The first 64 bytes of the first WS message select a pending Noise session.
+// Application frame type is authenticated inside the encrypted record.
+struct Socket {
+    ws: WebSocket,
+    channel: noise::TransportState,
+}
+
+impl Socket {
+    async fn send(&mut self, msg: Message) -> Result<()> {
+        let (kind, bytes): (u8, &[u8]) = match &msg {
+            Message::Text(t) => (0, t.as_bytes()),
+            Message::Binary(b) => (1, b),
+            _ => return Ok(self.ws.send(msg).await?),
+        };
+        for chunk in bytes.chunks(65518) {
+            let mut plain = Vec::with_capacity(chunk.len() + 1);
+            plain.push(kind);
+            plain.extend_from_slice(chunk);
+            let mut out = vec![0; plain.len() + 16];
+            self.channel.write_message(&plain, &mut out)?;
+            self.ws.send(Message::Binary(out.into())).await?;
+        }
+        Ok(())
+    }
+
+    fn decode(&mut self, bytes: &[u8]) -> Result<Message> {
+        let mut buf = vec![0; bytes.len()];
+        let n = self.channel.read_message(bytes, &mut buf)?;
+        ensure!(n > 1, "empty terminal record");
+        buf.truncate(n);
+        match buf[0] {
+            0 => Ok(Message::Text(
+                std::str::from_utf8(&buf[1..])?.to_owned().into(),
+            )),
+            1 => Ok(Message::Binary(axum::body::Bytes::from(buf).slice(1..))),
+            _ => anyhow::bail!("terminal record type"),
+        }
+    }
+
+    async fn recv(&mut self) -> Option<Result<Message>> {
+        match self.ws.recv().await? {
+            Ok(Message::Binary(b)) => Some(self.decode(&b)),
+            Ok(m @ (Message::Pong(_) | Message::Ping(_) | Message::Close(_))) => Some(Ok(m)),
+            _ => None,
+        }
+    }
+}
+
+async fn serve_socket(a: Admin, cookie: String, mut socket: WebSocket) {
+    let Ok(Some(Ok(Message::Binary(first)))) = timeout(IO, socket.recv()).await else {
+        return;
+    };
+    if first.len() <= 64 || first.len() > 2048 {
+        return;
+    }
+    let Ok(id) = std::str::from_utf8(&first[..64]) else {
+        return;
+    };
+    let Some(Ticket {
+        mut target,
+        channel,
+        ..
+    }) = a.terminals.redeem(id, &cookie)
+    else {
+        return;
+    };
+    let mut ws = Socket {
+        ws: socket,
+        channel,
+    };
+    let Ok(Message::Text(text)) = ws.decode(&first[64..]) else {
         return;
     };
     let Ok(hello) = serde_json::from_str::<Hello>(&text) else {
         return;
     };
-    if !hello.size.valid() {
+    if !hello.size.valid() || digest(&hello.ticket) != id {
         return;
     }
-    let Some(mut target) = a.terminals.redeem(&hello.ticket, &cookie) else {
-        return;
-    };
     let changes = a.terminals.changed.subscribe();
     let start = Instant::now();
     let s = &a.service;
@@ -244,7 +332,7 @@ impl Probe {
 }
 
 async fn relay(
-    ws: &mut WebSocket,
+    ws: &mut Socket,
     terminal: &mut Terminal,
     a: &Admin,
     mut changes: watch::Receiver<()>,

@@ -275,6 +275,11 @@ temporary = encrypt("password", passwd)
 ssh("test", 422, **target, pin="untrusted", sealed=temporary)
 assert ssh("test", **target, pin=pin, sealed=temporary)["shell"]
 name = home.name
+baseline = catalog()["credentials"]
+ssh("save", 422, **target, pin=pin, name=name, save_credential=True,
+    sealed=encrypt("password", secrets.token_hex()))
+ssh("save", 422, **target, pin="untrusted", name=name, save_credential=True, sealed=temporary)
+assert catalog()["credentials"] == baseline
 credential = ssh("credential", name=name, sealed=encrypt("key", identity.getvalue()))[
     "id"
 ]
@@ -284,6 +289,9 @@ params = dict(
 try:
     ssh("test", **params)
     if os.environ.get("MERIDIAN_SSH_BROWSER") == "1":
+        fixture_password = home / "fixture-password"
+        fixture_password.write_text(passwd)
+        fixture_password.chmod(0o600)
         subprocess.run(
             [
                 "node_modules/.bin/playwright",
@@ -297,28 +305,46 @@ try:
             env=dict(
                 os.environ,
                 MERIDIAN_SSH_FIXTURE=name,
+                MERIDIAN_SSH_PASSWORD_FILE=str(fixture_password),
                 MERIDIAN_SSH_TEST_IP=target["ip"],
                 MERIDIAN_SSH_TEST_PORT=str(target["port"]),
                 MERIDIAN_SSH_TEST_PIN=pin,
             ),
         )
-        h = next(h for h in catalog()["hosts"] if h["name"] == name)
+        snapshot = catalog()
+        h = next(h for h in snapshot["hosts"] if h["name"] == name)
+        linked = next(c for c in snapshot["credentials"] if c["id"] == h["credential"])
+        assert linked["kind"] == "password" and linked["uses"] == 1
+        assert len(snapshot["credentials"]) == len(baseline) + 2
+        # Failed task creation must roll back both the new credential and the host update.
+        current = dict(target, host=h["id"], revision=h["revision"], ssh_revision=h["ssh_revision"],
+                       name=name, pin=pin, sealed=temporary, save_credential=True)
+        ssh("install", 409, **current)
+        assert catalog()["credentials"] == snapshot["credentials"]
+        # Rebind to the original library key without changing it or deleting the saved password.
+        ssh("save", **params, host=h["id"], revision=h["revision"], ssh_revision=h["ssh_revision"])
+        h = next(host for host in catalog()["hosts"] if host["id"] == h["id"])
+        assert h["credential"] == credential
+        ssh("save", 409, **current)
+        assert len(catalog()["credentials"]) == len(snapshot["credentials"])
+        ssh("delete_credential", credential=linked["id"], revision=linked["revision"])
     else:
         h = step("install", params)
     assert h["online"] and h["managed"] and h["projects"] and h["version"]
     ref = dict(host=h["id"], revision=h["revision"])
     grant = dict(ctx, **ref, ssh_revision=h["ssh_revision"], credential_revision="1")
     admin(session("observer"), "terminal", grant, 403)
+    admin(user,"terminal",grant,422)
     admin(user, "terminal", dict(grant, deployment="different"), 403)
     admin(user, "terminal", dict(grant, ssh_revision="999"), 409)
     if os.environ.get("MERIDIAN_SSH_BROWSER") == "1":
         with openssh(stack, home, docker) as (terminal, private):
             observed = ssh("fingerprint", ip=terminal["ip"], port=22)
             assert observed["pin"] == terminal["pin"]
-            stored = ssh("credential", name=terminal["name"], sealed=encrypt("key", private))
-            terminal.update(credential=stored["id"], credential_revision="1")
-            assert ssh("test", **terminal)["shell"]
-            ssh("save", **terminal)
+            # The older console sent sealed inputs without a persistence flag.
+            before = catalog()["credentials"]
+            legacy = ssh("save", **terminal, sealed=encrypt("key", private))
+            assert not legacy["credential"] and catalog()["credentials"] == before
             subprocess.run(
                 [
                     "node_modules/.bin/playwright",
@@ -329,8 +355,15 @@ try:
                 ],
                 cwd="frontend/apps/console",
                 check=True,
-                env=dict(os.environ, MERIDIAN_SSH_FIXTURE=terminal["name"]),
+                env=dict(os.environ, MERIDIAN_SSH_FIXTURE=terminal["name"],
+                         MERIDIAN_SSH_KEY_FILE=str(home / "terminal")),
             )
+            snapshot = catalog()
+            linked = next(h["credential"] for h in snapshot["hosts"] if h["id"] == legacy["id"])
+            assert len(snapshot["credentials"]) == len(before) + 1
+            assert any(c["id"] == linked and c["kind"] == "key" and c["uses"] == 1
+                       for c in snapshot["credentials"])
+            assert "PRIVATE KEY" not in json.dumps(snapshot)
         # Audit must contain connection metadata only, never terminal I/O.
         events = docker(
             "exec",
@@ -343,6 +376,9 @@ try:
             "-Atc",
             "SELECT action,metadata FROM audit_events WHERE action LIKE 'terminal.%'",
         )
+        ssh_events = docker("exec", stack + "-pg", "psql", "-U", "postgres", "-d", "meridian",
+                            "-Atc", "SELECT metadata FROM audit_events WHERE action LIKE 'ssh.%'")
+        assert passwd not in ssh_events and "PRIVATE KEY" not in ssh_events and "sealed" not in ssh_events
         assert "terminal.open" in events and "terminal.close" in events
         assert (
             "stty size" not in events and passwd not in events and "20+37" not in events

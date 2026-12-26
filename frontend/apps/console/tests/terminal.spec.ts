@@ -32,7 +32,34 @@ test("PTY, one-shot ticket, menu persistence, tabs, paste, resize and logout", a
     await page.keyboard.press("Enter");
   };
   let sockets = 0;
-  page.on("websocket", () => sockets++);
+  let frames = 0,
+    cleartext = false;
+  let first = "";
+  page.on("websocket", (ws) => {
+    sockets++;
+    for (const event of ["framesent", "framereceived"] as const) {
+      const inspect = ({ payload }: { payload: Buffer | string }) => {
+        frames++;
+        if (
+          !Buffer.isBuffer(payload) ||
+          [
+            "connected",
+            "echo ",
+            "SECOND_ONLY",
+            "PRIVATE KEY",
+            "ticket",
+            "cols",
+            "stty size",
+          ].some((marker) => payload.includes(marker))
+        )
+          cleartext = true;
+        if (!first && sockets === 3 && event === "framesent")
+          first = Buffer.from(payload).toString("base64");
+      };
+      if (event === "framesent") ws.on("framesent", inspect);
+      else ws.on("framereceived", inspect);
+    }
+  });
   await page.goto(origin + "/?tab=servers");
   await page.getByLabel("账号", { exact: true }).fill("developer");
   await page
@@ -40,6 +67,39 @@ test("PTY, one-shot ticket, menu persistence, tabs, paste, resize and logout", a
     .fill(readFileSync(file!, "utf8").trim());
   await btn("登录").click();
   await btn("服务器列表").click();
+  const row = page.getByText(name!, { exact: true }).locator("../..");
+  const open = row.getByRole("button", { name: "终端", exact: true });
+  const dialog = page.getByRole("dialog");
+  const remember = page.getByRole("checkbox", {
+    name: "加密保存并绑定到此服务器",
+  });
+  const privateKey = readFileSync(process.env.MERIDIAN_SSH_KEY_FILE!, "utf8");
+  let leaked = false;
+  page.on("request", (req) => {
+    if (req.postData()?.includes("PRIVATE KEY")) leaked = true;
+  });
+  for (const persist of [false, true]) {
+    await expect(row).toContainText("临时凭据");
+    await open.click();
+    await expect(remember).toBeChecked();
+    if (!persist) await remember.click();
+    await dialog.getByRole("tab", { name: "私钥登录" }).click();
+    await page.getByLabel("SSH 私钥", { exact: true }).fill(privateKey);
+    const request = page.waitForRequest("**/apiv1/config/terminal");
+    await btn("连接").click();
+    const grant = (await request).postDataJSON();
+    expect(Boolean(grant.sealed)).toBe(!persist);
+    expect(Boolean(grant.credential_revision)).toBe(persist);
+    await expect(shell).toContainText("$");
+    await btn("关闭当前终端").click();
+    await btn("确认").click();
+    await btn("服务器列表").click();
+  }
+  expect(leaked).toBe(false);
+  await expect(row).toContainText("已绑定凭据");
+  await page.reload();
+  await expect(row).toContainText("已绑定凭据");
+  const started = Date.now();
   const ticket = page.waitForResponse("**/apiv1/config/terminal");
   const wire = page.waitForEvent("websocket");
   await page
@@ -49,12 +109,46 @@ test("PTY, one-shot ticket, menu persistence, tabs, paste, resize and logout", a
     .click();
   const issued = await ticket;
   expect(issued.status()).toBe(200);
+  expect((await issued.json()).ticket).toBeUndefined();
+  expect((await issued.json()).handshake).toMatch(/^[a-f0-9]{224}$/);
+  expect(!!issued.request().postDataJSON().sealed).toBe(false);
+  await expect(dialog).toHaveCount(0);
   const ws = await wire;
   expect(ws.url()).toBe(
     origin!.replace("http:", "ws:") + "/apiv1/config/terminal",
   );
   await expect(page.getByText("已连接", { exact: true })).toBeVisible();
   await expect(shell).toContainText("$");
+  if (process.env.MERIDIAN_SSH_BENCH) {
+    console.log("SSH connect ms", Date.now() - started);
+    await page.locator(".xterm:visible textarea").focus();
+    const samples = [];
+    for (let i = 0; i < 35; i++) {
+      const start = performance.now();
+      await page.keyboard.insertText("echo $((81000+" + i + "))");
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(
+        (t) => document.querySelector(".xterm-rows")?.textContent?.includes(t),
+        String(81000 + i),
+      );
+      if (i >= 5) samples.push(performance.now() - start);
+    }
+    console.log("SSH echo p95 ms", samples.sort((a, b) => a - b)[28]);
+    for (let i = 0; i < 9; i++) {
+      const start = performance.now();
+      await page.keyboard.insertText(
+        "head -c 5242880 /dev/zero | tr '\\0' x; echo; echo $((53200+" +
+          i +
+          "))",
+      );
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(
+        (t) => document.querySelector(".xterm-rows")?.textContent?.includes(t),
+        String(53200 + i),
+      );
+      console.log("SSH 5MiB ms", performance.now() - start);
+    }
+  }
   const latency = page.getByLabel(/浏览器到 Meridian 往返延迟/);
   await expect(latency).toHaveText(/^[0-9]+ ms$/);
   await expect(btn("左右分屏")).toBeDisabled();
@@ -74,11 +168,11 @@ test("PTY, one-shot ticket, menu persistence, tabs, paste, resize and logout", a
             location.origin.replace("http:", "ws:") + "/apiv1/config/terminal",
           );
           w.onopen = () =>
-            w.send(JSON.stringify({ ticket, size: { cols: 72, rows: 20 } }));
+            w.send(Uint8Array.from(atob(ticket), (c) => c.charCodeAt(0)));
           w.onmessage = () => resolve(false);
           w.onclose = () => resolve(true);
         }),
-      (await issued.json()).ticket,
+      first,
     ),
   ).toBe(true);
   await page.locator(".xterm-helper-textarea").evaluate((e) => {
@@ -220,6 +314,9 @@ test("PTY, one-shot ticket, menu persistence, tabs, paste, resize and logout", a
   await expect(shell).toContainText("515_END");
   await btn("退出全屏").click();
   await page.setViewportSize({ width: 1440, height: 900 });
+  expect(frames).toBeGreaterThan(100);
+  expect(first.length).toBeGreaterThan(64);
+  expect(cleartext).toBe(false);
   const closed = ws.waitForEvent("close");
   const logout = await page.evaluate(async () => {
     const post = (path: string, csrf = "") =>
@@ -234,4 +331,75 @@ test("PTY, one-shot ticket, menu persistence, tabs, paste, resize and logout", a
   expect(logout).toBe(200);
   await closed;
   await expect(page.getByText("授权已失效", { exact: true })).toBeVisible();
+});
+
+// Only run after the disposable onboarding scenario has bound the demo key.
+test("32 simultaneous encrypted PTYs stay isolated across four windows", async ({
+  context,
+  page,
+}) => {
+  test.skip(!process.env.MERIDIAN_SSH_BENCH);
+  test.setTimeout(120000);
+  await page.goto(origin + "/?tab=servers");
+  await page.getByLabel("账号", { exact: true }).fill("developer");
+  await page
+    .getByLabel("密码", { exact: true })
+    .fill(readFileSync(file!, "utf8").trim());
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  await page.getByRole("button", { name: "服务器列表", exact: true }).click();
+  await expect(page.getByText(name!, { exact: true })).toBeVisible();
+  const windows = [
+    page,
+    ...(await Promise.all(Array.from({ length: 3 }, () => context.newPage()))),
+  ];
+  let active = 0;
+  await Promise.all(
+    windows.map(async (p, index) => {
+      p.on("websocket", (ws) => {
+        active++;
+        ws.on("close", () => active--);
+      });
+      if (index) await p.goto(origin + "/?tab=servers");
+      const btn = (name: string) =>
+        p.getByRole("button", { name, exact: true });
+      for (let i = 0; i < 8; i++) {
+        if (!i)
+          await p
+            .getByText(name!, { exact: true })
+            .locator("../..")
+            .getByRole("button", { name: "终端", exact: true })
+            .click();
+        else {
+          await btn("终端工具").click();
+          await btn("新建同主机连接").click();
+        }
+        await expect(p.getByRole("tab")).toHaveCount(i + 1);
+        const shell = p.locator(".xterm:visible .xterm-rows");
+        await expect(shell).toContainText("$");
+        await p.locator(".xterm:visible textarea").focus();
+        const id = 90000 + index * 8 + i;
+        await p.keyboard.insertText(
+          "echo $((90000+" + (id - 90000) + "))_SHELL",
+        );
+        await p.keyboard.press("Enter");
+        await expect(shell).toContainText(id + "_SHELL");
+      }
+    }),
+  );
+  expect(active).toBe(32);
+  await Promise.all(
+    windows.map(async (p, index) => {
+      const tabs = p.getByRole("tab");
+      for (let i = 0; i < 8; i++) {
+        await tabs.nth(i).click();
+        const shell = p.locator(".xterm:visible .xterm-rows");
+        await expect(shell).toContainText(90000 + index * 8 + i + "_SHELL");
+        expect((await shell.innerText()).match(/9\d{4}_SHELL/g)).toHaveLength(
+          1,
+        );
+      }
+    }),
+  );
+  expect(active).toBe(32);
+  await Promise.all(windows.map((p) => p.close()));
 });

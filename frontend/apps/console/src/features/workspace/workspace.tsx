@@ -759,6 +759,7 @@ export function Workspace(props: Props) {
             zh={lang === "zh"}
           >
             <TerminalPanel
+              scopeKey={key}
               active={active === "terminal"}
               session={s}
               zh={lang === "zh"}
