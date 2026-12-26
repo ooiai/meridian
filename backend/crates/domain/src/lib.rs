@@ -8,7 +8,7 @@ mod delivery;
 pub use delivery::Delivery;
 mod comparison;
 pub mod notifications;
-pub use comparison::compare_versions;
+pub use comparison::{compare_form, compare_versions};
 mod editor;
 use anyhow::{Result, ensure};
 pub use editor::{

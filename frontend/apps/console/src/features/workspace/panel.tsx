@@ -460,7 +460,10 @@ export function Panel({
               strategy: "merge",
               base_contract: page.contract,
             }
-          : { changes }),
+          : {
+              changes,
+              ...(form && { form, scope: target.scope, deployment }),
+            }),
     });
   const tooling = canWrite && managed && !!page.rules;
   const editing = busy || base !== undefined;

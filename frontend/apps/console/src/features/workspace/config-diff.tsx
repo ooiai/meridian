@@ -15,13 +15,13 @@ export type Change = {
 };
 
 export function previewChanges(result: Preview, current?: Secrets): Change[] {
+  if (result.changes) return result.changes;
   const changes: Change[] = [];
   for (const path of result.paths) {
     const [group, key] = path.split(".");
     if (!key) continue;
     const secret = result.secrets?.[group]?.[key];
     if (secret) {
-      // Only the server's credential-free destination may be shown for a URL.
       const before = current?.[group]?.[key]?.destination;
       const after = secret.destination;
       changes.push({

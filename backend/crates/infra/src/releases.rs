@@ -21,6 +21,24 @@ async fn require_admin(tx: &mut Tx<'_>, uid: i64) -> Result<()> {
     Ok(())
 }
 
+async fn audit_form_diff(tx: &mut Tx<'_>, row: &PgRow, uid: i64, diff: &V) -> Result<()> {
+    let paths: Vec<_> = diff["paths"]
+        .as_array()
+        .context("paths")?
+        .iter()
+        .filter_map(V::as_str)
+        .filter(|path| {
+            path.split_once('.')
+                .is_some_and(|(group, key)| diff["secrets"][group].get(key).is_some())
+        })
+        .collect();
+    if !paths.is_empty() {
+        audit(tx, Some(row.get("project_id")), Some(row.get("id")), uid, "reveal",
+            json!({"release_id":row.get::<Option<i64>,_>("current_release_id").map(|id| id.to_string()),"paths":paths})).await?;
+    }
+    Ok(())
+}
+
 impl Service {
     pub(super) async fn snapshot(
         &self,
@@ -547,12 +565,17 @@ impl Service {
                             _ => "unavailable",
                         },
                     };
-                    let mut review = compare_versions(
-                        &rules,
-                        (baseline_schema.as_ref().unwrap_or(&s), &active),
-                        (&rules, &proposed.sets),
-                        managed,
-                    );
+                    let form = out.get("form_values").is_some() && candidate_id == sid;
+                    let mut review = if form {
+                        compare_form(&rules, &active, &proposed.sets)
+                    } else {
+                        compare_versions(
+                            &rules,
+                            (baseline_schema.as_ref().unwrap_or(&s), &active),
+                            (&rules, &proposed.sets),
+                            managed,
+                        )
+                    };
                     review["mine"] = json!(meta.get::<i64, _>("created_by") == uid);
                     review["version"] = json!(proposed.version);
                     review["author"] = json!(meta.get::<&str, _>("login"));
@@ -575,6 +598,10 @@ impl Service {
                     let plan = plans::summary(&mut tx, next).await?;
                     if !plan.is_null() {
                         out["plan"] = plan;
+                    }
+                    if form {
+                        audit_form_diff(&mut tx, &row, uid, &review).await?;
+                        tx.commit().await?;
                     }
                     out["proposed"] = review;
                 }
@@ -618,6 +645,18 @@ impl Service {
         authorize(&mut tx, uid, c, "read").await?;
         if managed {
             authorize(&mut tx, uid, c, "import").await?;
+        }
+        let form = v["form"] == true;
+        if form {
+            ensure!(
+                managed
+                    && cap == "publish"
+                    && v["changes"].is_object()
+                    && v["scope"] == json!(scope(&row))
+                    && v["deployment"] == self.deployment,
+                "forbidden"
+            );
+            require_admin(&mut tx, uid).await?;
         }
         if cap == "rollback" {
             authorize(&mut tx, uid, c, "publish").await?;
@@ -953,14 +992,20 @@ impl Service {
             if op == "preview" {
                 let exp = now() + 300;
                 let tag = mac(&self.root, &format!("preview:{cap}:{exp}"), &material);
-                return Ok(json!({
+                let mut preview = json!({
                     "structure":definitions,"contract":contract,
                     "review":review,"preview_token":format!("{exp}.{tag}"),
                     "mode":mode,"paths":paths,
                     "before":if migration {json!({})} else {project(&previous,&old,managed)},
                     "after":project(s,&new,managed),
                     "secrets":if managed {secrets(s,&new)} else {json!({})}
-                }));
+                });
+                if form {
+                    preview["changes"] = compare_form(s, &old, &new)["changes"].take();
+                    audit_form_diff(&mut tx, &row, uid, &preview).await?;
+                    tx.commit().await?;
+                }
+                return Ok(preview);
             }
             let (exp, tag) = string(v, "preview_token")?
                 .split_once('.')

@@ -79,6 +79,13 @@ export type Plan = {
   instances: string[];
   at: number | null;
 };
+type ValueChange = {
+  path: string;
+  kind: "added" | "changed" | "removed";
+  redacted?: boolean;
+  before?: unknown;
+  after?: unknown;
+};
 export type Page = {
   field_order?: string[];
   plan?: Plan;
@@ -108,13 +115,7 @@ export type Page = {
     time: string;
     mode: string;
     compatibility: string;
-    changes: {
-      path: string;
-      kind: "added" | "changed" | "removed";
-      redacted?: boolean;
-      before?: unknown;
-      after?: unknown;
-    }[];
+    changes: ValueChange[];
   };
   values: Fields;
   form_values?: Record<string, Record<string, string>>;
@@ -126,6 +127,7 @@ export type Page = {
   items?: Record<string, unknown>[] | null;
 };
 export type Preview = {
+  changes?: ValueChange[];
   review?: boolean;
   structure?: StructureChange[];
   mode: string;

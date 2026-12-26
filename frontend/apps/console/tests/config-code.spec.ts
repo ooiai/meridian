@@ -165,6 +165,78 @@ for (const width of [1440, 390]) {
     },
   );
 }
+test("form preview uses the server diff for both URL and password fields", async ({
+  page,
+}) => {
+  const url = { kind: "string", mode: "coordinated", access: "secret" };
+  const secrets = {
+    cache: { url: { configured: true }, other: { configured: true } },
+  };
+  const before = "redis://old.example:6379/8";
+  const after = "redis://new.example:6379/9";
+  await page.route("**/apiv1/config/current", (r) =>
+    r.fulfill({
+      json: {
+        ...current,
+        values: {},
+        secrets,
+        form_values: { cache: { url: before } },
+        rules: {
+          cache: {
+            fields: {
+              url: { ...url, format: "redis_plaintext" },
+              other: { ...url, format: "redis" },
+            },
+          },
+        },
+      },
+    }),
+  );
+  const replacement = "redis://next.example";
+  await page.route("**/apiv1/config/preview", (r) => {
+    expect(r.request().postDataJSON()).toMatchObject({
+      form: true,
+      scope: target.scope,
+      deployment: "local-test",
+      changes: { cache: { url: after, other: replacement } },
+    });
+    return r.fulfill({
+      json: {
+        mode: url.mode,
+        paths: ["cache.url", "cache.other"],
+        changes: [
+          { path: "cache.url", kind: "changed", before, after },
+          {
+            path: "cache.other",
+            kind: "changed",
+            before: "redis://previous.example",
+            after: replacement,
+          },
+        ],
+        before: {},
+        after: {},
+        secrets,
+      },
+    });
+  });
+  await page.goto(origin + "?tab=current");
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  await button("全部展开").click();
+  await page.getByLabel("url", { exact: true }).fill(after);
+  await page.getByLabel("other", { exact: true }).fill(replacement);
+  await page.getByLabel("变更原因").fill("URL diff");
+  await button("预览变更").click();
+  const diff = page.locator("[data-config-diff]");
+  await expect(diff.locator(".cm-merge-a")).toContainText(before);
+  await expect(diff.locator(".cm-merge-b")).toContainText(after);
+  await expect(diff.locator(".cm-merge-a")).toContainText(
+    "redis://previous.example",
+  );
+  await expect(diff.locator(".cm-merge-b")).toContainText(replacement);
+  await expect(diff).not.toContainText("内容已脱敏");
+});
+
 test("history comparison distinguishes null, additions and removals without private values", async ({
   page,
 }) => {
@@ -300,7 +372,7 @@ test("file picker and editor controls follow the console language in English Chr
   await expect(dialog.getByText("No file selected")).toBeVisible();
 });
 
-test("record drafts survive reload and show only public columns in both diffs", async ({
+test("record drafts survive reload and compare changed private columns in both diffs", async ({
   page,
 }) => {
   const button = (name: string) =>
@@ -329,6 +401,15 @@ test("record drafts survive reload and show only public columns in both diffs", 
   const changes = {
     app: { clients: [changed[0], { ...rows[1], token: secret }] },
   };
+  const previous = crypto.randomUUID();
+  const comparison = [
+    {
+      path,
+      kind: "changed",
+      before: [rows[0], { ...rows[1], token: previous }],
+      after: changes.app.clients,
+    },
+  ];
   const reason = "record edits";
   let published = false;
   let draft: { changes: typeof changes; reason: string } | null = null;
@@ -346,7 +427,7 @@ test("record drafts survive reload and show only public columns in both diffs", 
               mode: clients.mode,
               compatibility: "compatible",
               secrets: projection(changed),
-              changes: [{ path, redacted: true }],
+              changes: comparison,
             }
           : undefined,
       },
@@ -364,7 +445,12 @@ test("record drafts survive reload and show only public columns in both diffs", 
   await page.route("**/apiv1/config/preview", (route) => {
     expect(route.request().postDataJSON()).toMatchObject({ changes, reason });
     return route.fulfill({
-      json: { mode: clients.mode, paths: [path], secrets: projection(changed) },
+      json: {
+        mode: clients.mode,
+        paths: [path],
+        secrets: projection(changed),
+        changes: comparison,
+      },
     });
   });
   await page.route("**/apiv1/config/publish", (route) => {
@@ -393,11 +479,13 @@ test("record drafts survive reload and show only public columns in both diffs", 
   await button("预览变更").click();
   const diff = page.locator("[data-config-diff]");
   await expect(diff).toContainText("new.test");
-  await expect(diff).not.toContainText(secret);
+  await expect(diff).toContainText(previous);
+  await expect(diff).toContainText(secret);
   await button("确认发布").click();
   await expect(page.getByText(/修改已保存到 v3/)).toBeVisible();
   await expect(origins).toHaveValue("https://old.test");
   await expect(origins).toBeDisabled();
   await expect(diff).toContainText("new.test");
-  await expect(diff).not.toContainText(secret);
+  await expect(diff).toContainText(previous);
+  await expect(diff).toContainText(secret);
 });
