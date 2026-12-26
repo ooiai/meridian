@@ -207,7 +207,21 @@ export function EnrollmentDialog({
                         endpoint: endpoint.origin,
                         deployment,
                         scope: target.scope,
-                        contract: page.enrollment_contract ?? page.contract,
+                        contract: {
+                          ...(page.enrollment_contract ?? page.contract),
+                          // SDK 0.1.15 reads only version and digest here.
+                          // Bind the display labels to the downloaded scope.
+                          display: {
+                            deployment,
+                            scope: target.scope,
+                            names: {
+                              project: target.project,
+                              environment: target.environment,
+                              application: target.application,
+                              cluster: target.cluster,
+                            },
+                          },
+                        },
                         token_file: "/run/secrets/meridian.secret",
                         state_dir: "/var/lib/meridian",
                       },

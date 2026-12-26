@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
+import type { Session } from "../src/shared/api";
 
 const {
   MERIDIAN_DEPLOYMENT: deployment,
@@ -322,7 +323,10 @@ test("enrollment downloads a shared profile and a separate one-time token", asyn
   page,
 }) => {
   await signIn(page, "developer", readFileSync(file!, "utf8").trim());
+  const session = page.waitForResponse("**/apiv1/auth/session");
   await page.goto(origin + "/?tab=clients&cluster=" + cluster);
+  const { items }: Session = await (await session).json();
+  const target = items.find((item) => item.scope.cluster === cluster)!;
   await page.getByRole("button", { name: "自动注册", exact: true }).click();
   const dialog = page.getByRole("dialog");
   const confirm = page
@@ -341,7 +345,17 @@ test("enrollment downloads a shared profile and a separate one-time token", asyn
     profileButton.click(),
   ]);
   const doc = JSON.parse(readFileSync(await profile.path(), "utf8"));
-  expect(doc.enrollment.scope.cluster).toBe(cluster);
+  expect(doc.enrollment.scope).toEqual(target.scope);
+  expect(doc.enrollment.contract.display).toEqual({
+    deployment,
+    scope: target.scope,
+    names: {
+      project: target.project,
+      environment: target.environment,
+      application: target.application,
+      cluster: target.cluster,
+    },
+  });
   expect(doc.enrollment.deployment).toBe(deployment);
   expect(doc.enrollment.token_file).toBe("/run/secrets/meridian.secret");
   await profile.delete();
