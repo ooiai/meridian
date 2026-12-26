@@ -29,6 +29,7 @@ browser_posts! {
     Manage => "/auth/manage",
     Schema => "/config/schema",
     Current => "/config/current",
+    Draft => "/config/draft",
     Reorder => "/config/reorder",
     History => "/config/history",
     Compare => "/config/compare",

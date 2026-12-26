@@ -46,6 +46,7 @@ async function fits(page: Page) {
 }
 test.beforeEach(async ({ page }) => {
   await page.route("**/apiv1/**", (r) => r.fulfill({ status: 404 }));
+  await page.route("**/apiv1/config/draft", (r) => r.fulfill({ body: "null" }));
   await page.route("**/apiv1/auth/session", (r) =>
     r.fulfill({
       json: {
@@ -297,4 +298,106 @@ test("file picker and editor controls follow the console language in English Chr
   await button("Import configuration").click();
   await expect(button("Choose file")).toBeVisible();
   await expect(dialog.getByText("No file selected")).toBeVisible();
+});
+
+test("record drafts survive reload and show only public columns in both diffs", async ({
+  page,
+}) => {
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  const rows = [
+    { id: "one", origins: ["https://old.test"] },
+    { id: "two", origins: [] },
+  ];
+  const changed = [{ ...rows[0], origins: ["https://new.test"] }, rows[1]];
+  const projection = (rows: typeof changed) => ({
+    app: { clients: { configured: true, rows } },
+  });
+  const clients = {
+    kind: "array",
+    mode: "coordinated",
+    format: "records",
+    access: "secret",
+    identity: "id",
+    columns: ["id", "origins"],
+    private: ["token"],
+    lists: ["origins"],
+    revealable: true,
+  };
+  const path = "app.clients";
+  const secret = crypto.randomUUID();
+  const changes = {
+    app: { clients: [changed[0], { ...rows[1], token: secret }] },
+  };
+  const reason = "record edits";
+  let published = false;
+  let draft: { changes: typeof changes; reason: string } | null = null;
+  await page.route("**/apiv1/config/current", (route) =>
+    route.fulfill({
+      json: {
+        ...current,
+        secrets: projection(rows),
+        rules: { app: { fields: { clients } } },
+        pending: published ? "3" : null,
+        proposed: published
+          ? {
+              version: "3",
+              time: new Date().toISOString(),
+              mode: clients.mode,
+              compatibility: "compatible",
+              secrets: projection(changed),
+              changes: [{ path, redacted: true }],
+            }
+          : undefined,
+      },
+    }),
+  );
+  await page.route("**/apiv1/config/draft", (route) => {
+    const body = route.request().postDataJSON();
+    if (body.op === "save")
+      draft = { changes: body.changes, reason: body.reason };
+    return route.fulfill({
+      body: JSON.stringify(draft),
+      contentType: "application/json",
+    });
+  });
+  await page.route("**/apiv1/config/preview", (route) => {
+    expect(route.request().postDataJSON()).toMatchObject({ changes, reason });
+    return route.fulfill({
+      json: { mode: clients.mode, paths: [path], secrets: projection(changed) },
+    });
+  });
+  await page.route("**/apiv1/config/publish", (route) => {
+    expect(route.request().postDataJSON()).toMatchObject({ changes, reason });
+    published = true;
+    return route.fulfill({ json: { event: "prepared" } });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(origin + "?tab=current");
+  await button("全部展开").click();
+  const origins = page.getByLabel("origins").first();
+  await origins.fill("https://new.test");
+  await page.getByLabel("token", { exact: true }).last().fill(secret);
+  await page.getByPlaceholder("变更原因").fill(reason);
+  await button("保存草稿").click();
+  await expect(button("草稿已保存")).toBeVisible();
+  expect(published).toBe(false);
+  expect(
+    await page.evaluate(() => JSON.stringify([localStorage, sessionStorage])),
+  ).not.toContain(secret);
+  await page.reload();
+  await button("恢复草稿").click();
+  await button("全部展开").click();
+  await expect(origins).toHaveValue("https://new.test");
+  await fits(page);
+  await button("预览变更").click();
+  const diff = page.locator("[data-config-diff]");
+  await expect(diff).toContainText("new.test");
+  await expect(diff).not.toContainText(secret);
+  await button("确认发布").click();
+  await expect(page.getByText(/修改已保存到 v3/)).toBeVisible();
+  await expect(origins).toHaveValue("https://old.test");
+  await expect(origins).toBeDisabled();
+  await expect(diff).toContainText("new.test");
+  await expect(diff).not.toContainText(secret);
 });

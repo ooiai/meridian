@@ -1,6 +1,6 @@
 import { ScopeSummary } from "./scope-picker";
-import { useRef, useState, type FormEvent } from "react";
-import { Download, ArrowRight, FileUp } from "lucide-react";
+import { useState, type FormEvent } from "react";
+import { Download, ArrowRight } from "lucide-react";
 import { Alert, AlertDescription } from "@/shared/ui/alert";
 import { Button } from "@/shared/ui/button";
 import { Checkbox } from "@/shared/ui/checkbox";
@@ -28,6 +28,7 @@ import {
   importEdit,
   download,
 } from "./document";
+import { FilePicker } from "./file-picker";
 import { FieldEditor, type FieldTool, fieldEdit } from "./field-editor";
 
 export type Tool = FieldTool | { kind: "import" | "export" | "source" };
@@ -100,7 +101,6 @@ export function ConfigEditor({
   const [detect, setDetect] = useState(admin);
   const [error, setError] = useState("");
   const [reading, setReading] = useState(false);
-  const fileInput = useRef<HTMLInputElement>(null);
   const [fileName, setFileName] = useState("");
   function fail(e: unknown) {
     const key = e instanceof Error ? e.message : "invalid";
@@ -217,39 +217,14 @@ export function ConfigEditor({
                   <FieldLabel htmlFor="document-file">
                     {zh ? "选择或拖入配置文件" : "Choose or drop a file"}
                   </FieldLabel>
-                  <Input
-                    type="file"
+                  <FilePicker
                     id="document-file"
-                    ref={fileInput}
-                    hidden
+                    zh={zh}
                     accept=".json,.yaml,.yml"
                     disabled={reading}
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      e.target.value = "";
-                      if (f) void load(f);
-                    }}
+                    fileName={fileName}
+                    onFile={load}
                   />
-                  <div className="flex min-w-0 items-center gap-3">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      disabled={reading}
-                      aria-describedby="document-file-name"
-                      onClick={() => fileInput.current?.click()}
-                    >
-                      <FileUp data-icon="inline-start" />
-                      {zh ? "选择文件" : "Choose file"}
-                    </Button>
-                    <FieldDescription
-                      id="document-file-name"
-                      className="truncate"
-                      aria-live="polite"
-                      title={fileName || undefined}
-                    >
-                      {fileName || (zh ? "未选择文件" : "No file selected")}
-                    </FieldDescription>
-                  </div>
                 </Field>
               )}
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">

@@ -111,6 +111,38 @@ def bootstrap(s, proj):
     return scope
 
 
+def check_drafts(s, viewer, a, b):
+    catalog = s.post(base + "/auth/session", json={}).json()
+
+    def context(scope):
+        item = next(item for item in catalog["items"] if item["scope"] == scope)
+        current = admin(s, "current", dict(cluster_id=scope["cluster"]))
+        return dict(
+            cluster_id=scope["cluster"],
+            deployment=catalog["deployment"],
+            scope=scope,
+            epoch=item["epoch"],
+            expected_release_id=current["current"],
+            op="load",
+        )
+
+    first, second = context(a), context(b)
+    draft = dict(changes={"mail": {"title": "Unpublished"}}, reason="")
+    admin(s, "draft", dict(first, op="save", **draft))
+    assert admin(s, "draft", first) == draft
+    assert admin(s, "draft", second) is None
+    assert admin(session("developer"), "draft", first) is None
+    admin(viewer, "draft", first, 403)
+    admin(s, "draft", dict(first, scope=b), 403)
+    admin(s, "draft", dict(first, epoch="0"), 409)
+    admin(s, "draft", dict(first, expected_release_id=None, op="save", **draft), 409)
+    assert admin(s, "current", dict(cluster_id=a["cluster"]))["values"]["mail"]["title"] == "Before"
+    admin(s, "draft", dict(first, op="delete"))
+    assert admin(s, "draft", first) is None
+    admin(s, "draft", dict(first, op="save", **draft))
+    return first
+
+
 def run():
     s = session("developer")
     viewer = session("observer")
@@ -127,6 +159,7 @@ def run():
     admin(viewer, "current", dict(cluster_id=b["cluster"]), 403)
     admin(viewer, "publish", dict(cluster_id=c), 403)
     admin(viewer, "audit", dict(cluster_id=c), 403)
+    draft = check_drafts(s, viewer, a, b)
     cred = cli("credential", dict(op="issue", cluster_id=c, instance="test"))
     headers = {"Authorization": "Bearer " + cred["credential"]}
     req = dict(
@@ -218,6 +251,8 @@ def run():
         flush=True,
     )
     new = get().json()
+    admin(s, "draft", draft, 409)
+    assert admin(s, "draft", dict(draft, expected_release_id=new["release_id"])) is None
     assert new["sets"]["db"] == old["sets"]["db"]
     # A current version must not authorize an unrelated observed or applied version.
     for observed, applied in [("2", "99"), ("99", "2"), ("99", "99")]:

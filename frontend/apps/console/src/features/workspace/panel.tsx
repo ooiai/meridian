@@ -63,7 +63,7 @@ import {
   useConfigurationGroups,
 } from "./fields";
 import { FieldOrder } from "./field-order";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRight,
@@ -75,6 +75,7 @@ import {
   FileCode2,
   Clock3,
   PencilLine,
+  Save,
   ChevronLeft,
   ChevronRight,
   Plus,
@@ -100,6 +101,7 @@ type Edit = {
   request_id: string;
   rollback_of?: string;
 };
+type FormDraft = { changes: Fields; reason: string };
 export function Panel({
   target,
   sources,
@@ -196,6 +198,42 @@ export function Panel({
       ),
   });
   const page = data.data;
+  const pendingCard = useRef<HTMLDivElement>(null);
+  const [saved, markSaved] = useState(false);
+  const [draftError, setDraftError] = useState("");
+  const draftKey = [
+    "config",
+    scopeKey,
+    "draft",
+    page?.current,
+    page?.contract.digest,
+  ];
+  const draftRequest = {
+    cluster_id: cid,
+    deployment,
+    scope: target.scope,
+    epoch: target.epoch,
+    managed,
+    expected_release_id: page?.current,
+  };
+  const draft = useQuery({
+    queryKey: draftKey,
+    enabled:
+      view === "current" &&
+      !!page &&
+      !page.pending &&
+      access &&
+      target.capabilities.includes("publish"),
+    gcTime: 0,
+    retry: false,
+    queryFn: ({ signal }) =>
+      api<FormDraft | null>(
+        "config/draft",
+        { ...draftRequest, op: "load" },
+        csrf,
+        signal,
+      ),
+  });
   const groups = useConfigurationGroups(view === "current" ? page : undefined);
   const drain = !!page?.pending && drainedId === page.pending;
   const affected = useQuery({
@@ -223,20 +261,56 @@ export function Panel({
       ),
   });
   const source = tab === "schema" ? editor.data : page;
+  async function storeDraft(next: FormDraft | null) {
+    setBusy(true);
+    error("");
+    setDraftError("");
+    try {
+      await api(
+        "config/draft",
+        {
+          ...draftRequest,
+          expected_release_id: base === undefined ? page?.current : base,
+          op: next ? "save" : "delete",
+          ...next,
+        },
+        csrf,
+      );
+      cache.setQueryData(draftKey, next);
+      markSaved(!!next);
+      dirty(false);
+    } catch (e) {
+      setDraftError(
+        failureText(
+          e,
+          zh,
+          e instanceof Error && e.message === "409"
+            ? t.conflict
+            : zh
+              ? "草稿操作失败，请保留页面并重试。"
+              : "Draft operation failed. Keep the page open and retry.",
+        ),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
   function openTool(next?: Tool) {
     error("");
     setTool(next);
-    dirty(base !== undefined || (!!next && next.kind !== "export"));
+    dirty((base !== undefined && !saved) || (!!next && next.kind !== "export"));
   }
   function back() {
     if (busy) return;
     error("");
     if (candidate) {
       preview(undefined);
-      dirty(sourceDirty || base !== undefined || !!tool);
+      dirty(sourceDirty || (base !== undefined && !saved) || !!tool);
     } else openTool();
   }
   function reset() {
+    markSaved(false);
+    setDraftError("");
     markSource(false);
     bump((n) => n + 1);
     setTool(undefined);
@@ -265,7 +339,16 @@ export function Panel({
         dirty(true);
       } else {
         reset();
-        await cache.invalidateQueries({ queryKey: ["config", scopeKey] });
+        // Refetch the release first. The draft query is scoped to its base release.
+        await cache.invalidateQueries({
+          queryKey: ["config", scopeKey],
+          predicate: (query) => query.queryKey[2] !== "draft",
+        });
+        if (op === "publish") {
+          requestAnimationFrame(() =>
+            pendingCard.current?.scrollIntoView({ block: "start" }),
+          );
+        }
       }
     } catch (e) {
       if (e instanceof VerificationCancelled) return;
@@ -904,7 +987,7 @@ export function Panel({
         </Alert>
       )}
       {page.proposed && (
-        <Card>
+        <Card ref={pendingCard} className="scroll-mt-4">
           <CardHeader>
             <CardTitle className="flex flex-wrap items-center gap-2">
               {voting
@@ -933,6 +1016,15 @@ export function Panel({
               </span>
             </FieldDescription>
             <p>{page.proposed.reason}</p>
+            {view === "current" && page.proposed.mode === "coordinated" && (
+              <Alert>
+                <AlertDescription>
+                  {zh
+                    ? `修改已保存到 v${page.proposed.version}，激活后生效。下方只读表单仍显示当前版本 v${page.version ?? "—"}。`
+                    : `Changes saved to v${page.proposed.version}. Activate to apply. The read-only form still shows v${page.version ?? "—"}.`}
+                </AlertDescription>
+              </Alert>
+            )}
             {page.plan && (
               <PlanStatus
                 plan={page.plan}
@@ -979,6 +1071,8 @@ export function Panel({
                 zh ? ["当前版本", "待激活版本"] : ["Current", "Candidate"]
               }
               changes={page.proposed.changes}
+              currentSecrets={page.secrets}
+              nextSecrets={page.proposed.secrets}
               structure={page.proposed.structure}
             />
           </CardContent>
@@ -1113,6 +1207,59 @@ export function Panel({
         </Card>
       ) : tab === "current" ? (
         <>
+          {canWrite && draft.isError && (
+            <Alert variant="destructive">
+              <AlertDescription>
+                {zh
+                  ? "未能读取已保存的草稿。"
+                  : "Unable to load the saved draft."}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void draft.refetch()}
+                  disabled={draft.isFetching}
+                >
+                  {zh ? "重新读取" : "Retry"}
+                </Button>
+              </AlertDescription>
+            </Alert>
+          )}
+          {canWrite && draft.data && base === undefined && (
+            <Alert>
+              <AlertDescription className="flex flex-wrap items-center gap-2">
+                <span className="mr-auto">
+                  {zh
+                    ? "有一份本次登录保存的草稿，尚未发布。"
+                    : "You have an unpublished draft from this session."}
+                </span>
+                <Button
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => {
+                    edit(draft.data!.changes);
+                    explain(draft.data!.reason);
+                    baseline(page.current);
+                    markSaved(true);
+                  }}
+                >
+                  {zh ? "恢复草稿" : "Restore draft"}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() =>
+                    confirmAction(
+                      zh ? "删除已保存的草稿？" : "Delete the saved draft?",
+                      () => void storeDraft(null),
+                    )
+                  }
+                >
+                  {zh ? "删除草稿" : "Delete draft"}
+                </Button>
+              </AlertDescription>
+            </Alert>
+          )}
           <ConfigurationFields
             page={page}
             reveal={
@@ -1140,6 +1287,7 @@ export function Panel({
             definitions={groups}
             zh={lang === "zh"}
             change={(group, name, value) => {
+              markSaved(false);
               const next = { ...changes };
               const fields = { ...changes[group] };
               if (value === undefined) delete fields[name];
@@ -1159,7 +1307,7 @@ export function Panel({
               className="publish-bar"
               size="sm"
             >
-              <CardContent className="flex items-center gap-3">
+              <CardContent className="flex items-center gap-3 max-sm:flex-wrap">
                 {base !== undefined && (
                   <Badge variant="secondary" className="max-sm:hidden">
                     {Object.values(changes).reduce(
@@ -1169,21 +1317,50 @@ export function Panel({
                     {zh ? "项修改" : "changes"}
                   </Badge>
                 )}
-                <InputGroup>
+                <InputGroup className="min-w-0 sm:flex-1">
                   <InputGroupInput
                     aria-label={t.reason}
                     placeholder={t.reason}
                     value={reason}
-                    disabled={!!candidate}
+                    disabled={!!candidate || busy}
                     maxLength={240}
-                    onChange={(e) => explain(e.target.value)}
+                    onChange={(e) => {
+                      explain(e.target.value);
+                      if (base !== undefined) {
+                        markSaved(false);
+                        dirty(true);
+                      }
+                    }}
                   />
                   <InputGroupAddon>
                     <PencilLine />
                   </InputGroupAddon>
                 </InputGroup>
                 <Button
+                  variant="outline"
                   size="lg"
+                  className="max-sm:flex-1"
+                  disabled={
+                    busy ||
+                    !!candidate ||
+                    base === undefined ||
+                    saved ||
+                    draft.isFetching
+                  }
+                  onClick={() => void storeDraft({ changes, reason })}
+                >
+                  <Save data-icon="inline-start" />
+                  {saved
+                    ? zh
+                      ? "草稿已保存"
+                      : "Draft saved"
+                    : zh
+                      ? "保存草稿"
+                      : "Save draft"}
+                </Button>
+                <Button
+                  size="lg"
+                  className="max-sm:flex-1"
                   disabled={
                     !reason.trim() ||
                     busy ||
@@ -1196,6 +1373,11 @@ export function Panel({
                   <ArrowRight data-icon="inline-end" />
                 </Button>
               </CardContent>
+              {draftError && (
+                <CardContent role="alert" className="text-sm text-destructive">
+                  {draftError}
+                </CardContent>
+              )}
             </Card>
           )}
         </>
@@ -1351,6 +1533,8 @@ export function Panel({
                     zh ? ["当前版本", "待发布版本"] : ["Current", "Proposed"]
                   }
                   changes={previewChanges(candidate.result, page.secrets)}
+                  currentSecrets={page.secrets}
+                  nextSecrets={candidate.result.secrets}
                   structure={candidate.result.structure}
                 />
                 {message && (

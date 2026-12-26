@@ -41,11 +41,15 @@ export function previewChanges(result: Preview, current?: Secrets): Change[] {
 
 export function ConfigDiff({
   changes,
+  currentSecrets,
+  nextSecrets,
   structure = [],
   labels,
   zh,
 }: {
   changes: Change[];
+  currentSecrets?: Secrets;
+  nextSecrets?: Secrets;
   structure?: StructureChange[];
   labels: [string, string];
   zh: boolean;
@@ -54,6 +58,15 @@ export function ConfigDiff({
   const [rules, setRules] = useState(false);
   const hidden = changes.filter((change) => change.redacted);
   const values = changes.filter((change) => !change.redacted);
+  // Only server-projected rows are safe for the diff. Form drafts may contain secrets.
+  for (const { path } of hidden) {
+    const [group, key] = path.split(".");
+    const before = currentSecrets?.[group]?.[key]?.rows;
+    const after = nextSecrets?.[group]?.[key]?.rows;
+    if (before && after && JSON.stringify(before) !== JSON.stringify(after)) {
+      values.push({ path, before, after });
+    }
+  }
   const showRules = structure.length > 0 && (rules || !values.length);
   const name = showRules
     ? zh

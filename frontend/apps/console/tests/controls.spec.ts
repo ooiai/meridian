@@ -59,6 +59,9 @@ async function choose(page: Page, name: string, option: string) {
 
 test.beforeEach(async ({ page }) => {
   await page.route("**/apiv1/**", (route) => route.fulfill({ status: 404 }));
+  await page.route("**/apiv1/config/draft", (route) =>
+    route.fulfill({ body: "null" }),
+  );
   await page.route("**/apiv1/auth/session", (route) =>
     route.fulfill({ json: session }),
   );
@@ -83,6 +86,55 @@ test.beforeEach(async ({ page }) => {
     }),
   );
   await page.goto(origin + "?tab=current");
+});
+
+test("SSH file picker follows console language and clears stale filenames", async ({
+  page,
+}) => {
+  await page.route("**/apiv1/config/servers", (route) =>
+    route.fulfill({ json: { hosts: [], credentials: [], origins: [] } }),
+  );
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  await button("SSH 凭据").click();
+  await button("新增 SSH 凭据").click();
+  await dialog.getByRole("tab", { name: "私钥登录" }).click();
+  await expect(dialog.locator('input[type="file"]')).toBeHidden();
+  await expect(dialog.getByText("未选择文件")).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const key = dialog.getByLabel("SSH 私钥", { exact: true });
+  const name = "fixture".repeat(14) + ".txt";
+  const pick = async () => {
+    const chooser = page.waitForEvent("filechooser");
+    await button("选择文件").click();
+    const picker = await chooser;
+    await picker.setFiles({
+      name,
+      mimeType: "text/plain",
+      buffer: Buffer.from("plain text fixture"),
+    });
+    await expect(key).toHaveValue("plain text fixture");
+    await expect(dialog.getByText(name)).toBeVisible();
+  };
+  await pick();
+  expect(
+    await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+  ).toBe(true);
+  await key.fill("");
+  await expect(dialog.getByText("未选择文件")).toBeVisible();
+  await pick();
+  await dialog.getByRole("tab", { name: "密码登录" }).click();
+  await dialog.getByRole("tab", { name: "私钥登录" }).click();
+  await expect(key).toHaveValue("");
+  await expect(dialog.getByText("未选择文件")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await button("EN").click();
+  await button("New SSH credential").click();
+  await dialog.getByRole("tab", { name: "Private key" }).click();
+  await expect(button("Choose file")).toBeVisible();
+  await expect(dialog.getByText("No file selected")).toBeVisible();
 });
 
 test("idle, focus and reconnect leave the page alone until manual refresh", async ({

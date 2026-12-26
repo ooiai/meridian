@@ -32,6 +32,7 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "@/shared/ui/tabs";
 import { Checkbox } from "@/shared/ui/checkbox";
 import { Spinner } from "@/shared/ui/spinner";
+import { FilePicker } from "./file-picker";
 import { PasswordInput } from "./password-input";
 import { VerificationCancelled } from "./password-dialog";
 import { useWrite } from "./protected-writes";
@@ -209,6 +210,7 @@ export function LoginFields({
 }) {
   const t = (cn: string, en: string) => (zh ? cn : en);
   const [kind, setKind] = useState(item?.kind ?? "password");
+  const [fileName, setFileName] = useState("");
   const area = useRef<HTMLTextAreaElement>(null);
   return (
     <>
@@ -226,7 +228,13 @@ export function LoginFields({
           defaultValue={item?.username ?? ""}
         />
       </Field>
-      <Tabs value={kind} onValueChange={setKind}>
+      <Tabs
+        value={kind}
+        onValueChange={(value) => {
+          setKind(value);
+          setFileName("");
+        }}
+      >
         <TabsList className="w-full">
           <TabsTrigger value="password">
             {t("密码登录", "Password")}
@@ -253,18 +261,22 @@ export function LoginFields({
             <FieldLabel htmlFor="ssh-key">
               {t("SSH 私钥", "SSH private key")}
             </FieldLabel>
-            <Input
-              type="file"
-              aria-label={t("导入私钥文件", "Import private key")}
-              onChange={async (e) => {
-                const file = e.target.files?.[0];
-                if (!file || !area.current) return;
-                area.current.value =
-                  file.size <= 65536 ? await file.text() : "";
+            <FilePicker
+              id="ssh-key-file"
+              zh={zh}
+              fileName={fileName}
+              onFile={async (file) => {
+                const field = area.current;
+                if (!field) return;
+                const text = file.size <= 65536 ? await file.text() : "";
+                if (area.current !== field) return;
+                field.value = text;
+                setFileName(text ? file.name : "");
               }}
             />
             <Textarea
               ref={area}
+              onChange={() => setFileName("")}
               required
               id="ssh-key"
               name="key"

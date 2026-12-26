@@ -99,6 +99,7 @@ export type Page = {
   renewal?: { enabled: boolean; hours: number; lead: number; revision: string };
   review?: boolean;
   proposed?: {
+    secrets?: Secrets;
     mine?: boolean;
     structure?: StructureChange[];
     version: string;

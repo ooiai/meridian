@@ -288,6 +288,7 @@ async fn admin(
                 s.read(uid, &v, action).await
             }
             Reorder => s.reorder(uid, &v).await,
+            Draft => s.draft(uid, session, &v).await,
             Preview | Publish | Activate | Cancel => s.change(uid, &v, action, false).await,
             Session | Providers | Slider | Start | SignIn => {
                 unreachable!("handled before CSRF check")

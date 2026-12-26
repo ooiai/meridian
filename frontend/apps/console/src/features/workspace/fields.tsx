@@ -168,6 +168,9 @@ function Records({
     <>
       {rows.map((row, i) => {
         const identity = rule.identity && row[rule.identity];
+        const existing =
+          typeof identity === "string" &&
+          original.some((r) => r[rule.identity!] === identity);
         function set(key: string, value: string | string[]) {
           const next = { ...row, [key]: value };
           if (value === "" && rule.private?.includes(key)) delete next[key];
@@ -194,10 +197,7 @@ function Records({
                       key={String(identity)}
                       id={column}
                       draft={typeof value === "string" ? value : undefined}
-                      configured={
-                        typeof identity === "string" &&
-                        original.some((r) => r[rule.identity!] === identity)
-                      }
+                      configured={existing}
                       read={() => reveal(String(identity), key)}
                       change={(v) => set(key, v)}
                       zh={zh}
@@ -221,6 +221,13 @@ function Records({
                 </Field>
               );
             })}
+            {!existing && rule.private?.some((key) => !row[key]) && (
+              <FieldDescription>
+                {zh
+                  ? `新增或更改 ${rule.identity} 后需填写所有密钥。仅相同标识可保留原密钥。`
+                  : `Enter all secrets for a new or changed ${rule.identity}. Only matching IDs retain secrets.`}
+              </FieldDescription>
+            )}
             <Button
               variant="destructive"
               size="sm"
