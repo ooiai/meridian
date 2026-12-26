@@ -11,6 +11,8 @@ import re
 from urllib.parse import urlsplit
 from pathlib import Path
 
+import binding_identity
+
 os.umask(0o077)
 
 
@@ -118,13 +120,15 @@ def create(bundle):
     return cid
 
 
-def bind(cid, bundle, slot):
+def bind(target, bundle, slot):
+    cid = target["scope"]["cluster"]
     name = f"{args.instance}-{slot}"
     profile = args.directory / (name + ".json")
     slot_dir = args.directory / name if args.mount else args.directory
     secret = slot_dir / (name + ".secret")
     if (
         profile.exists()
+        or profile.with_suffix(".identity").exists()
         or (args.mount and slot_dir.exists())
         or secret.exists()
         or (args.directory / (name + ".id")).exists()
@@ -133,14 +137,19 @@ def bind(cid, bundle, slot):
     cred = command(
         "credential", dict(op="issue", cluster_id=cid, instance=name, hours=args.hours)
     )
-    if cred.pop("production") != args.production:
+    if (
+        cred.pop("production") != args.production
+        or cred["scope"] != target["scope"]
+        or cred["deployment"] != target["deployment"]
+        or cred["instance"] != name
+    ):
         command(
             "credential",
             dict(
                 op="revoke", cluster_id=cid, instance=name, public_id=cred["public_id"]
             ),
         )
-        raise SystemExit("environment protection mismatch")
+        raise SystemExit("environment protection or binding mismatch")
     if args.mount:
         slot_dir.mkdir(mode=0o700)
     write(secret, cred.pop("credential"))
@@ -187,6 +196,7 @@ def bind(cid, bundle, slot):
             )
         ),
     )
+    binding_identity.save(profile, cred, target)
     print("Profile", profile)
 
 
@@ -195,7 +205,7 @@ if __name__ == "__main__":
     parser.add_argument("bundle", type=Path)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--login", required=True)
-    parser.add_argument("--project", default="stackloom")
+    parser.add_argument("--project", help="project code, required for new clusters")
     parser.add_argument("--environment", default="development")
     parser.add_argument("--cluster", default="default")
     parser.add_argument("--production", action="store_true")
@@ -220,6 +230,10 @@ if __name__ == "__main__":
     parser.add_argument("--mount")
     parser.add_argument("--hours", type=int, default=24)
     args = parser.parse_args()
+    if not args.existing and not args.project:
+        parser.error("--project is required when creating a cluster")
+    if args.project and not re.fullmatch("[a-z][a-z0-9-]{0,62}", args.project):
+        parser.error("invalid project code")
     if args.preserve_server and (args.mount or args.production or args.count != 1):
         parser.error("--preserve-server requires one local development instance")
     if args.port is None:
@@ -268,6 +282,8 @@ if __name__ == "__main__":
             args.template,
             json.dumps({k: bundle[k] for k in ("deployment", "resources_sha256")}),
         )
-    cid = args.existing or create(bundle)
+    target = binding_identity.lookup(args.login, args.existing or create(bundle))
+    if args.project and target["names"]["project"] != args.project:
+        parser.error("project does not match the selected cluster")
     for slot in range(args.start, args.start + args.count):
-        bind(cid, bundle, slot)
+        bind(target, bundle, slot)

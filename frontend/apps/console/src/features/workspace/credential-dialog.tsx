@@ -195,8 +195,8 @@ export function CredentialDialog({
                 {rotate
                   ? t("原凭据 ID", "Current key ID") + " · " + action.key
                   : t(
-                      "与应用档案中的 instance 保持一致。以小写字母开头，允许小写字母、数字和短横线。",
-                      "Use the profile's instance ID. Start with a lowercase letter, then lowercase letters, digits or hyphens.",
+                      "标识当前集群内的一个副本，与档案中的 instance 保持一致。以小写字母开头，允许小写字母、数字和短横线。",
+                      "Use the profile's instance ID, unique within this cluster. Start with a lowercase letter, then lowercase letters, digits or hyphens.",
                     )}
               </FieldDescription>
             </Field>

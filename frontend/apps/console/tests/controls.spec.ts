@@ -1002,6 +1002,22 @@ test("compact groups retain edits across disclosure and tablet navigation", asyn
   await expect(field).toBeChecked();
 });
 
+test("instance and credential pages identify equal cluster names by project and ID", async ({
+  page,
+}) => {
+  for (const tab of ["instances", "clients"]) {
+    await page.route("**/apiv1/config/" + tab, (route) =>
+      route.fulfill({ json: { ...config, items: [] } }),
+    );
+    await page.goto(origin + "?tab=" + tab + "&cluster=11");
+    const description = page.locator(".page-description");
+    await expect(description).toContainText("alpha / dev / app / default · 集群 ID 11");
+    await choose(page, "项目与集群", "beta / dev / app / default");
+    await expect(description).toContainText("beta / dev / app / default · 集群 ID 22");
+    await expect(description).not.toContainText("alpha");
+  }
+});
+
 test("credential form keeps actions reachable in portrait and landscape", async ({
   page,
 }) => {

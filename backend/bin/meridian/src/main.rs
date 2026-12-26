@@ -251,6 +251,7 @@ async fn run() -> Result<()> {
         let uid = s.session(&session).await?;
         s.logout(&session).await?;
         match op.as_str() {
+            "catalog" => s.catalog(uid).await?,
             "provision" => s.provision(uid, &v).await?,
             "credential" => s.credential(uid, &v).await?,
             "preview" | "publish" | "activate" | "cancel" => s.change(uid, &v, &op, true).await?,

@@ -1,5 +1,5 @@
 import { PageHeader, MoreActions, PageSkeleton } from "./page-header";
-import { scopeMessage, ScopeSummary } from "./scope-picker";
+import { scopeMessage, scopePath, ScopeSummary } from "./scope-picker";
 import { ConfigDiff, previewChanges } from "./config-diff";
 import { DeliveryFooter, PlanStatus, type Strategy } from "./delivery";
 import { EnvironmentSync } from "./environment-sync";
@@ -706,7 +706,17 @@ export function Panel({
       <PageHeader
         section={section}
         zh={zh}
-        description={descriptions[section][zh ? 0 : 1]}
+        description={
+          <>
+            {(tab === "instances" || tab === "clients") && (
+              <div className="font-medium text-foreground">
+                {scopePath(target)} · {zh ? "集群 ID" : "Cluster ID"}{" "}
+                {target.scope.cluster}
+              </div>
+            )}
+            {descriptions[section][zh ? 0 : 1]}
+          </>
+        }
         refreshing={busy || refreshing}
         onRefresh={() => {
           if (base === undefined && !sourceDirty) refresh();

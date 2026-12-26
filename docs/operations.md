@@ -183,12 +183,17 @@ CLI 形式为 `meridian <action> <操作者登录名> < request.json`，支持 J
 | provision | op 为 create、schema、grant、inventory、rotate-key、freeze、unfreeze。均需 login、project，且操作者为平台管理员 |
 | grant | 在 provision 内传 cluster_id、capabilities、hours。权限包括 read、publish、rollback、activate、audit、import、issue。生产开通限定时长 |
 | inventory | 传 cluster_id、hours、builds。builds 为构建 ID 到支持的契约数组的映射，每项含 version 和 digest。包含可再次启动的扩容模板和回退构建 |
+| catalog | 传 `{}`，返回当前操作者获授权的项目、环境、应用和集群代码及作用域 ID |
 | current / history / clients / instances / audit | 传 cluster_id。current 可指定 release_id。history 和 audit 用 before 游标 |
 | preview / publish | CLI 为受保护导入，传 cluster_id、expected_release_id、request_id、reason、完整 sets。首次基线 null。publish 追加服务器返回的 preview_token。回滚用 rollback_of 替代 sets |
 | activate / cancel | 传 cluster_id、pending_id、expected_release_id、新 request_id。激活须额外传 drained=true。排空由外部部署系统验证 |
 | credential | 传 cluster_id、instance、op。issue 和 rotate 传 hours，revoke 传 public_id。签发会输出一次性秘密，仅允许受保护管道接收 |
 
-生产初次绑定使用 `deploy/bind.py --production --build <经核验构建ID>`，脚本为操作者显式申请临时 read、import、activate、issue、audit，登记单个初始构建。生产扩容前维护全部构建清单，不能把单构建引导当作清单同步。首次发布、协调切换与应用协议升级仍要检查构建清单，协议升级还会核对在线实例声明。新旧程序混跑时先发布同时支持两种契约的版本，再移除旧版模板，更新清单，导入新契约对应的完整配置，排空后激活。跨版本回退先重发兼容旧契约的配置。构建能力来自受信部署声明，不提供镜像签名验证。
+使用新版 `deploy/bind.py` 前先构建同版本 CLI。新集群显式传 `--project <项目代码>`。已有集群传 `--existing <集群 ID>`，脚本从授权目录读取名称。如果同时传项目代码，必须与该集群一致。实例名称在集群内唯一。
+
+脚本保留 SDK 档案格式，并在旁边生成同名的 `.identity` 文件。它仅记录部署、作用域 ID、四级代码和实例，不能用于鉴权。旧档案可用 `python3 deploy/binding_identity.py --login <账号> /private/slots/dev-1.json` 补齐文件，已有文件不会被覆盖。容器可将该文件只读挂载为 `/run/meridian/profile.identity`。配置与凭据无需重发。
+
+生产初次绑定使用 `deploy/bind.py --project <项目代码> --production --build <经核验构建ID>`，脚本为操作者显式申请临时 read、import、activate、issue、audit，登记单个初始构建。生产扩容前维护全部构建清单，不能把单构建引导当作清单同步。首次发布、协调切换与应用协议升级仍要检查构建清单，协议升级还会核对在线实例声明。新旧程序混跑时先发布同时支持两种契约的版本，再移除旧版模板，更新清单，导入新契约对应的完整配置，排空后激活。跨版本回退先重发兼容旧契约的配置。构建能力来自受信部署声明，不提供镜像签名验证。
 
 ## 业务资源与部署槽位
 

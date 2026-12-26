@@ -67,6 +67,7 @@ for i in range(args.count):
         parser.error(
             "profiles and credentials must be private and owned by the same non-root UID"
         )
+    identity = path.with_suffix(".identity")
     services[name] = dict(
         image=args.image,
         user=f"{path.stat().st_uid}:{path.stat().st_gid}",
@@ -77,6 +78,7 @@ for i in range(args.count):
         ),
         volumes=[
             f"{path}:/run/meridian/profile.json:ro",
+            *([f"{identity}:/run/meridian/profile.identity:ro"] if identity.is_file() and not identity.is_symlink() else []),
             f"{directory}:/run/meridian/keys:rw"
             if writable
             else f"{secret}:/run/meridian/{secret.name}:ro",
