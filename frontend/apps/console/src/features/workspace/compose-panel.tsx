@@ -466,7 +466,7 @@ export function ComposePanel(props: Props) {
                     const status = item.missing
                       ? t("未发现", "Missing")
                       : !item.total
-                        ? "—"
+                        ? null
                         : item.running === item.total
                           ? t("运行中", "Running")
                           : item.running === 0
@@ -489,21 +489,25 @@ export function ComposePanel(props: Props) {
                           </div>
                         </TableCell>
                         <TableCell>
-                          <Badge
-                            variant="outline"
-                            className={
-                              item.total && item.running === item.total
-                                ? "status-running"
-                                : item.running
-                                  ? "bg-amber-50 text-amber-800"
-                                  : "text-muted-foreground"
-                            }
-                          >
-                            {status}
-                          </Badge>
+                          {status && (
+                            <Badge
+                              variant="outline"
+                              className={
+                                item.total && item.running === item.total
+                                  ? "status-running"
+                                  : item.running
+                                    ? "bg-amber-50 text-amber-800"
+                                    : "text-muted-foreground"
+                              }
+                            >
+                              {status}
+                            </Badge>
+                          )}
                         </TableCell>
                         <TableCell className="tabular-nums">
-                          {item.total ? item.running + " / " + item.total : "—"}
+                          {item.total
+                            ? item.running + " / " + item.total
+                            : null}
                         </TableCell>
                         <TableCell className="text-muted-foreground">
                           {item.protected

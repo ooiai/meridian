@@ -167,7 +167,7 @@ export function recordLabel(key: string, zh: boolean) {
   return names[key]?.[zh ? 0 : 1] ?? key;
 }
 export function localTime(value: unknown) {
-  if (value == null || value === "") return "—";
+  if (value == null || value === "") return "";
   // Heartbeats use Redis seconds. PostgreSQL timestamps include their UTC offset.
   const date = new Date(
     typeof value === "number" ? value * 1000 : String(value),
@@ -259,7 +259,7 @@ export function Records({
       );
 
   function detail(key: string, value: unknown) {
-    if (Array.isArray(value)) return value.join("\n") || "—";
+    if (Array.isArray(value)) return value.join("\n");
     if (key === "event") return label(String(value));
     if (value !== null && typeof value === "object")
       return (
@@ -276,7 +276,7 @@ export function Records({
 
   function cell(row: Entry, key: string) {
     const value = row[key];
-    const text = value == null ? "—" : String(value);
+    const text = String(value ?? "");
     switch (key) {
       case "field":
       case "key":
@@ -284,9 +284,9 @@ export function Records({
       case "version":
         return (
           <div className="grid gap-1">
-            <strong>v{text}</strong>
+            <strong>{text && "v" + text}</strong>
             <span className="text-xs text-muted-foreground">
-              #{String(row.id)}
+              {row.id != null && "#" + String(row.id)}
             </span>
           </div>
         );
@@ -386,7 +386,9 @@ export function Records({
           </div>
         );
       case "actor":
-        return row.login ? String(row.login) + " · #" + text : text;
+        return row.login
+          ? String(row.login) + (text ? " · #" + text : "")
+          : text;
       case "action":
         return <Badge variant="secondary">{label(text)}</Badge>;
       case "metadata": {
@@ -471,7 +473,7 @@ export function Records({
                 }
               : (value ?? {}),
         ).filter(([, v]) => v != null);
-        if (!entries.length) return "—";
+        if (!entries.length) return null;
         return (
           <Dialog>
             <DialogTrigger asChild>
@@ -497,7 +499,7 @@ export function Records({
                       : label("actor") +
                         " " +
                         String(row.login ?? row.actor)}{" "}
-                  · {localTime(row.time)}
+                  {row.time != null && "· " + localTime(row.time)}
                 </DialogDescription>
               </DialogHeader>
               <dl className="grid gap-3">

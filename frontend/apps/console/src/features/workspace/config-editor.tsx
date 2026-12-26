@@ -383,7 +383,7 @@ export function StructureSummary({
         before.kind !== after.kind),
   );
   function describe(rule: StructureChange["before"]) {
-    if (rule === null) return "—";
+    if (rule === null) return "";
     if (typeof rule === "boolean")
       return rule
         ? zh
@@ -433,7 +433,9 @@ export function StructureSummary({
               · {c.path}
             </strong>
             <p>
-              {describe(c.before)} → {describe(c.after)}
+              {[describe(c.before), describe(c.after)]
+                .filter(Boolean)
+                .join(" → ")}
             </p>
           </div>
         ))}

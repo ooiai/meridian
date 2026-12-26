@@ -472,7 +472,7 @@ export function Notifications({
                             {row.channel} · {kinds[row.kind][zh ? 0 : 1]}
                           </TableCell>
                           <TableCell data-label={columns[2]}>
-                            {row.rule || "—"}
+                            {row.rule}
                           </TableCell>
                           <TableCell data-label={columns[3]}>
                             {label(row.event)}

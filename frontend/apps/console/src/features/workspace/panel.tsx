@@ -663,10 +663,10 @@ export function Panel({
         ? "v" + page.version
         : page.current
           ? "#" + page.current
-          : "—",
+          : "",
     },
     { label: t.environment, icon: FileCode2, value: target.environment },
-    { label: t.pending, icon: Clock3, value: page.pending ?? "—" },
+    { label: t.pending, icon: Clock3, value: page.pending },
   ];
   return (
     <section className="workspace-panel">
@@ -1009,7 +1009,7 @@ export function Panel({
                     ? "发布计划"
                     : "Delivery plan"
                   : t.pending}{" "}
-              · v{page.version ?? "—"} → v{page.proposed.version}
+              · {page.version && `v${page.version} → `}v{page.proposed.version}
               <PolicyBadge mode={page.proposed.mode} zh={zh} />
               {page.proposed.compatibility === "compatible" && (
                 <Badge variant="secondary">
@@ -1030,8 +1030,12 @@ export function Panel({
               <Alert>
                 <AlertDescription>
                   {zh
-                    ? `修改已保存到 v${page.proposed.version}，激活后生效。下方只读表单仍显示当前版本 v${page.version ?? "—"}。`
-                    : `Changes saved to v${page.proposed.version}. Activate to apply. The read-only form still shows v${page.version ?? "—"}.`}
+                    ? `修改已保存到 v${page.proposed.version}，激活后生效。`
+                    : `Changes saved to v${page.proposed.version}. Activate to apply.`}
+                  {page.version &&
+                    (zh
+                      ? `下方只读表单仍显示当前版本 v${page.version}。`
+                      : ` The read-only form still shows v${page.version}.`)}
                 </AlertDescription>
               </Alert>
             )}
@@ -1509,7 +1513,8 @@ export function Panel({
                   </DialogDescription>
                 </DialogHeader>
                 <p>
-                  #{candidate.data.expected_release_id ?? "—"} ·{" "}
+                  {candidate.data.expected_release_id &&
+                    `#${candidate.data.expected_release_id} · `}
                   {candidate.data.reason}
                 </p>
                 {candidate.data.rollback_of && !candidate.data.managed && (

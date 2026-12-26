@@ -105,7 +105,9 @@ export function ConfigDiff({
               {path}
               {destination && (
                 <code>
-                  {destination.before ?? "—"} → {destination.after ?? "—"}
+                  {[destination.before, destination.after]
+                    .filter(Boolean)
+                    .join(" → ")}
                 </code>
               )}
             </Badge>

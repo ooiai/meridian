@@ -487,7 +487,11 @@ export function ConfigurationFields({
                           <SelectContent position="popper" align="start">
                             <SelectGroup>
                               {rule?.nullable && (
-                                <SelectItem value="null">—</SelectItem>
+                                <SelectItem
+                                  value="null"
+                                  aria-label={zh ? "空值" : "Empty"}
+                                  className="min-h-7"
+                                />
                               )}
                               {(kind === "boolean"
                                 ? ["true", "false"]
@@ -627,7 +631,6 @@ export function ConfigurationFields({
                                 variant="ghost"
                                 onClick={() => set(undefined)}
                               >
-                                {draft === null ? "null · " : ""}
                                 {zh ? "撤销修改" : "Undo"}
                               </Button>
                             )}

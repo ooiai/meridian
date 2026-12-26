@@ -299,7 +299,12 @@ test("group filter, typed edits, draft cancellation and read-only project", asyn
   await choose(page, "配置集", "runtime");
   await expect(page.getByLabel("level")).toHaveCount(0);
   await checked.check();
+  const fallback = page.getByRole("combobox", { name: "fallback" });
+  await expect(fallback).toHaveText("");
+  await choose(page, "fallback", "true");
+  await expect(fallback).toHaveText("true");
   await choose(page, "fallback", "false");
+  await expect(fallback).toHaveText("false");
   await choose(page, "region", "east");
   await page.getByLabel("变更原因").fill("Test");
   const preview = page.waitForRequest("**/apiv1/config/preview");
@@ -312,10 +317,18 @@ test("group filter, typed edits, draft cancellation and read-only project", asyn
     changes: { runtime: { enabled: true, fallback: false, region: "east" } },
   });
   await page.getByRole("dialog").getByRole("button", { name: "取消" }).click();
-  await choose(page, "fallback", "—");
-  await expect(
-    page.getByRole("button", { name: /null · 撤销修改/ }),
-  ).toBeVisible();
+  await fallback.click();
+  const empty = page.getByRole("option", { name: "空值", exact: true });
+  await expect(empty).toHaveText("");
+  expect(await empty.evaluate((el) => el.offsetHeight)).toBeGreaterThanOrEqual(
+    28,
+  );
+  await empty.click();
+  await expect(fallback).toHaveText("");
+  const cleared = page.waitForRequest("**/apiv1/config/preview");
+  await page.getByRole("button", { name: "预览变更" }).click();
+  expect((await cleared).postDataJSON().changes.runtime.fallback).toBeNull();
+  await page.getByRole("dialog").getByRole("button", { name: "取消" }).click();
   await choose(page, "项目与集群", "beta / dev / app / default");
   const confirm = page.getByRole("alertdialog");
   await confirm.getByRole("button", { name: "取消" }).click();
@@ -644,6 +657,34 @@ test("single-group search and contract filters work on a narrow screen", async (
       .locator('[data-slot="table-container"]')
       .evaluate((el) => el.scrollWidth <= el.clientWidth),
   ).toBe(true);
+});
+
+test("empty cells stay blank without hiding zero or literal hyphens", async ({
+  page,
+}) => {
+  await page.route("**/apiv1/config/instances", (route) =>
+    route.fulfill({
+      json: {
+        ...config,
+        items: [
+          {
+            instance: "demo",
+            status: "active",
+            observed: 0,
+            applied: null,
+            build: "-",
+            time: null,
+          },
+        ],
+      },
+    }),
+  );
+  await page.getByRole("button", { name: "运行实例" }).click();
+  const cell = (name: string) => page.locator(`td[data-column="${name}"]`);
+  await expect(cell("observed")).toHaveText("0");
+  await expect(cell("build")).toHaveText("-");
+  await expect(cell("applied")).toHaveText("");
+  await expect(cell("heartbeat")).toHaveText("");
 });
 
 test("release state, contract restrictions and audit detail stay distinct", async ({

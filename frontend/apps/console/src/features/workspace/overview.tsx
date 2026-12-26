@@ -82,19 +82,19 @@ export function Overview({
           ? zh
             ? "未发布"
             : "Unpublished"
-          : "—",
+          : "",
       icon: GitBranch,
     },
     {
       label: zh ? "已应用当前版本" : "On current version",
       value: items
         ? active + " / " + (instances.data?.stats?.total ?? items.length)
-        : "—",
+        : "",
       icon: Radio,
     },
     {
       label: t.pending,
-      value: history.data?.pending ? "#" + history.data.pending : "—",
+      value: history.data?.pending ? "#" + history.data.pending : "",
       icon: Clock3,
     },
   ];
@@ -232,9 +232,14 @@ export function Overview({
                           <ItemContent className="min-w-0 wrap-anywhere">
                             <ItemTitle>{String(r.instance)}</ItemTitle>
                             <ItemDescription>
-                              {zh ? "已应用 " : "Applied "}
-                              {r.applied ? "v" + r.applied : "—"} ·{" "}
-                              {localTime(r.time)}
+                              {[
+                                r.applied
+                                  ? (zh ? "已应用 v" : "Applied v") + r.applied
+                                  : "",
+                                localTime(r.time),
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")}
                             </ItemDescription>
                           </ItemContent>
                           <Badge

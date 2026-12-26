@@ -135,7 +135,9 @@ export function Operations({
           {
             icon: Radio,
             label: t("长轮询连接", "Long polls"),
-            value: `${m.long_polls} / ${m.long_poll_limit ?? "—"}`,
+            value: [m.long_polls, m.long_poll_limit]
+              .filter((n) => n != null)
+              .join(" / "),
           },
           {
             icon: CalendarClock,
@@ -198,7 +200,7 @@ export function Operations({
               <Item key={label} variant="muted">
                 <ItemContent>
                   <ItemDescription>{label}</ItemDescription>
-                  <ItemTitle>{value ?? "—"}</ItemTitle>
+                  <ItemTitle>{value}</ItemTitle>
                 </ItemContent>
               </Item>
             ))}
@@ -281,8 +283,8 @@ export function Operations({
           </CardContent>
           <CardFooter>
             <CardDescription>
-              {t("最近通过恢复验证", "Last verified backup")} ·{" "}
-              {m.last_backup ? localTime(m.last_backup) : "—"}
+              {t("最近通过恢复验证", "Last verified backup")}
+              {m.last_backup ? " · " + localTime(m.last_backup) : null}
             </CardDescription>
           </CardFooter>
         </Card>
@@ -338,14 +340,14 @@ export function Operations({
                           {states[j.state]}
                         </Badge>
                       </TableCell>
-                      <TableCell data-label={columns[3]}>
-                        {j.archive ?? "—"}
-                      </TableCell>
+                      <TableCell data-label={columns[3]}>{j.archive}</TableCell>
                       <TableCell data-label={columns[4]}>
-                        {j.bytes ? Math.ceil(j.bytes / 1024) + " KiB" : "—"}
+                        {j.bytes != null
+                          ? Math.ceil(j.bytes / 1024) + " KiB"
+                          : null}
                       </TableCell>
                       <TableCell data-label={columns[5]}>
-                        {j.releases ?? "—"}
+                        {j.releases}
                       </TableCell>
                     </TableRow>
                   ))}

@@ -598,8 +598,6 @@ export function DockerPanel({
                         <div className="flex gap-2">
                           {busy === row.id ? (
                             <Spinner />
-                          ) : row.actions.length === 0 ? (
-                            "—"
                           ) : (
                             row.actions
                               .filter(

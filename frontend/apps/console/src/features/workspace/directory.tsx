@@ -381,7 +381,7 @@ export function Directory({
                 <Badge variant="outline">{t("待激活", "Pending")}</Badge>
               )}
             </div>,
-            members.join("、") || "—",
+            members.join("、"),
             <div className="flex flex-wrap justify-end gap-2">
               <Button
                 size="sm"
@@ -597,7 +597,7 @@ export function Directory({
                 ? t("已授权", "Granted")
                 : t("未授权", "Unassigned")}
           </Badge>,
-          names.join("、") || "—",
+          names.join("、"),
           list.length,
           localTime(m.created),
           view(m.id),
