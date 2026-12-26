@@ -269,14 +269,19 @@ docker compose -p stackloom-managed -f /private/stackloom.json up -d
 | Console 到管理 API | `server:7621` | console |
 | 网关到 Agent 五个接口 | `meridian-machine:7622` | edge |
 
-网关启用 TLS 1.3、SNI 和上游证书校验，信任 `services-ca.pem`，使用 `edge.pem`、`edge.key`。只挂载 edge 目录。需要自行分发到远程网关时不要复制 `issuers`。本机采用同级 OpenResty 的已挂载证书目录。首次运行以下命令后，更新 Meridian 虚拟主机，先检查再平滑重载。定时任务按日巡检，用户服务退出期间错过的任务在下次运行时补做。无人登录的服务器应使用常驻的服务管理器调度同一命令。
+网关启用 TLS 1.3、SNI 和上游证书校验，信任 `services-ca.pem`，使用 `edge.pem`、`edge.key`。只挂载 edge 目录。需要自行分发到远程网关时不要复制 `issuers`。本机采用同级 OpenResty 的已挂载证书目录。首次运行以下命令后，更新 Meridian 虚拟主机，先检查再平滑重载。请在可信的部署目录中，以证书目录所有者运行安装脚本，安装系统单元时按提示使用 sudo。系统级定时器随 timers.target 启动，开机约 2 至 4 分钟后巡检一次，此后每天巡检，关机期间错过的日检会补做，失败后间隔 15 分钟重试。续期进程使用证书目录所有者的 UID，不依赖用户登录。部署目录和证书目录必须在启动时可访问。同步本机网关需要该用户有 Docker 权限。
 
 ```sh
 python3 deploy/pki.py .lab/mtls --edge ../openresty/certs/meridian
 docker exec openresty openresty -t && docker exec openresty openresty -s reload
 sh deploy/install-tls-timer.sh local ../openresty/certs/meridian
-systemctl --user status meridian-tls-local.timer
+systemctl is-enabled meridian-tls-local.timer
+systemctl list-timers meridian-tls-local.timer
+systemctl show meridian-tls-local.service -p User -p Result -p ExecMainStatus
+journalctl -u meridian-tls-local.service -n 20 --no-pager
 ```
+
+安装时会立即检查证书，成功后停用当前用户已启用的同名旧定时器。升级时请用原部署账号运行脚本。若通过其他管理员账号安装，确认系统任务成功后再由原账号执行 `systemctl --user disable --now meridian-tls-local.timer`。
 
 续签采用原子切换。后端在下一次握手装载新证书，Console 监听目录变更。网关证书替换后自动检查并平滑重载。普通部署不强制重新签发。生产可改用 `sh deploy/install-tls-timer.sh production`，单独负责外部网关的证书同步。服务只保留前一代叶证书供应急回退。禁止跳过上游证书验证或降级明文。故障时先检查定时任务日志、签发根、SAN、容器 UID 与系统时钟。更换网关或后端前请先排空终端。
 
