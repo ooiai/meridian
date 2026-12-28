@@ -116,6 +116,18 @@ elif [ "$action" = init ]; then
     compose run --rm --no-deps -T -v "$dir/admin.secret:/etc/meridian/admin.secret:ro" server init-admin
     exit 0
 fi
+# After a daemon restart the console can acquire the server's pinned address.
+# Release it before Compose starts the server, then its dependent console.
+if [ "$project" = meridian-local ] && [ -n "${MERIDIAN_LOCAL_SERVER_IP:-}" ]; then
+    console=$(compose ps -q console)
+    if [ -n "$console" ]; then
+        address=$(docker inspect -f '{{with index .NetworkSettings.Networks "meridian-local_default"}}{{.IPAddress}}{{end}}' "$console")
+        if [ "$address" = "$MERIDIAN_LOCAL_SERVER_IP" ]; then
+            echo "Releasing the server's pinned IP from the local console"
+            compose stop console
+        fi
+    fi
+fi
 compose up -d --no-build --wait
 # Restore the private DNS aliases used by the console and Agent gateway after recreation.
 if [ "$project" = meridian-local ] && docker network inspect openresty-meridian-edge >/dev/null 2>&1; then
