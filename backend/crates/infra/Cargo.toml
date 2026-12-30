@@ -19,11 +19,11 @@ rand.workspace = true
 hmac.workspace = true
 aes-gcm.workspace = true
 argon2.workspace = true
-md-5 = "0.10"
+md-5 = "0.11"
 futures-util.workspace = true
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
-lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "ring", "rustls-native-certs"] }
-base64 = "0.22"
+reqwest = { version = "0.13", default-features = false, features = ["json", "form", "query", "rustls"] }
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "aws-lc-rs", "rustls-native-certs"] }
+base64 = "0.23"
 crypto_box = { version = "0.9.1", features = ["seal"] }
 libc = "0.2"
 russh = { version = "0.67.1", default-features = false, features = ["ring","key-rsa","key-encryption","key-ecdsa","cipher-aes-ctr","cipher-aes-gcm","kex-ecdh"] }

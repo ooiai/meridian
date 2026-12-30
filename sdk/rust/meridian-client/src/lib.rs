@@ -77,7 +77,7 @@ impl MeridianClient {
             .connect_timeout(Duration::from_secs(4));
         if let Some(path) = &config.ca_file {
             builder =
-                builder.add_root_certificate(reqwest::Certificate::from_pem(&std::fs::read(path)?)?)
+                builder.tls_certs_merge([reqwest::Certificate::from_pem(&std::fs::read(path)?)?])
         }
         let request = Request {
             scope: config.scope.clone(),

@@ -587,6 +587,26 @@ fn slide_requires_a_complete_drag() {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnrollmentPolicy {
+    pub capacity: i32,
+    pub minutes: i32,
+    pub credential_hours: i32,
+}
+
+impl EnrollmentPolicy {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            (1..=1000).contains(&self.capacity)
+                && (1..=60).contains(&self.minutes)
+                && (1..=720).contains(&self.credential_hours),
+            "invalid"
+        );
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -719,25 +739,5 @@ mod tests {
         let next = candidate(&schema, &current, &json!({"mail":{"title":"new"}})).unwrap();
         assert_eq!(difference(&schema, &current, &next).0, Mode::Hot);
         assert!(validate(&schema, &json!({})).is_err());
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EnrollmentPolicy {
-    pub capacity: i32,
-    pub minutes: i32,
-    pub credential_hours: i32,
-}
-
-impl EnrollmentPolicy {
-    pub fn validate(&self) -> Result<()> {
-        ensure!(
-            (1..=1000).contains(&self.capacity)
-                && (1..=60).contains(&self.minutes)
-                && (1..=720).contains(&self.credential_hours),
-            "invalid"
-        );
-        Ok(())
     }
 }

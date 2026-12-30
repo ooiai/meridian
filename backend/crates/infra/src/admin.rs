@@ -269,7 +269,7 @@ impl Service {
                     grant(&mut tx, p, c, uid, &caps, None).await?;
                 }
                 cid = Some(c);
-                out = json!({"scope":scope(&sqlx::query(&format!("{CLUSTER} AND p.enabled AND c.enabled AND e.enabled AND a.enabled"))
+                out = json!({"scope":scope(&sqlx::query(concat!(include_str!("cluster.sql"), " AND p.enabled AND c.enabled AND e.enabled AND a.enabled"))
             .bind(c)
             .fetch_one(&mut *tx).await?),"contract":{"version":version.to_string(),"digest":hash}});
             }

@@ -1,11 +1,11 @@
 use aes_gcm::{
-    Aes256Gcm, KeyInit, Nonce,
+    Aes256Gcm, KeyInit,
     aead::{Aead, Payload},
 };
 use anyhow::{Result, anyhow, ensure};
-use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
+use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
+use crypto_box::aead::{OsRng, rand_core::RngCore};
 use hmac::{Hmac, Mac};
-use rand::{RngCore, rngs::OsRng};
 use sha2::{Digest, Sha256};
 
 pub fn random() -> [u8; 32] {
@@ -20,7 +20,7 @@ pub fn digest(input: impl AsRef<[u8]>) -> String {
     hex::encode(Sha256::digest(input))
 }
 pub fn mac(key: &[u8], context: &str, data: &[u8]) -> String {
-    let mut m = <Hmac<Sha256> as Mac>::new_from_slice(key).unwrap();
+    let mut m = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key).unwrap();
     m.update(context.as_bytes());
     m.update(&[0]);
     m.update(data);
@@ -31,7 +31,7 @@ pub fn seal(key: &[u8], context: &str, data: &[u8]) -> Result<Vec<u8>> {
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| anyhow!("invalid key"))?;
     let sealed = cipher
         .encrypt(
-            Nonce::from_slice(&out),
+            out.as_slice().try_into()?,
             Payload {
                 msg: data,
                 aad: context.as_bytes(),
@@ -46,7 +46,7 @@ pub fn open(key: &[u8], context: &str, data: &[u8]) -> Result<Vec<u8>> {
     Aes256Gcm::new_from_slice(key)
         .map_err(|_| anyhow!("invalid key"))?
         .decrypt(
-            Nonce::from_slice(&data[..12]),
+            (&data[..12]).try_into()?,
             Payload {
                 msg: &data[12..],
                 aad: context.as_bytes(),
@@ -132,9 +132,8 @@ impl Password {
     }
 
     pub(super) fn hash_for_storage(&self) -> Result<String> {
-        let salt = SaltString::generate(&mut OsRng);
         let phc = Argon2::default()
-            .hash_password(self.prehash().as_bytes(), &salt)
+            .hash_password(self.prehash().as_bytes())
             .map_err(|_| anyhow!("hash"))?;
         Ok(format!("stackloom:{phc}"))
     }
@@ -167,7 +166,7 @@ fn stackloom_password_protocol_and_legacy_hashes() {
     assert!(wire.verify(&stored));
     assert!(!Password::Raw(wire.prehash()).verify(&stored));
     let old = Argon2::default()
-        .hash_password(b"password123", &SaltString::generate(&mut OsRng))
+        .hash_password(b"password123")
         .unwrap()
         .to_string();
     assert!(input.verify(&old));
@@ -183,7 +182,7 @@ fn migration_requires_matching_sealed_password_and_digest() {
     let key = crypto_box::SecretKey::generate(&mut OsRng);
     let raw = token();
     let old = Argon2::default()
-        .hash_password(raw.as_bytes(), &SaltString::generate(&mut OsRng))
+        .hash_password(raw.as_bytes())
         .unwrap()
         .to_string();
     let sealed = hex::encode(key.public_key().seal(&mut OsRng, raw.as_bytes()).unwrap());

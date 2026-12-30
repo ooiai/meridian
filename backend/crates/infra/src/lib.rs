@@ -74,12 +74,6 @@ fn scope(row: &PgRow) -> Scope {
         application: row.get::<i64, _>("application_id").to_string(),
     }
 }
-const CLUSTER: &str = "SELECT c.*,e.production,p.auth_epoch,(p.enabled AND e.enabled AND a.enabled AND c.enabled) AS project_enabled
-            FROM clusters c
-            JOIN projects p ON p.id=c.project_id
-            JOIN environments e ON e.id=c.environment_id
-            JOIN applications a ON a.id=c.application_id
-            WHERE c.id=$1";
 async fn audit(
     tx: &mut Tx<'_>,
     p: Option<i64>,
@@ -380,8 +374,9 @@ impl Service {
     }
 }
 async fn authorize(tx: &mut Tx<'_>, uid: i64, cid: i64, cap: &str) -> Result<PgRow> {
-    let r = sqlx::query(&format!(
-        "{CLUSTER} AND p.enabled AND e.enabled AND a.enabled AND c.enabled FOR SHARE OF p,e,a FOR UPDATE OF c"
+    let r = sqlx::query(concat!(
+        include_str!("cluster.sql"),
+        " AND p.enabled AND e.enabled AND a.enabled AND c.enabled FOR SHARE OF p,e,a FOR UPDATE OF c"
     ))
     .bind(cid)
     .fetch_optional(&mut **tx)

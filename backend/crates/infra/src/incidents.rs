@@ -122,8 +122,9 @@ impl Service {
     }
 
     async fn scan_cluster(&self, c: i64) -> Result<()> {
-        let Some(row) = sqlx::query(&format!(
-            "{CLUSTER} AND p.enabled AND c.enabled AND a.enabled AND e.enabled"
+        let Some(row) = sqlx::query(concat!(
+            include_str!("cluster.sql"),
+            " AND p.enabled AND c.enabled AND a.enabled AND e.enabled"
         ))
         .bind(c)
         .fetch_optional(&self.db)

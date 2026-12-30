@@ -16,14 +16,15 @@ meridian-infra = { path = "backend/crates/infra" }
 meridian-http = { path = "backend/crates/api-http" }
 anyhow = "1"
 axum = "0.8"
-redis = { version = "0.32", features = [
+redis = { version = "1", features = [
     "tokio-rustls-comp",
     "tls-rustls-webpki-roots",
     "connection-manager",
 ] }
-sqlx = { version = "0.8", default-features = false, features = [
+sqlx = { version = "0.9", default-features = false, features = [
     "postgres",
-    "runtime-tokio-rustls",
+    "runtime-tokio",
+    "tls-rustls-aws-lc-rs",
     "migrate",
     "macros",
     "json",
@@ -32,14 +33,14 @@ tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
-sha2 = "0.10"
+sha2 = "0.11"
 hex = "0.4"
-rand = "0.8"
-hmac = "0.12"
-aes-gcm = "0.10"
-argon2 = "0.5"
+rand = "0.10"
+hmac = "0.13"
+aes-gcm = "0.11"
+argon2 = "0.6"
 futures-util = "0.3"
-tower-http = { version = "0.6", features = ["set-header", "limit"] }
+tower-http = { version = "0.7", features = ["set-header", "limit"] }
 
 [profile.dev]
 debug = 0

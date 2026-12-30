@@ -3,7 +3,7 @@ import react from "@vitejs/plugin-react";
 import tailwind from "@tailwindcss/vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import { renderToStaticMarkup } from "react-dom/server";
-import { brandIcon } from "./src/shared/brand";
+import { brandIcon } from "./src/shared/brand.ts";
 import { canProxy, terminalPath } from "./scripts/proxy.ts";
 const favicon = renderToStaticMarkup(brandIcon("#a1b6f7"));
 export default defineConfig({
@@ -13,6 +13,15 @@ export default defineConfig({
     ),
   },
   resolve: { tsconfigPaths: true },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [{ name: "ui", test: /src[\\/]shared[\\/]ui[\\/]/ }],
+        },
+      },
+    },
+  },
   server: {
     host: "127.0.0.1",
     port: Number(process.env.PORT ?? 8608),

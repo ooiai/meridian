@@ -9,7 +9,7 @@ impl Service {
             .get_or_try_init(|| async {
                 let config = redis::aio::ConnectionManagerConfig::new()
                     .set_number_of_retries(1)
-                    .set_connection_timeout(Duration::from_millis(400));
+                    .set_connection_timeout(Some(Duration::from_millis(400)));
                 redis::aio::ConnectionManager::new_with_config(self.cache.clone(), config).await
             })
             .await
@@ -51,14 +51,15 @@ impl Service {
     ) -> Result<PgRow> {
         ensure!(req.deployment == self.deployment, "forbidden");
         let c = req.scope.cluster.parse::<i64>()?;
-        static AUTH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-            format!(
+        const AUTH: &str = concat!(
                 "SELECT c.id,c.project_id,c.environment_id,c.application_id,c.project_enabled,k.public_id,
                         r.id AS release_id,r.version,r.schema_id,
                         EXISTS(SELECT 1 FROM client_rotations
                                WHERE old_key=k.public_id OR new_key=k.public_id) AS rotating,
                         (extract(epoch FROM (clock_timestamp()-coalesce(e.occurred_at,plan.updated_at)))*1000)::bigint AS age_ms
-                 FROM ({CLUSTER}) c
+                 FROM (",
+                include_str!("cluster.sql"),
+                ") c
                  JOIN clients l ON l.cluster_id=c.id
                  JOIN client_credentials k ON k.client_id=l.id
                  LEFT JOIN release_plans plan ON plan.release_id=c.pending_release_id
@@ -67,9 +68,8 @@ impl Service {
                  LEFT JOIN release_events e ON e.release_id=r.id AND e.action='activated'
                  WHERE l.enabled AND l.instance_id=$2 AND k.digest=$3 AND k.revoked_at IS NULL
                     AND k.valid_from<=clock_timestamp() AND k.expires_at>clock_timestamp()"
-            )
-        });
-        let r = sqlx::query(&AUTH)
+        );
+        let r = sqlx::query(AUTH)
             .bind(c)
             .bind(&req.instance)
             .bind(digest(secret))

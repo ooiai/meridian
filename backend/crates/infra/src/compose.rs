@@ -949,7 +949,7 @@ mod tests {
             stack
                 .input_key(&root, 9)
                 .public_key()
-                .seal(&mut rand::rngs::OsRng, &bytes)
+                .seal(&mut crypto_box::aead::OsRng, &bytes)
                 .unwrap(),
         );
         let mut input = json!({"document":request,"secrets":{"API_TOKEN":cipher}});

@@ -67,8 +67,9 @@ impl Service {
 
     async fn scheduled(&self, c: i64, rid: i64) -> Result<()> {
         let mut tx = self.db.begin().await?;
-        let Some(row) = sqlx::query(&format!(
-            "{CLUSTER} AND c.pending_release_id=$2 FOR SHARE OF p,e,a FOR UPDATE OF c SKIP LOCKED"
+        let Some(row) = sqlx::query(concat!(
+            include_str!("cluster.sql"),
+            " AND c.pending_release_id=$2 FOR SHARE OF p,e,a FOR UPDATE OF c SKIP LOCKED"
         ))
         .bind(c)
         .bind(rid)

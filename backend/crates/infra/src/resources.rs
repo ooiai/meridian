@@ -60,9 +60,9 @@ impl Service {
         } else {
             "id=$1 AND project_id=$2"
         };
-        let target = sqlx::query(&format!(
+        let target = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT * FROM {table} WHERE {predicate} FOR UPDATE"
-        ))
+        )))
         .bind(key)
         .bind(p)
         .fetch_optional(&mut *tx)
@@ -81,9 +81,9 @@ impl Service {
                     name.chars().count() <= 80 && description.chars().count() <= 500,
                     "invalid"
                 );
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "UPDATE {table} SET display_name=$2,description=$3 WHERE id=$1"
-                ))
+                )))
                 .bind(key)
                 .bind(name)
                 .bind(description)
@@ -133,10 +133,10 @@ impl Service {
                     "conflict"
                 );
                 if !enable {
-                    let deps=sqlx::query(&format!("SELECT count(*) FILTER (WHERE c.pending_release_id IS NOT NULL) pending,
+                    let deps=sqlx::query(sqlx::AssertSqlSafe(format!("SELECT count(*) FILTER (WHERE c.pending_release_id IS NOT NULL) pending,
               (SELECT count(*) FROM clients l JOIN client_credentials k ON k.client_id=l.id JOIN clusters x ON l.cluster_id=x.id
                WHERE x.project_id=$1 AND x.{fk}=$2 AND l.enabled AND k.revoked_at IS NULL AND k.expires_at>now()) credentials
-              FROM clusters c WHERE c.project_id=$1 AND c.{fk}=$2"))
+              FROM clusters c WHERE c.project_id=$1 AND c.{fk}=$2")))
               .bind(p).bind(key).fetch_one(&mut *tx).await?;
                     ensure!(
                         deps.get::<i64, _>("pending") == 0
@@ -146,11 +146,13 @@ impl Service {
                     ensure!(v["confirm_impact"] == true, "invalid");
                 }
                 let extra = if archive { ",archived=NOT $2" } else { "" };
-                sqlx::query(&format!("UPDATE {table} SET enabled=$2{extra} WHERE id=$1"))
-                    .bind(key)
-                    .bind(enable)
-                    .execute(&mut *tx)
-                    .await?;
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "UPDATE {table} SET enabled=$2{extra} WHERE id=$1"
+                )))
+                .bind(key)
+                .bind(enable)
+                .execute(&mut *tx)
+                .await?;
             }
             _ => anyhow::bail!("invalid"),
         }
